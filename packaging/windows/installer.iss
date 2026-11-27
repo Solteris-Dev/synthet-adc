@@ -37,6 +37,11 @@ WizardStyle=modern
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
 
+; An update installs over the old folder. Clear the old libraries first so a
+; file this version no longer ships cannot be loaded by the new exe.
+[InstallDelete]
+Type: filesandordirs; Name: "{app}\_internal"
+
 [Files]
 Source: "..\..\dist\synthet-adc\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
 

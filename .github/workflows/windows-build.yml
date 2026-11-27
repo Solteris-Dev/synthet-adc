@@ -44,6 +44,11 @@ jobs:
         run: |
           $v = python -c "import synthet; print(synthet.__version__)"
           "version=$v" >> $env:GITHUB_OUTPUT
+          # The file names carry this version, so a release tag must match it.
+          $tag = '${{ github.event.release.tag_name }}'
+          if ('${{ github.event_name }}' -eq 'release' -and $tag -ne "v$v") {
+            throw "Release tag '$tag' does not match the package version 'v$v'. Bump the version in pyproject.toml and src/synthet/__init__.py, or retag."
+          }
 
       - name: Build app folder
         run: pyinstaller --noconfirm packaging/windows/synthet-adc.spec
@@ -67,6 +72,7 @@ jobs:
         run: |
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { choco install innosetup --no-progress -y }
+          if (-not (Test-Path $iscc)) { throw "Inno Setup compiler not found at $iscc after install" }
           & $iscc "/DAppVersion=${{ steps.ver.outputs.version }}" packaging\windows\installer.iss
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
 

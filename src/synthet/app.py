@@ -101,8 +101,12 @@ class Main(QtWidgets.QMainWindow):
             self.engine.start_record()
         else:
             self.engine.stop_record()
-            path = _new_take_path()
-            ok = self.engine.render_wav(path)
+            try:
+                path = _new_take_path()
+                ok = self.engine.render_wav(path)
+            except OSError as exc:
+                self.controls.status.setText(f"Could not save the take: {exc}")
+                return
             self.controls.status.setText(
                 f"Saved {path}" if ok else "Nothing recorded")
 
