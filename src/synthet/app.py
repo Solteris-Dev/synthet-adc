@@ -9,7 +9,9 @@ Wires the pieces together:
 The input mode can be flipped from the ControlBar *or* from MIDI (a separate IO
 device) — see `_on_midi`.
 """
+import os
 import sys
+import time
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
@@ -22,6 +24,24 @@ from .midi_io import MidiIn
 from . import storage
 
 N_STRINGS = 6
+
+
+def recordings_dir():
+    """Where Rec takes are written: ``<Music>/synthet-adc``.
+
+    Not the current directory: an installed app is started from a shortcut,
+    so its working directory is arbitrary and may not be writable.
+    """
+    music = QtCore.QStandardPaths.writableLocation(
+        QtCore.QStandardPaths.StandardLocation.MusicLocation)
+    return os.path.normpath(
+        os.path.join(music or os.path.expanduser("~"), "synthet-adc"))
+
+
+def _new_take_path():
+    folder = recordings_dir()
+    os.makedirs(folder, exist_ok=True)
+    return os.path.join(folder, time.strftime("take-%Y%m%d-%H%M%S.wav"))
 
 
 class Main(QtWidgets.QMainWindow):
@@ -81,9 +101,10 @@ class Main(QtWidgets.QMainWindow):
             self.engine.start_record()
         else:
             self.engine.stop_record()
-            ok = self.engine.render_wav("take.wav")
+            path = _new_take_path()
+            ok = self.engine.render_wav(path)
             self.controls.status.setText(
-                "Rendered take.wav" if ok else "Nothing recorded")
+                f"Saved {path}" if ok else "Nothing recorded")
 
     # -- mode sync --------------------------------------------------------
     def _on_mode_change(self, mode: Mode):

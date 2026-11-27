@@ -38,6 +38,32 @@ own risk, and if something's off, [open an issue](../../issues/new/choose).
 
 ## Install & run
 
+### Windows: download and run (no Python needed)
+
+Get the latest files from the
+[Releases page](https://github.com/Solteris-Dev/synthet-adc/releases/latest):
+
+- **`synthet-adc-<version>-windows-setup.exe`** — installer. Installs for your
+  user only (no administrator prompt), adds a Start Menu entry, and can be
+  removed from *Settings → Apps*.
+- **`synthet-adc-<version>-windows-portable.zip`** — no install. Unzip it
+  anywhere and run `synthet-adc.exe` from the folder.
+
+Both are 64-bit, for Windows 10 and 11. Two things to expect:
+
+- **Windows will warn about an unknown publisher.** The files are not
+  code-signed, so SmartScreen shows "Windows protected your PC" the first
+  time. Choose *More info → Run anyway* if you trust this repo. The files are
+  built by the [`Windows build`](.github/workflows/windows-build.yml) workflow
+  from the tagged source.
+- **The download has MIDI mode switching but no FX chain.** The optional
+  reverb/VST3 hosting uses `pedalboard`, which is GPLv3 and is left out of the
+  download; install from source (below) with the `fx` extra if you want it.
+
+Recordings made with **Rec** are saved to `Music\synthet-adc`.
+
+### From source (macOS, Windows, Linux)
+
 Works on **macOS, Windows, and Linux**. You need **Python 3.9+** (3.10+
 recommended) and `pip`. Everything installs from PyPI wheels — no compiler
 needed for the core app.
@@ -194,7 +220,8 @@ The lower panel edits five automation lanes — `gain`, `brightness`, `reverb`,
 it sweeps, so the curve follows the cursor cleanly); right-click clears it.
 **Play** loops the playhead over them; on the Koto, drawing the `bits` lane is
 live wrap-folding and the `sustain` lane opens and closes the friction gate.
-**Rec** captures the output to `take.wav`. Sessions (mode, synth, warble,
+**Rec** captures the output to a timestamped WAV in your Music folder
+(`Music/synthet-adc/take-<date>-<time>.wav`). Sessions (mode, synth, warble,
 tuning, params, all lanes) save/load as JSON.
 
 ## Layout
