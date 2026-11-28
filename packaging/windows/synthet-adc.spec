@@ -14,12 +14,23 @@ from PyInstaller.utils.hooks import collect_data_files
 ROOT = os.path.abspath(os.path.join(SPECPATH, "..", ".."))
 VENDORED = os.path.join(ROOT, "packaging", "licenses")
 
+# The exe's icon (and the installer's, which reads the same file) is made
+# here from the logo in icons-and-assets/, so there is one picture to change.
+sys.path.insert(0, os.path.join(ROOT, "src"))
+from synthet import branding  # noqa: E402
+
+LOGO = os.path.join(ROOT, branding.LOGO_DIR, branding.LOGO_FILE)
+ICON = os.path.join(ROOT, "build", "synthet-adc.ico")
+if not branding.write_ico(ICON, LOGO):
+    raise SystemExit(f"logo not found: {LOGO}")
+
 
 a = Analysis(
     [os.path.join(SPECPATH, "launcher.py")],
     pathex=[os.path.join(ROOT, "src")],
     # The PortAudio and libsndfile DLLs ship inside these two data packages.
-    datas=collect_data_files("_sounddevice_data") + collect_data_files("_soundfile_data"),
+    datas=(collect_data_files("_sounddevice_data") + collect_data_files("_soundfile_data")
+           + [(LOGO, branding.LOGO_DIR)]),     # the window icon and the About box
     # mido picks its backend by name at run time, so nothing imports these.
     hiddenimports=["mido.backends.rtmidi", "rtmidi"],
     # pedalboard (the optional FX chain) is GPLv3; bundling it would put the
@@ -235,5 +246,6 @@ exe = EXE(
     name="synthet-adc",
     console=False,
     upx=False,
+    icon=ICON,
 )
 coll = COLLECT(exe, a.binaries, a.datas, name="synthet-adc", upx=False)

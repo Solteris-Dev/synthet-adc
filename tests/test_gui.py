@@ -375,7 +375,29 @@ def test_app_constructs_and_wires():
         from synthet.about import AboutDialog
         assert hasattr(dlg, "btnAbout")
         about = AboutDialog(dlg)
-        assert __version__ in about.findChild(QtWidgets.QLabel).text()
+        assert any(__version__ in label.text()
+                   for label in about.findChildren(QtWidgets.QLabel))
+
+        # The logo: shown whole in the About box, and its middle square is
+        # the window icon and the exe's .ico, in every size from one picture.
+        import os
+        import tempfile
+        from synthet import branding
+        logo = branding.logo_path()
+        assert logo and os.path.isfile(logo), "the logo ships in icons-and-assets/"
+        assert about.logo is not None and not about.logo.pixmap().isNull()
+        assert about.logo.pixmap().width() == QtGui.QImage(logo).width()
+        icon = branding.app_icon()
+        assert sorted(s.width() for s in icon.availableSizes()) == list(branding.ICON_SIZES)
+        assert all(s.width() == s.height() for s in icon.availableSizes())
+        ico = os.path.join(tempfile.mkdtemp(), "app.ico")
+        assert branding.write_ico(ico) is True
+        reader = QtGui.QImageReader(ico)
+        assert reader.imageCount() == len(branding.ICON_SIZES)
+        # with no logo there is simply no icon, and nothing is written
+        assert branding.app_icon("no-such-file.png").isNull()
+        assert branding.write_ico(ico + "2", "no-such-file.png") is False
+        assert not os.path.exists(ico + "2")
 
         # With hover-strum off, a bare hover no longer strums.
         win.surface._flash = [0.0] * win.surface.n

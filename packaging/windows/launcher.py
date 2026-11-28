@@ -98,6 +98,9 @@ def _self_test(report_path):
                 if "asio" in n.lower()]
         if asio:
             raise RuntimeError(f"ASIO builds must not be bundled: {asio}")
+        from synthet import branding
+        if branding.logo_path() is None:
+            raise RuntimeError("the logo is missing from the bundle")
         needed = ("README.txt", "synthet-adc/LICENSE", "Python/LICENSE.txt",
                   "Qt-and-PySide6/LGPL-3.0.txt", "Qt-and-PySide6/GPL-3.0.txt",
                   "PortAudio/LICENSE.txt")

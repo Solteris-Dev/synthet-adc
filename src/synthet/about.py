@@ -11,6 +11,7 @@ import sys
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from . import __version__
+from . import branding
 
 REPO_URL = "https://github.com/Solteris-Dev/synthet-adc"
 AUTHOR_URL = "https://github.com/Solteris-Dev"
@@ -49,6 +50,13 @@ class AboutDialog(QtWidgets.QDialog):
         self.setMinimumWidth(420)
         lay = QtWidgets.QVBoxLayout(self)
         lay.setSpacing(10)
+
+        self.logo = None
+        path = branding.logo_path()
+        if path:
+            self.logo = QtWidgets.QLabel()
+            self.logo.setPixmap(QtGui.QPixmap(path))     # the artwork, whole and unscaled
+            lay.addWidget(self.logo)
 
         title = QtWidgets.QLabel(f"<b>synthet-adc</b> {__version__}")
         title.setStyleSheet("font-size:16pt;")

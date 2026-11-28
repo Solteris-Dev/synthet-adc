@@ -25,6 +25,7 @@ from .tuning import TuningDialog
 from .fx_panel import FxPanel
 from .controls import ControlsDialog
 from .keymap import KeyMap
+from . import branding
 from .midi_io import MidiIn
 from . import storage
 
@@ -303,6 +304,7 @@ class Main(QtWidgets.QMainWindow):
 
 def main():
     app = QtWidgets.QApplication(sys.argv)
+    app.setWindowIcon(branding.app_icon())      # every window; empty without a logo
     win = Main(prefs=QtCore.QSettings("synthet-adc", "synthet-adc"))
     win.show()
     if win.engine.audio_error:

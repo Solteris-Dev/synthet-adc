@@ -30,6 +30,8 @@ SourceDir=.
 OutputDir=..\..\dist
 OutputBaseFilename=synthet-adc-{#AppVersion}-windows-setup
 UninstallDisplayIcon={app}\synthet-adc.exe
+; Made from icons-and-assets\synthet-adc.png when the app folder is built.
+SetupIconFile=..\..\build\synthet-adc.ico
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
