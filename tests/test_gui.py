@@ -68,6 +68,11 @@ def test_app_constructs_and_wires():
         pick_synth("bitstring")
         assert isinstance(win.engine.synth, BitStringSynth)
         assert win.controls.synth_name() == "bitstring"
+        # Clicking the synth that is already selected does nothing: the bank
+        # (and anything ringing on it) is left alone.
+        same_bank = win.engine.synth
+        pick_synth("bitstring")
+        assert win.engine.synth is same_bank
         # ...and a session load can show a synth without re-emitting
         win.controls.set_synth_display("strings")
         assert win.controls.synth_name() == "strings" and win.engine.synth_name == "bitstring"

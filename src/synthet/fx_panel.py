@@ -167,8 +167,7 @@ class FxPanel(QtWidgets.QDialog):
 
         amount_tip = ("How much of this effect is used. It is the resting value "
                       "of the effect's envelope lane: a lane you have drawn "
-                      "overrides it while Play is on, and changing the synth "
-                      "sets it to that synth's default.")
+                      "overrides it while Play is on. Each synth keeps its own.")
         self.overdrive = EffectTab(
             engine, "drive", drive_fx.PARAMS, drive_fx.DEFAULTS,
             lambda: engine.drive_params, engine.set_drive_param, engine.set_drive_params,

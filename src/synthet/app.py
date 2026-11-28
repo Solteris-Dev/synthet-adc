@@ -214,6 +214,8 @@ class Main(QtWidgets.QMainWindow):
         self.controls.set_warble_available(self.engine.has_warble())
 
     def _on_synth(self, name: str):
+        if name == self.engine.synth_name:
+            return                             # its button was clicked again: nothing to do
         if self.engine.set_synth(name):
             self._show_synth_options()
             self.envelope.clear_history()      # undo steps belonged to the other synth's lanes
