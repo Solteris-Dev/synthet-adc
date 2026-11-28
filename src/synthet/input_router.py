@@ -93,8 +93,14 @@ class InputRouter:
         if self.on_mode_change:
             self.on_mode_change(mode)
 
-    def _fire_strum(self, string, vel):
-        self.engine.pluck(string, vel)
+    def _fire_strum(self, string, vel, burst=True):
+        """Pluck a string. A pluck from the pointer has the force of the
+        strum that made it; one from a key has none (`burst=False`), so on
+        the Modulo Koto it is always the clean note."""
+        if burst:
+            self.engine.pluck(string, vel)
+        else:
+            self.engine.pluck(string, vel, burst=False)
         if self.on_strum:
             self.on_strum(string, vel)
 
@@ -211,10 +217,10 @@ class InputRouter:
         elif kind == "pluck":                  # "less analog" strumming
             string = int(arg) - 1
             if string < self.n:
-                self._fire_strum(string, 0.9)
+                self._fire_strum(string, 0.9, burst=False)
         elif action == "strum_all":
             for s in range(self.n):
-                self._fire_strum(s, 0.85)
+                self._fire_strum(s, 0.85, burst=False)
         elif action == "choke":
             # DUAL_ANALOG: with both hands on analog devices the keyboard is
             # the damping hand. On the Modulo Koto this is quantum

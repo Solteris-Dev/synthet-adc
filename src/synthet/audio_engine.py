@@ -202,10 +202,13 @@ class AudioEngine:
     def _push(self, kind, payload=None):
         self.q_cmd.put((kind, payload))
 
-    def pluck(self, string, velocity=1.0):
+    def pluck(self, string, velocity=1.0, burst=True):
+        """Pluck a string. `burst=False` marks a pluck that carries no force
+        whatever its velocity (a key press): on the Modulo Koto it never
+        bursts. The other banks take no notice."""
         if self.muted:
             return                 # the kill switch is down: not played, not kept
-        self._push("pluck", (int(string), float(velocity)))
+        self._push("pluck", (int(string), float(velocity), bool(burst)))
 
     def set_chord(self, root_midi, quality="maj"):
         self._push("chord", (int(root_midi), str(quality)))
@@ -590,9 +593,10 @@ class AudioEngine:
                 if kind == "pluck":
                     if muted:
                         continue           # the kill switch is down: not played
-                    i, vel = payload
+                    i, vel, burst = payload
                     self._tell_bank()      # struck with the values of this moment
-                    self.synth.pluck(i, vel, brightness=self.param_targets["brightness"])
+                    self.synth.pluck(i, vel, brightness=self.param_targets["brightness"],
+                                     burst=burst)
                 elif kind == "play":
                     if self._play_live and not payload:
                         self._rest()       # the lanes stop driving the sound

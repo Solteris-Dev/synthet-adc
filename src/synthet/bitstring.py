@@ -335,7 +335,8 @@ class BitStringSynth:
 
     # -- articulation -----------------------------------------------------------
     def pluck(self, string: int, velocity: float = 1.0,
-              brightness: float | None = None):
+              brightness: float | None = None, burst: bool = True):
+        """`burst` is for the Modulo Koto (see there); it means nothing here."""
         if not 0 <= string < self.n:
             return
         duty = (0.125 + 0.375 * float(np.clip(brightness, 0.0, 1.0))

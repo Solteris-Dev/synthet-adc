@@ -901,7 +901,7 @@ def test_strings_pluck_where_they_are_drawn():
         engine = AudioEngine(n_strings=6)
         router = InputRouter(engine, n_strings=6)
         plucked = []
-        engine.pluck = lambda string, velocity=1.0: plucked.append(string)
+        engine.pluck = lambda string, velocity=1.0, **kw: plucked.append(string)
 
         class Pen:                       # a tablet event, as far as the surface looks at it
             def __init__(self, x, y, kind=QtCore.QEvent.TabletMove):
@@ -1078,7 +1078,7 @@ def test_keys_always_reach_the_instrument():
         for _ in range(5):
             qapp.processEvents()
         plucked = []
-        win.engine.pluck = lambda string, velocity=1.0: plucked.append(string)
+        win.engine.pluck = lambda string, velocity=1.0, **kw: plucked.append(string)
 
         # Nothing in the two bars can take the keyboard.
         for bar in (win.controls, win.fxbar):
@@ -1296,7 +1296,7 @@ def test_strings_are_plucked_on_the_way_in_and_drags_end_where_they_end():
         engine = AudioEngine(n_strings=6)
         router = InputRouter(engine, n_strings=6)
         plucked = []
-        engine.pluck = lambda string, velocity=1.0: plucked.append(string)
+        engine.pluck = lambda string, velocity=1.0, **kw: plucked.append(string)
         none, right = QtCore.Qt.NoButton, QtCore.Qt.RightButton
 
         s = PerformanceSurface(router, n_strings=6)

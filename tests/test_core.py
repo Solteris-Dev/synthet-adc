@@ -252,6 +252,114 @@ def test_koto_wrap_law_on_hard_pluck():
     assert np.any(window[: v.L // 2] < 0), "hard pluck must wrap-fold"
 
 
+def test_koto_bursts_only_when_struck_hard():
+    """A pluck is clean unless it is forceful: the new note takes the place of
+    what was ringing, at a height that follows the velocity up to the ceiling.
+    A forceful pluck on a ringing string bursts (the new wave piled on the old
+    one and wrapped at the ceiling) for a time that grows with the force up to
+    a cap; then the string is exactly the clean note. Keys never burst."""
+    from synthet.modulokoto import _wrap
+    M, K, duty = 64, 4, 0.369
+    start = ModuloKotoSynth.BURST_FROM
+    shortest, longest = ModuloKotoSynth.BURST_SECONDS
+    assert 0.5 < start < 1.0 and 0.0 < shortest < longest <= 0.5
+
+    def voice():
+        v = KotoVoice(48000)
+        v.set_f0(147.0)
+        v.L = v.L_target
+        return v
+
+    def window(v):
+        return v.buf[(v.w - v.L + np.arange(v.L)) & _MASK].copy()
+
+    def run(v, blocks):
+        return np.concatenate([v.render(256, K, M) for _ in range(blocks)])
+
+    def pluck(v, velocity, burst=True):
+        v.pluck(velocity, duty, M, forceful_from=start if burst else None,
+                burst_seconds=(shortest, longest))
+
+    # The same soft pluck twice leaves the same string: nothing piles up.
+    a = voice()
+    pluck(a, 0.5)
+    first = window(a)
+    assert np.abs(first).max() == round(0.5 * 1.5 * M)
+    run(a, 28)                                       # 150 ms: still ringing
+    pluck(a, 0.5)
+    assert np.array_equal(window(a), first) and a._burst_left == 0
+    # Height follows velocity and stops at the ceiling.
+    heights = []
+    for velocity in (0.2, 0.4, 0.6, 0.66, 0.9):
+        v = voice()
+        pluck(v, velocity, burst=False)
+        heights.append(float(np.abs(window(v)).max()))
+    assert heights == sorted(heights) and heights[0] < heights[2] and heights[-1] == M - 1
+
+    # A forceful pluck on a silent string has nothing to fold against: it is
+    # the loudest clean note (it used to wrap and come out quieter).
+    v = voice()
+    pluck(v, 1.0)
+    assert v._burst_left == 0 and set(np.unique(window(v))) == {-(M - 1.0), M - 1.0}
+
+    # On a ringing string it bursts.
+    lasted = []
+    for velocity in (0.7, 0.85, 1.0):
+        a, b = voice(), voice()
+        for v in (a, b):
+            pluck(v, 0.5)
+            run(v, 28)
+        ringing = window(a)
+        pluck(a, velocity)                           # bursts
+        pluck(b, velocity, burst=False)              # the same note without the burst
+        assert a._burst_left > 0 and b._burst_left == 0
+        seconds = a._burst_left / 48000
+        assert shortest - 1e-4 <= seconds <= longest + 1e-4
+        lasted.append(seconds)
+        # What bursts is the old law, unchanged.
+        k = int(np.clip(round(duty * a.L), 1, a.L - 1))
+        wave = np.full(a.L, -1.0, dtype=np.float32)
+        wave[:k] = 1.0
+        piled = _wrap(ringing + np.float32(round(velocity * 1.5 * M)) * wave, M)
+        assert np.array_equal(window(a._burst), piled)
+        # The string itself is the clean note either way.
+        assert np.array_equal(window(a), window(b))
+        left = a._burst_left
+        blocks = -(-left // 256) + 4
+        xa, xb = run(a, blocks), run(b, blocks)
+        assert not np.array_equal(xa[:left], xb[:left]), "the burst was not heard"
+        assert np.array_equal(xa[left:], xb[left:]), "after the burst the note is not the clean one"
+        assert a._burst_left == 0
+    assert lasted == sorted(lasted) and lasted[0] < lasted[-1]
+    assert abs(lasted[-1] - longest) < 1e-4, "flat out, the burst lasts the full cap"
+
+    # A clean pluck, or damping, ends a burst at once.
+    for stop in ("pluck", "damp"):
+        v = voice()
+        pluck(v, 0.5); run(v, 28); pluck(v, 1.0)
+        assert v._burst_left > 0
+        pluck(v, 0.4) if stop == "pluck" else v.damp()
+        assert v._burst_left == 0
+
+    # Through the bank: only a pluck that is allowed to burst does, and the
+    # bank's own settings are the ones used.
+    bank = ModuloKotoSynth(48000, 6)
+    d = ModuloKotoSynth.DEFAULTS
+    bank.set_params(brightness=d["brightness"], bits=d["bits"], sustain=d["sustain"])
+    bank.pluck(2, 0.5)
+    for _ in range(28):
+        bank.render(256)
+    bank.pluck(2, 0.9, burst=False)                  # as the keyboard plucks
+    assert bank.voices[2]._burst_left == 0
+    for _ in range(28):
+        bank.render(256)
+    bank.pluck(2, 0.9)                               # as a hard strum does
+    expected = shortest + (longest - shortest) * (0.9 - start) / (1.0 - start)
+    assert abs(bank.voices[2]._burst_left / 48000 - expected) < 1e-4
+    out = np.concatenate([bank.render(256) for _ in range(60)])
+    assert np.all(np.isfinite(out)) and bank.voices[2]._burst_left == 0
+
+
 def test_koto_parity_decay_and_existence_gate():
     """Truncation friction terminates notes via the existence threshold."""
     s = ModuloKotoSynth(48000, 6)
@@ -473,7 +581,9 @@ class FakeEngine:
         self.calls = []
         class _S: base = list(STANDARD_TUNING)
         self.synth = _S()
-    def pluck(self, s, v): self.calls.append(("pluck", s, round(v, 2)))
+    def pluck(self, s, v, burst=True):
+        self.calls.append(("pluck", s, round(v, 2)))
+        self.bursts = getattr(self, "bursts", []) + [burst]
     def set_bend(self, x): self.calls.append(("bend", round(x, 2)))
     def set_chord(self, r, q): self.calls.append(("chord", r, q))
     def set_tuning(self, t): self.calls.append(("tuning", tuple(t)))
@@ -2238,9 +2348,9 @@ def test_a_pluck_just_after_play_stops_uses_resting_values():
         koto.play(True); koto._callback(out, 256, None, None)
         assert koto.synth._M == 4
         struck_with = []
-        real_excite = koto.synth.voices[0].excite
-        koto.synth.voices[0].excite = lambda velocity, duty, M, *a, **k: (
-            struck_with.append(M), real_excite(velocity, duty, M, *a, **k))[1]
+        real_pluck = koto.synth.voices[0].pluck
+        koto.synth.voices[0].pluck = lambda velocity, duty, M, *a, **k: (
+            struck_with.append(M), real_pluck(velocity, duty, M, *a, **k))[1]
         koto.play(False); koto.pluck(0, 0.5)
         koto._callback(out, 256, None, None)
         assert struck_with == [64], f"the koto was struck at ceiling {struck_with} after Stop"

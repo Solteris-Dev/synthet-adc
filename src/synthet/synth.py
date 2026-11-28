@@ -180,7 +180,9 @@ class StringSynth:
                 v.decay = decay
 
     # -- articulation -----------------------------------------------------
-    def pluck(self, string: int, velocity: float = 1.0, brightness: float | None = None):
+    def pluck(self, string: int, velocity: float = 1.0, brightness: float | None = None,
+              burst: bool = True):
+        """`burst` is for the Modulo Koto (see there); it means nothing here."""
         if 0 <= string < self.n:
             self.voices[string].pluck(velocity, brightness)
 
