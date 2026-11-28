@@ -685,6 +685,187 @@ def test_engine_mute_silences_output():
         sd.OutputStream = orig
 
 
+def _quiet_stream():
+    """Swap sounddevice's stream for one that does nothing; returns the
+    function that puts the real one back."""
+    import sounddevice as sd
+    orig = sd.OutputStream
+
+    class DummyStream:
+        def __init__(self, *a, **k): pass
+        def start(self): pass
+        def stop(self): pass
+        def close(self): pass
+
+    sd.OutputStream = DummyStream
+    return lambda: setattr(sd, "OutputStream", orig)
+
+
+def test_mute_kills_what_was_ringing_for_good():
+    """Unmuting must never bring an old sound back: not a sustained note, not
+    a reverb tail, not after a long mute and not after a quick double tap."""
+    restore = _quiet_stream()
+    try:
+        from synthet.audio_engine import AudioEngine
+        out = np.zeros((256, 2), dtype=np.float32)
+
+        def peak(eng, blocks):
+            top = 0.0
+            for _ in range(blocks):
+                eng._callback(out, 256, None, None)
+                top = max(top, float(np.max(np.abs(out))))
+            return top
+
+        for bank in ("strings", "bitstring", "modulokoto"):
+            for muted_blocks in (int(3 * 48000 / 256), 2):     # 3 s, and ~10 ms
+                eng = AudioEngine(48000, 256, 2, 6, synth=bank)
+                eng.set_master(100)
+                eng.set_reverb_params({"decay": 12.0})
+                eng.param_targets.update(sustain=1.0, gain=1.0, reverb=1.0)
+                eng.set_chord(50, "min")
+                eng.set_bend(1.5)
+                for s in range(4):
+                    eng.pluck(s, 1.0)
+                assert peak(eng, 100) > 0.01, f"{bank}: should be ringing before the mute"
+                fretted = list(eng.synth.base)
+
+                eng.set_mute(True)
+                assert peak(eng, muted_blocks) == 0.0
+                eng.pluck(1, 1.0)                    # a pluck made while muted
+                assert peak(eng, 2) == 0.0
+                eng.set_mute(False)
+                where = f"{bank}, muted for {muted_blocks} blocks"
+                assert peak(eng, 200) == 0.0, f"{where}: sound came back on unmute"
+
+                # The instrument is as it was, just silent: same fretting and
+                # bend, and it plays again straight away.
+                assert list(eng.synth.base) == fretted and eng.synth.bend == 1.5
+                eng.pluck(0, 1.0)
+                assert peak(eng, 20) > 0.0, f"{where}: should play again after unmute"
+
+        # Muting twice in a row, or a mute across a synth switch, is harmless.
+        eng = AudioEngine(48000, 256, 2, 6)
+        eng.set_mute(True); eng.set_mute(True)
+        eng.set_synth("modulokoto")
+        assert peak(eng, 3) == 0.0 and isinstance(eng.synth, ModuloKotoSynth)
+        eng.set_mute(False)
+        eng.pluck(0, 1.0)
+        assert peak(eng, 20) > 0.0
+    finally:
+        restore()
+
+
+def test_recording_keeps_its_length_through_a_mute():
+    restore = _quiet_stream()
+    try:
+        from synthet.audio_engine import AudioEngine
+        eng = AudioEngine(48000, 256, 2, 6)
+        eng.param_targets["sustain"] = 1.0
+        out = np.zeros((256, 2), dtype=np.float32)
+        eng.start_record()
+        for i in range(100):
+            if i == 40:
+                eng.set_mute(True)
+            if i == 70:
+                eng.set_mute(False)
+            if i in (0, 70):
+                eng.pluck(0, 1.0)
+            eng._callback(out, 256, None, None)
+        eng.stop_record()
+        assert eng.has_take()
+        take = np.concatenate(eng._take)
+        assert take.shape == (100 * 256, 2), "a muted stretch must not shorten the take"
+        assert np.any(take[:40 * 256]) and np.any(take[70 * 256:])
+        assert not np.any(take[40 * 256:70 * 256]), "the muted stretch is silence"
+    finally:
+        restore()
+
+
+def test_engine_starts_without_an_audio_device():
+    """No output device, or one that will not start, must not stop the app."""
+    import sounddevice as sd
+    from synthet.audio_engine import AudioEngine
+    orig = sd.OutputStream
+
+    class NoDevice:
+        def __init__(self, *a, **k):
+            raise sd.PortAudioError("Error querying device -1")
+
+    class WillNotStart:
+        closed = False
+        def __init__(self, *a, **k): pass
+        def start(self):
+            raise sd.PortAudioError("Unanticipated host error")
+
+    try:
+        for broken in (NoDevice, WillNotStart):
+            sd.OutputStream = broken
+            eng = AudioEngine(48000, 256, 2, 6)
+            assert eng.stream is None and eng.audio_error, broken.__name__
+            out = np.zeros((256, 2), dtype=np.float32)
+            eng.pluck(0, 1.0)
+            eng._callback(out, 256, None, None)      # still works off line
+            assert np.any(out)
+            eng.close()                              # and closes without a stream
+    finally:
+        sd.OutputStream = orig
+    restore = _quiet_stream()
+    try:
+        assert AudioEngine(48000, 256, 2, 6).audio_error == ""
+    finally:
+        restore()
+
+
+def test_take_survives_a_failed_save():
+    """Whatever makes the write fail, the audio is kept until one succeeds."""
+    import os
+    import tempfile
+    import soundfile as sf
+    restore = _quiet_stream()
+    try:
+        from synthet.audio_engine import AudioEngine
+        out = np.zeros((256, 2), dtype=np.float32)
+
+        def record(eng, blocks):
+            eng.start_record()
+            eng.pluck(0, 1.0)
+            for _ in range(blocks):
+                eng._callback(out, 256, None, None)
+            eng.stop_record()
+
+        eng = AudioEngine(48000, 256, 2, 6)
+        assert eng.render_wav("unused.wav") is False and not eng.has_take()
+        record(eng, 20)
+        folder = tempfile.mkdtemp()
+        trap = os.path.join(folder, "take.wav")
+        os.mkdir(trap)                               # a folder where the file should go
+        for bad in (folder, trap, os.path.join(folder, "no-extension")):
+            try:
+                eng.render_wav(bad)
+            except Exception:
+                pass
+            else:
+                raise AssertionError(f"writing to {bad!r} should have failed")
+            assert eng.has_take(), f"the take was lost when saving to {bad!r} failed"
+
+        good = os.path.join(folder, "sub", "ok.wav")  # the folder is made for it
+        assert eng.render_wav(good) is True
+        assert sf.info(good).frames == 20 * 256
+        assert not eng.has_take() and eng.render_wav(good) is False
+
+        # A take that was never saved is not glued onto the next recording.
+        record(eng, 5)
+        try:
+            eng.render_wav(trap)
+        except Exception:
+            pass
+        record(eng, 3)
+        fresh = os.path.join(folder, "fresh.wav")
+        assert eng.render_wav(fresh) is True and sf.info(fresh).frames == 3 * 256
+    finally:
+        restore()
+
+
 # --- engine (stubbed stream) ------------------------------------------------------
 
 def test_engine_with_stubbed_stream():

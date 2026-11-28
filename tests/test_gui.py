@@ -92,6 +92,42 @@ def test_app_constructs_and_wires():
         win._on_record(True)
         assert win.engine.recording is True
         win._on_record(False)
+        assert win.controls.status.full_text == "Nothing recorded"
+
+        # A take is not lost when saving it fails: the player is asked for
+        # another place, and if they give up it is still kept.
+        import os
+        import tempfile
+        import soundfile as sf
+        folder = tempfile.mkdtemp()
+        real_new_path, real_ask = app_module._new_take_path, win._ask_take_path
+        app_module._new_take_path = lambda: folder          # a folder: cannot be written
+        asked = []
+        try:
+            def record_a_bit():
+                win._on_record(True)
+                win.engine.pluck(0, 1.0)
+                for _ in range(10):
+                    win.engine._callback(out, 256, None, None)
+
+            rescued = os.path.join(folder, "rescued")       # typed without .wav
+            win._ask_take_path = lambda path, exc: asked.append(path) or rescued
+            record_a_bit()
+            win._on_record(False)
+            assert asked == [folder]
+            assert win.controls.status.full_text == f"Saved {rescued}.wav"
+            assert sf.info(rescued + ".wav").frames == 10 * 256
+
+            win._ask_take_path = lambda path, exc: ""       # the player cancels
+            record_a_bit()
+            win._on_record(False)
+            assert win.controls.status.full_text.startswith("Take not saved")
+            assert win.engine.has_take(), "cancelling must not throw the take away"
+            later = os.path.join(folder, "later.wav")
+            win._save_take(later)
+            assert sf.info(later).frames == 10 * 256 and not win.engine.has_take()
+        finally:
+            app_module._new_take_path, win._ask_take_path = real_new_path, real_ask
 
         # Emergency mute wiring + the output actually goes silent
         win.controls.btnMute.setChecked(True)
@@ -485,6 +521,34 @@ def test_app_constructs_and_wires():
         sd.OutputStream = orig
 
 
+def test_app_opens_without_an_audio_device():
+    """With no output device the window still opens, says there is no sound,
+    and switches off the two controls that need one."""
+    class NoDevice:
+        def __init__(self, *a, **k):
+            raise sd.PortAudioError("Error querying device -1")
+
+    orig = sd.OutputStream
+    sd.OutputStream = NoDevice
+    try:
+        from PySide6 import QtWidgets
+        from synthet import app as app_module
+        qapp = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        win = app_module.Main()
+        win.show()
+        for _ in range(5):
+            qapp.processEvents()
+        assert win.engine.audio_error and win.engine.stream is None
+        assert win.controls.status.full_text.startswith("No sound")
+        assert not win.fxbar.btnPlay.isEnabled() and not win.controls.btnRec.isEnabled()
+        assert win.controls.btnMute.isEnabled() and win.fxbar.btnFx.isEnabled()
+        win.close()
+    finally:
+        sd.OutputStream = orig
+
+
 if __name__ == "__main__":
     test_app_constructs_and_wires()
     print("test_app_constructs_and_wires: OK")
+    test_app_opens_without_an_audio_device()
+    print("test_app_opens_without_an_audio_device: OK")

@@ -105,11 +105,23 @@ class AudioEngine:
         # Times the sound card ran dry because a block was late (dropouts).
         self.underruns = 0
 
-        self.stream = sd.OutputStream(
-            samplerate=self.sr, blocksize=self.block, channels=self.ch,
-            dtype="float32", callback=self._callback,
-        )
-        self.stream.start()
+        # Recorded blocks taken off the queue, kept until they are written.
+        self._take = []
+
+        # No output device (or one that will not open) must not stop the app
+        # from starting: the window still opens, with no sound, and
+        # `audio_error` says why. Opening and starting can each fail.
+        self.stream = None
+        self.audio_error = ""
+        try:
+            stream = sd.OutputStream(
+                samplerate=self.sr, blocksize=self.block, channels=self.ch,
+                dtype="float32", callback=self._callback,
+            )
+            stream.start()
+            self.stream = stream
+        except Exception as exc:
+            self.audio_error = str(exc) or type(exc).__name__
 
     # -- command plumbing (called from the GUI thread) --------------------
     def _push(self, kind, payload=None):
@@ -202,6 +214,9 @@ class AudioEngine:
         self.automation.playing = bool(on)
 
     def start_record(self):
+        """Begin a new take. Anything recorded before and never saved is
+        dropped, so it cannot end up at the front of this one."""
+        self.discard_take()
         self.recording = True
 
     def stop_record(self):
@@ -209,8 +224,21 @@ class AudioEngine:
 
     def set_mute(self, on: bool):
         """Emergency kill switch. Read live in the callback (an atomic bool),
-        so it silences the output on the very next block."""
-        self.muted = bool(on)
+        so it silences the output on the very next block.
+
+        Muting kills the sound outright instead of leaving it to die away
+        unheard: the voice bank is replaced by a silent copy of itself and
+        the FX are emptied, so nothing that was ringing (a koto drone, a
+        reverb tail) can come back when the mute is lifted, however short the
+        mute was. Plucks made while muted are ignored. The bank and FX keep
+        running, and a recording keeps its length, with silence for the
+        muted stretch."""
+        on = bool(on)
+        if on and not self.muted:
+            self.muted = True
+            self._push("kill", self.SYNTHS[self.synth_name](
+                samplerate=self.sr, n=self.n_strings))
+        self.muted = on
 
     def set_master(self, percent):
         """Master volume from the 0-100 slider. Read live in the callback (an
@@ -287,13 +315,29 @@ class AudioEngine:
         return True
 
     # -- the audio callback ----------------------------------------------
-    def _apply_commands(self):
+    def _apply_commands(self, muted=False):
         try:
             while True:
                 kind, payload = self.q_cmd.get_nowait()
                 if kind == "pluck":
+                    if muted:
+                        continue           # the kill switch is down: not played
                     i, vel = payload
                     self.synth.pluck(i, vel, brightness=self.param_targets["brightness"])
+                elif kind == "kill":
+                    # A silent bank of the same kind, keeping the tuning,
+                    # fretting and bend of the one it replaces.
+                    old = self.synth
+                    if type(payload) is type(old):
+                        payload.set_tuning(list(old.base))
+                        payload.set_bend(old.bend)
+                        if hasattr(payload, "set_warble"):
+                            payload.set_warble(self.warble_on)
+                        self.synth = payload
+                    elif hasattr(old, "damp_all"):   # the bank changed meanwhile
+                        old.damp_all()
+                    self.overdrive.reset()
+                    self.reverb.reset()
                 elif kind == "chord":
                     self.synth.set_chord(*payload)
                 elif kind == "tuning":
@@ -334,7 +378,8 @@ class AudioEngine:
     def _callback(self, outdata, frames, time, status):
         if status is not None and getattr(status, "output_underflow", False):
             self.underruns += 1
-        self._apply_commands()
+        muted = self.muted                 # one read, the same for the whole block
+        self._apply_commands(muted)
 
         # Advance the playhead and let drawn envelopes drive live parameters.
         self.automation.advance(frames / self.sr)
@@ -342,13 +387,6 @@ class AudioEngine:
             for name, val in self.automation.sample_all().items():
                 if name in self.param_targets:
                     self.param_targets[name] = val
-
-        # Emergency kill switch: hard-silence the output immediately. Checked
-        # after the command drain (so state stays consistent) but before any
-        # synthesis, so a stuck drone cannot leak through while muted.
-        if self.muted:
-            outdata.fill(0.0)
-            return
 
         # Continuous timbre params flow to the voice bank every block (the
         # Bitstring's lattice depth / tone / sustain are live, not pluck-time).
@@ -386,6 +424,11 @@ class AudioEngine:
             else:
                 stereo[:, :2] = wide
         np.nan_to_num(stereo, copy=False)      # never hand NaN to the sound card
+        # Emergency kill switch. Everything above still ran, so the bank and
+        # the FX move on in time while muted, but nothing is let through:
+        # the output, and a take being recorded, get silence.
+        if muted:
+            stereo.fill(0.0)
 
         # A take is what was played, not how loud it was monitored: record
         # before the master volume.
@@ -409,22 +452,42 @@ class AudioEngine:
         outdata[:] = stereo
 
     # -- rendering out ----------------------------------------------------
-    def render_wav(self, path):
-        chunks = []
+    def _collect_take(self):
         try:
             while True:
-                chunks.append(self.q_rec.get_nowait())
+                self._take.append(self.q_rec.get_nowait())
         except queue.Empty:
             pass
-        if not chunks:
+
+    def has_take(self):
+        """Whether there is recorded audio that has not been written yet."""
+        self._collect_take()
+        return bool(self._take)
+
+    def discard_take(self):
+        self._collect_take()
+        self._take = []
+
+    def render_wav(self, path):
+        """Write the take to `path`. Returns False when nothing was recorded.
+
+        The audio is only let go once the file has been written. If writing
+        fails, for whatever reason (the folder, the disk, a name libsndfile
+        will not take), the error is raised and the take is still here, so
+        the caller can try another path."""
+        self._collect_take()
+        if not self._take:
             return False
         folder = os.path.dirname(path)
         if folder:
             os.makedirs(folder, exist_ok=True)
-        sf.write(path, np.concatenate(chunks, axis=0), self.sr)
+        sf.write(path, np.concatenate(self._take, axis=0), self.sr)
+        self._take = []
         return True
 
     def close(self):
+        if self.stream is None:
+            return
         try:
             self.stream.stop()
             self.stream.close()

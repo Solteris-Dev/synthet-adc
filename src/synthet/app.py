@@ -116,6 +116,16 @@ class Main(QtWidgets.QMainWindow):
         self.controls.status.setText(
             f"MIDI: {ports[0]}" if opened and ports else "MIDI: none")
 
+        # No audio output: the app is still usable to look around, but there
+        # is no sound and nothing drives the playhead, so say so plainly.
+        if self.engine.audio_error:
+            self.controls.status.setText(
+                f"No sound: no audio output ({self.engine.audio_error})")
+            why = "Needs an audio output device, and none could be opened."
+            for button in (self.fxbar.btnPlay, self.controls.btnRec):
+                button.setEnabled(False)
+                button.setToolTip(why)
+
         # The engine starts at the low default volume; a level the player
         # chose on an earlier run replaces it.
         if self.prefs is not None:
@@ -140,14 +150,38 @@ class Main(QtWidgets.QMainWindow):
             self.engine.start_record()
         else:
             self.engine.stop_record()
+            self._save_take(_new_take_path())
+
+    def _save_take(self, path):
+        """Write the take, and do not lose it if that fails: the engine keeps
+        the audio until a write succeeds, and the player is asked for another
+        place to put it."""
+        while True:
             try:
-                path = _new_take_path()
                 ok = self.engine.render_wav(path)
-            except OSError as exc:
-                self.controls.status.setText(f"Could not save the take: {exc}")
-                return
-            self.controls.status.setText(
-                f"Saved {path}" if ok else "Nothing recorded")
+            except Exception as exc:    # the folder, the disk, libsndfile: anything
+                path = self._ask_take_path(path, exc)
+                if not path:
+                    self.controls.status.setText(
+                        f"Take not saved ({exc}). It is kept until you record again.")
+                    return
+                if not os.path.splitext(path)[1]:
+                    path += ".wav"
+                continue
+            self.controls.status.setText(f"Saved {path}" if ok else "Nothing recorded")
+            return
+
+    def _ask_take_path(self, failed_path, error):
+        """Saving to `failed_path` did not work: ask where to put the take
+        instead. Returns "" if the player gives up."""
+        desktop = QtCore.QStandardPaths.writableLocation(
+            QtCore.QStandardPaths.StandardLocation.DesktopLocation)
+        suggestion = os.path.join(desktop or os.path.expanduser("~"),
+                                  os.path.basename(failed_path) or "take.wav")
+        path, _ = QtWidgets.QFileDialog.getSaveFileName(
+            self, f"Could not save the take ({error}). Save it somewhere else",
+            suggestion, "WAV (*.wav)")
+        return path
 
     # -- mode sync --------------------------------------------------------
     def _on_mode_change(self, mode: Mode):
@@ -185,9 +219,7 @@ class Main(QtWidgets.QMainWindow):
     def _on_mute(self, on: bool):
         """Emergency kill switch: silence output and choke every ringing string
         so nothing blares back when unmuted."""
-        self.engine.set_mute(on)
-        if on:
-            self.engine.damp_all()
+        self.engine.set_mute(on)           # muting kills what is ringing, see there
         self.controls.status.setText("MUTED — press Esc / Mute to resume" if on else "")
 
     def _on_midi(self, msg):
@@ -237,6 +269,14 @@ def main():
     app = QtWidgets.QApplication(sys.argv)
     win = Main(prefs=QtCore.QSettings("synthet-adc", "synthet-adc"))
     win.show()
+    if win.engine.audio_error:
+        QtWidgets.QMessageBox.warning(
+            win, "synthet-adc: no sound",
+            "No audio output device could be opened, so synthet-adc will be "
+            "silent, and Play and Rec are switched off.\n\n"
+            "Connect or enable speakers or headphones in your sound settings, "
+            "then start synthet-adc again.\n\n"
+            f"Details: {win.engine.audio_error}")
     return app.exec()
 
 
