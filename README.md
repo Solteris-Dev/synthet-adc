@@ -1,48 +1,28 @@
 # synthet-adc
 
-A **computer-native instrument** — played like a real instrument, but the
-strings live in software and your mouse, tablet, and keyboard are the hands. Super WIP right now.  
+A **experimental software instrument** with physical modeling synths that don’t model real instruments or physics. It’s very much a WIP right now.  
+
+**The included synths are intended and designed to make fun sounds that aren't super realistic.**
+
 All feedback/testing is welcome! 
 
-Three pillars:
+## Install/Run
 
-1. **A switchable articulation matrix** — continuous pointer motion and
-   discrete keys trade the roles of *strumming* and *pitch* depending on a mode
-   you can flip live (from the UI or from a MIDI device).
-   
-   **Input is handled in a specifically opinionated way that's primarily meant for having fun with no special hardware.**
-   
-3. **Playhead envelopes** — draw multi-lane automation that loops over
-   the performance and drives the sound in real time.
-   
-   **There's settings for the synths in the software, and they can be drawn on screen/played to modulate the instrument's properties over time.**
-   
-5. **Impossible instruments** — the voice banks are *physical models of objects
-   that cannot exist*, designed so that every impossible law produces a sound
-   native to digital machines. The flagship is the **Modulo Koto**.
-   
-   **They make fun sounds that aren't super realistic.**
-   
+Works on **macOS, Windows, and Linux**. 
 
-## Provenance and guarantees
+For Windows users, go to the [releases page for a convenient installer](../../releases).  
+(MacOS and Linux installers planned) 
 
-synthet-adc's code is **substantially AI-generated** — mostly-to-entirely, by design and
-out in the open; we'd rather say so than pretend otherwise. The author mostly worked with Claude models/GPT-5.6/Gemini/Cursor models.
-We stand behind it and test
-what matters (28 headless tests, bit-exact DSP equivalence checks, a human in the loop),
-and we treat AI-written code as first-class — but it is provided **as-is, with no
-guarantees** (see [`LICENSE`](LICENSE) and [`SECURITY.md`](SECURITY.md)). Run it at your
-own risk, and if something's off, [open an issue](../../issues/new/choose). 
+It’s unsigned, so windows will give you a warning when installing. Because it’s not practical to get signed. 
 
-**This isn't a particularly hardened app, which is due to it being local/LLM generated code.**
 
-## Install & run
+### To install manually (MacOS/Linux distros)
 
-Works on **macOS, Windows, and Linux**. You need **Python 3.9+** (3.10+
+You need **Python 3.9+** (3.10+
 recommended) and `pip`. Everything installs from PyPI wheels — no compiler
 needed for the core app.
 
-### 1. Get the code and make a virtual environment
+#### 1. Get the code and make a virtual environment
 
 ```bash
 cd synthet-adc
@@ -60,7 +40,7 @@ Activate it (this is the only step that differs per platform):
 > On Windows PowerShell, if activation is blocked, run once:
 > `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`
 
-### 2. Install and launch — pick one path
+#### 2. Install and launch — pick one path
 
 **A. Install as a package (recommended)** — also gives you a `synthet-adc` command:
 
@@ -230,3 +210,14 @@ tuning, params, all lanes) save/load as JSON.
 * Descends from the `python-instrument-thingie` prototype; its bugs (a local
   `pedalboard.py` shadowing the pip package, unwired MIDI/storage, a broken
   duplex path) are fixed here, and FX/MIDI are optional extras.
+
+
+
+## Provenance and guarantees
+
+synthet-adc's code is **AI-generated** entirely. 
+It’s done with a lot of care, design input, and iteration. However it is provided **as-is, with no
+guarantees** (see [`LICENSE`](LICENSE) and [`SECURITY.md`](SECURITY.md)). Run it at your
+own risk, and if something's off, [open an issue](../../issues/new/choose). 
+
+Auditing the code intensively and trying to screen for especially severe issues are high priorities of the project.
