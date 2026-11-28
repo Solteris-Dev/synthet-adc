@@ -209,7 +209,7 @@ one bank the overdrive runs on). The app opens on the Koto, and the **Synth**
 buttons switch between the three. Each bank keeps **its own envelopes** —
 curves, resting values and loop length — with built-in defaults, so switching
 synths switches to that synth's set. Bitstring in particular caps its `bits`
-lane to a low **1–5 bit** range (vs. 1–8) so the whole lane travel — and the
+lane to a low **1–5 bit** range (the Koto's is 3–8) so the whole lane travel — and the
 editor's readout — lands in the crunchy zone where it sounds best; a hard strum
 on low bits is a highlight. It also comes with a drawn `bits` envelope over a
 1.5 s loop: press **Play** to hear it.
