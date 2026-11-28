@@ -1277,7 +1277,7 @@ def _mode_hint(mode: Mode, keymap) -> str:
 
     if mode is Mode.MOUSE_STRUM:
         hint = (f"Sweep the cursor across the strings, or click one · pluck: {keys('pick_')} · "
-                f"chords: {keys('root_')} · "
+                f"chords: {keys('root_')} · open: {keys('open')} · "
                 f"chord type: {keys('quality_')}")
     elif mode is Mode.MOUSE_PITCH:
         hint = f"Drag left↔right to bend · right-click resets · pluck: {keys('pluck_')}"

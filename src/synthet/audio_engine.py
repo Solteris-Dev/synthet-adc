@@ -199,6 +199,7 @@ class AudioEngine:
         # The audio thread's own notes on how the bank is being played, so a
         # new bank can carry on from the old one (see _hand_over).
         self._last_chord = None            # (root, quality) of the last chord fretted
+        self._chord_live = False           # ...and whether it is still fretted
         self._warble_live = False
         self._snarl_live = False           # the snarl key, as the audio thread knows it
         self._snarl_hand_live = False      # ...and "only the key snarls"
@@ -355,6 +356,11 @@ class AudioEngine:
     def restore_tuning(self):
         """Drop any chord override and return the strings to the open tuning."""
         self._push("tuning", list(self.tuning))
+
+    def open_strings(self, ring_out=False):
+        """Let go of the chord, as a chord key frets one: with `ring_out`
+        the ringing strings keep their notes until they are next plucked."""
+        self._push("open", bool(ring_out))
 
     def set_bend(self, semitones):
         semitones = _finite(semitones)
@@ -666,11 +672,15 @@ class AudioEngine:
         # is the one that plays. (No block is made between here and the end
         # of this command, so it is never heard half set up.)
         self.synth = bank
+        # The open tuning first; then the chord, fretted on it as the old
+        # bank had it. A chord that has been let go of is still fretted for
+        # a moment, only so the bank knows major from minor (its warble
+        # plays the chord's arpeggio), and then let go of again.
+        bank.set_tuning(list(old.open), glide=0.0)
         if self._last_chord is not None:
-            # Only so the bank knows major from minor (its warble plays the
-            # chord's arpeggio); the notes themselves are set just below.
             bank.set_chord(*self._last_chord, glide=0.0)
-        bank.set_tuning(list(old.base), glide=0.0)
+            if not self._chord_live:
+                bank.open_strings(glide=0.0)
         bank.set_bend(old.bend, glide=0.0)
         if hasattr(bank, "set_warble"):
             bank.set_warble(self._warble_live)
@@ -768,8 +778,13 @@ class AudioEngine:
                     root, quality, ring_out = payload
                     self.synth.set_chord(root, quality, ring_out=ring_out)
                     self._last_chord = (root, quality)
+                    self._chord_live = True
                 elif kind == "tuning":
                     self.synth.set_tuning(payload)
+                    self._chord_live = False
+                elif kind == "open":
+                    self.synth.open_strings(ring_out=payload)
+                    self._chord_live = False
                 elif kind == "bend":
                     self.synth.set_bend(payload)
                 elif kind == "param":

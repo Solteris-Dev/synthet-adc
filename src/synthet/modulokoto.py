@@ -66,7 +66,7 @@ from __future__ import annotations  # keeps `float | None` annotations 3.9-safe
 
 import numpy as np
 
-from .synth import STANDARD_TUNING, chord_voicing, midi_to_hz
+from .synth import STANDARD_TUNING, fret_chord, midi_to_hz
 
 _P = 2048                  # ring size (power of two -> & masking)
 _MASK = _P - 1
@@ -502,8 +502,10 @@ class ModuloKotoSynth:
         self._dc = 0.0             # output-side DC tracker (the lattice keeps
         self._slot0 = 0            #   its domain DC; only the wire is blocked)
         self._noise_off = 0
-        # `base` is what each string plays when it is plucked; `_held` is
+        # `open` is what each string is tuned to, `base` what it plays when
+        # it is plucked (its open note, or where a chord frets it), `_held`
         # the note it is on now (see set_chord).
+        self.open = list(self.base)
         self._held = list(self.base)
         self._apply_pitch(glide=0.0)
 
@@ -555,15 +557,25 @@ class ModuloKotoSynth:
         self._apply_pitch(glide)
 
     def set_tuning(self, midi_notes, glide: float = 0.0):
-        self._fret(midi_notes, glide, False)
+        """Tune the open strings. Any chord is let go of, and it takes
+        effect at once, ringing strings included."""
+        self.open = list(midi_notes)[: self.n]
+        self._fret(self.open, glide, False)
 
     def set_chord(self, root_midi: int, quality: str = "maj", glide: float = 0.02,
                   ring_out: bool = False):
-        """Fret a chord. With `ring_out`, a string that is ringing keeps the
-        note it has and takes its new one when it is next plucked; without,
-        every string goes to its new note now (ringing ones bend into it)."""
+        """Fret a chord on the open tuning: each string goes to the nearest
+        note of the chord at or above its open note (see fret_chord). With
+        `ring_out`, a string that is ringing keeps the note it has and takes
+        its new one when it is next plucked; without, every string goes to
+        its new note now (ringing ones bend into it)."""
         self.warble_intervals = [0, 3, 7] if quality in ("min",) else [0, 4, 7]
-        self._fret(chord_voicing(root_midi, quality, self.n), glide, ring_out)
+        self._fret(fret_chord(self.open, root_midi, quality), glide, ring_out)
+
+    def open_strings(self, glide: float = 0.02, ring_out: bool = False):
+        """Let go of the chord: every string back to its open note. With
+        `ring_out`, as for a chord (see set_chord)."""
+        self._fret(self.open, glide, ring_out)
 
     def set_bend(self, semitones: float, glide: float = 0.01):
         self.bend = float(semitones)

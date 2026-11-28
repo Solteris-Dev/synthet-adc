@@ -9,7 +9,7 @@ import time
 
 import numpy as np
 
-from synthet.synth import (StringSynth, midi_to_hz, chord_voicing,
+from synthet.synth import (StringSynth, midi_to_hz, chord_voicing, fret_chord,
                            STANDARD_TUNING)
 from synthet.bitstring import BitVoice, BitStringSynth
 from synthet.modulokoto import KotoVoice, ModuloKotoSynth, _P, _MASK
@@ -36,9 +36,9 @@ def test_string_synth_basics():
         s2.pluck(i, 1.0, 1.0)
     assert np.max(np.abs(s2.render(256))) <= 1.0  # full strum, no clip
 
-    s2.set_chord(48, "maj")
+    s2.set_chord(53, "maj")                       # F major: the low E is fretted at F
     s2.set_bend(2.0)
-    assert abs(s2.voices[0].target_freq - midi_to_hz(50)) < 1e-3
+    assert abs(s2.voices[0].target_freq - midi_to_hz(41 + 2)) < 1e-3
 
 
 def test_string_synth_sustain_param():
@@ -165,7 +165,7 @@ def test_bitstring_survives_refret():
     s.pluck(0, 1.0)
     s.render(1024)
     L_before = s.voices[0].L
-    s.set_chord(52, "min")                        # re-fret mid-ring
+    s.set_chord(53, "min")                        # re-fret mid-ring: the low E goes up to F
     out = s.render(1024)
     assert s.voices[0].L != L_before, "chord change must retune the loop"
     assert np.max(np.abs(out)) > 0, "the wave must survive the length change"
@@ -642,6 +642,7 @@ class FakeEngine:
     def set_tuning(self, t): self.calls.append(("tuning", tuple(t)))
     def set_param(self, n, v): self.calls.append(("param", n, round(v, 2)))
     def damp_all(self): self.calls.append(("damp",))
+    def open_strings(self, ring_out=False): self.calls.append(("open", ring_out))
     def snarl(self, on): self.calls.append(("snarl", on))
     def snarl_by_hand(self, on): self.calls.append(("by hand", on))
 
@@ -860,6 +861,21 @@ def test_keymap_is_the_one_table_the_keyboard_plays_from():
     r.bend_into = False
     r.key_pressed("s")
     assert fe.ring_outs[-1] is True
+    # L lets go of the chord: the open strings again, ringing out like a
+    # chord change (or bent into at once, with Alt). The chord is named
+    # without an octave, since it sits where the tuning puts it.
+    assert k.key("open") == "L" and k.action(km.PITCH, "l") == "open"
+    assert k.action(km.STRUM, "l") is None
+    fe.calls.clear(); del said[:]
+    r.key_pressed("d"); r.key_pressed("l")
+    assert fe.calls[-1] == ("open", True), fe.calls
+    assert said == [f"E {r.quality}", "open strings"], said
+    r.bend_into = True
+    r.key_pressed("l")
+    assert fe.calls[-1] == ("open", False)
+    r.bend_into = False
+    r.key_pressed("w")                               # no chord fretted: the first one
+    assert fe.calls[-1] == ("chord", r.root, "min")
     # With no chord fretted yet, it is the chord on the first note.
     fresh = InputRouter(fe, n_strings=6); fe.calls.clear()
     fresh.key_pressed("w")
@@ -1155,7 +1171,7 @@ def test_a_chord_rings_out_and_each_string_takes_it_when_next_plucked():
     plucked; a silent string takes it at once, having nothing to keep.
     Without `ring_out` (Alt held, in the app) it is as it was. On all three
     synths."""
-    from synthet.synth import StringSynth, chord_voicing
+    from synthet.synth import StringSynth, fret_chord
 
     def pitch(bank, string):
         voice = bank.voices[string]
@@ -1166,12 +1182,15 @@ def test_a_chord_rings_out_and_each_string_takes_it_when_next_plucked():
     def same(hz, note):
         return abs(hz - midi_to_hz(note)) < 1e-6 * midi_to_hz(note)
 
-    chord, other = chord_voicing(48, "maj", 6), chord_voicing(50, "min", 6)
+    # A tuning and two chords that move every string, and differently.
+    tuning = [41, 46, 51, 56, 61, 66]
+    chord, other = fret_chord(tuning, 48, "maj"), fret_chord(tuning, 50, "min")
     for Bank in (StringSynth, BitStringSynth, ModuloKotoSynth):
         name = Bank.__name__
         s = Bank(48000, n=6)
-        tuning = list(s.base)
+        s.set_tuning(tuning)
         assert all(a != b for a, b in zip(tuning, chord)), "the test needs every string to move"
+        assert all(a != b for a, b in zip(chord, other))
         s.pluck(0, 0.8, burst=False); s.pluck(1, 0.8, burst=False)
         s.render(256)
         s.set_chord(48, "maj", ring_out=True)
@@ -1234,7 +1253,7 @@ def test_a_chord_rings_out_and_each_string_takes_it_when_next_plucked():
     try:
         eng = AudioEngine(48000, 256, 2, 6, synth="modulokoto")
         out = np.zeros((256, 2), dtype=np.float32)
-        tuning = list(eng.synth.base)
+        eng.set_tuning(tuning)
         eng.pluck(0, 0.8)
         eng._callback(out, 256, None, None)
         eng.set_chord(48, "maj", ring_out=True)
@@ -1247,6 +1266,109 @@ def test_a_chord_rings_out_and_each_string_takes_it_when_next_plucked():
         eng.set_synth("strings")
         eng._callback(out, 256, None, None)
         assert eng.synth.base == chord and eng.faults == 0
+    finally:
+        sd.OutputStream = orig
+
+
+def test_a_chord_is_fretted_on_whatever_the_strings_are_tuned_to():
+    """A chord used to replace all six strings with one fixed set of notes,
+    so a custom tuning was gone the moment a chord key was pressed. Now each
+    string goes to the nearest note of the chord at or above its open note,
+    as a player frets one: in standard tuning that gives the shapes
+    guitarists play, in a tuning that is itself a chord a straight barre,
+    and any tuning a chord of its own. Letting go of the chord gives the
+    open strings back."""
+    from synthet.synth import StringSynth, chord_tones, fret_chord
+
+    def frets(tuning, chord_root, quality="maj"):
+        return [note - string for note, string in zip(fret_chord(tuning, chord_root, quality), tuning)]
+
+    standard = list(STANDARD_TUNING)                     # E A D G B E
+    assert frets(standard, 52) == [0, 2, 2, 1, 0, 0], "E major is the open E shape"
+    assert frets(standard, 55) == [3, 2, 0, 0, 0, 3], "G major is the open G shape"
+    assert frets(standard, 48) == [0, 3, 2, 0, 1, 0], "C major, over the open low E"
+    assert frets(standard, 45, "min") == [0, 0, 2, 2, 1, 0], "A minor is the open Am shape"
+    assert frets(standard, 52, "7") == [0, 2, 0, 1, 0, 0], "E7 is the open E7 shape"
+    open_g = [38, 43, 50, 55, 59, 62]                    # D G D G B D
+    assert frets(open_g, 43) == [0] * 6, "the tuning's own chord is the open strings"
+    assert frets(open_g, 45) == [2] * 6, "a tone up is a barre at the second fret"
+    # Further up it is not the barre a player might reach for (C major at
+    # the fifth fret) but the nearest notes of the chord, lower down.
+    assert frets(open_g, 48) == [2, 0, 2, 0, 1, 2]
+    drop_d = [38, 45, 50, 55, 59, 64]
+    assert frets(drop_d, 50) == [0, 0, 0, 2, 3, 2], "D major on drop D keeps its low D"
+    # Whatever the tuning and the chord: every string is on a note of the
+    # chord, at or above its open note, within the eleven frets that takes;
+    # and which octave the root is named in changes nothing.
+    odd = [36, 41, 47, 52, 58, 61]
+    for tuning in (standard, open_g, drop_d, odd):
+        for chord_root in range(48, 60):
+            for quality in ("maj", "min", "7", "maj7", "sus4", "5"):
+                fretted = fret_chord(tuning, chord_root, quality)
+                tones = {(chord_root + t) % 12 for t in chord_tones(quality)}
+                assert all(note % 12 in tones for note in fretted), (tuning, chord_root, quality)
+                assert all(0 <= note - string <= 11 for note, string in zip(fretted, tuning))
+                assert fretted == fret_chord(tuning, chord_root - 24, quality)
+    assert chord_tones("maj") == [0, 4, 7] and chord_tones("5") == [0, 7]
+    assert all(note <= 127 for note in fret_chord([127, 126, 120], 48))
+
+    # On each synth: the chord follows the tuning, and the tuning survives.
+    for Bank in (StringSynth, BitStringSynth, ModuloKotoSynth):
+        s = Bank(48000, n=6)
+        assert s.open == standard == s.base
+        s.set_chord(52, "maj")
+        assert [b - o for b, o in zip(s.base, s.open)] == [0, 2, 2, 1, 0, 0], Bank.__name__
+        s.set_tuning(open_g)
+        assert s.open == open_g == s.base, "a new tuning lets go of the chord"
+        s.set_chord(45, "maj")
+        assert s.base == [n + 2 for n in open_g] and s.open == open_g
+        s.set_chord(45, "min")
+        assert s.base == fret_chord(open_g, 45, "min") != [n + 2 for n in open_g]
+        s.pluck(0, 0.8, burst=False)
+        s.render(256)
+        s.open_strings(ring_out=True)                    # the ringing string rings out
+        assert s.base == open_g and s._held[0] != open_g[0] and s._held[1:] == open_g[1:]
+        s.pluck(0, 0.8, burst=False)
+        assert s._held == open_g
+        s.set_chord(48, "maj")
+        s.open_strings()
+        assert s.base == open_g == s._held
+
+    # Through the engine: the tuning is the engine's, a chord is fretted on
+    # it, the key back to the open strings lets go of the chord, and all of
+    # it comes through a switch of synth.
+    from synthet.audio_engine import AudioEngine, sd
+    orig = sd.OutputStream
+
+    class DummyStream:
+        def __init__(self, *a, **k): pass
+        def start(self): pass
+        def stop(self): pass
+        def close(self): pass
+
+    sd.OutputStream = DummyStream
+    try:
+        eng = AudioEngine(48000, 256, 2, 6, synth="modulokoto")
+        out = np.zeros((256, 2), dtype=np.float32)
+
+        def run():
+            eng._callback(out, 256, None, None)
+
+        eng.set_tuning(drop_d); eng.set_chord(50, "maj"); run()
+        assert eng.synth.open == drop_d and eng.synth.base == fret_chord(drop_d, 50)
+        eng.set_synth("strings"); run()
+        assert eng.synth.open == drop_d and eng.synth.base == fret_chord(drop_d, 50), \
+            "the switch lost the chord or the tuning"
+        eng.open_strings(); run()
+        assert eng.synth.base == drop_d
+        eng.set_synth("bitstring"); run()
+        assert eng.synth.open == drop_d == eng.synth.base, "the switch fretted the chord again"
+        eng.set_chord(45, "min"); run()
+        eng.set_tuning(open_g); run()                    # retuning lets go of the chord
+        eng.set_synth("modulokoto"); run()
+        assert eng.synth.open == open_g == eng.synth.base and eng.tuning == open_g
+        assert eng.synth.warble_intervals == [0, 3, 7], "it still knows the chord was minor"
+        assert eng.faults == 0
     finally:
         sd.OutputStream = orig
 
@@ -2467,7 +2589,7 @@ def test_bank_handover_keeps_how_it_is_being_played():
         assert list(eng.synth.base) == low, "the new bank sounds the old tuning"
         # ...and a chord likewise.
         eng.set_chord(50, "min"); eng.set_synth("modulokoto"); run(eng)
-        assert list(eng.synth.base) == chord_voicing(50, "min", 6)
+        assert list(eng.synth.base) == fret_chord(low, 50, "min") != low
 
         # The bend is carried over, so what sounds matches what is shown.
         eng = AudioEngine(48000, 256, 2, 6)
@@ -2494,7 +2616,7 @@ def test_bank_handover_keeps_how_it_is_being_played():
         eng.set_synth("strings"); run(eng)
         eng.set_synth("modulokoto"); run(eng)
         assert eng.synth.warble_intervals == [0, 3, 7] and eng.synth.warble_on is True
-        assert list(eng.synth.base) == chord_voicing(50, "min", 6)
+        assert list(eng.synth.base) == fret_chord(STANDARD_TUNING, 50, "min")
         # Warble switched off while on the bank without it stays off.
         eng.set_synth("strings"); eng.set_warble(False); eng.set_synth("bitstring"); run(eng)
         assert eng.synth.warble_on is False

@@ -44,6 +44,7 @@ ACTIONS = tuple(
        for n, key in enumerate("ASDFGHJK", start=1)]
     + [(f"quality_{name}", f"{label} chords", PITCH, key)
        for (name, label), key in zip(QUALITIES, "QWERTY")]
+    + [("open", "Open strings: let go of the chord", PITCH, "L")]
     # The number keys pluck while the mouse strums too, so the keyboard can
     # always make a sound. A key belongs to one context, so these are actions
     # of their own ("pick", not "pluck") and can be given other keys.

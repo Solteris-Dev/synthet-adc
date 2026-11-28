@@ -276,7 +276,9 @@ class InputRouter:
         # change did before.
         self.engine.set_chord(root, self.quality, ring_out=not self.bend_into)
         if self.on_pitch:
-            self.on_pitch(f"{_note_name(root)} {self.quality}")
+            # Named without an octave: the chord is fretted on the strings as
+            # they are tuned, so its notes come where the tuning puts them.
+            self.on_pitch(f"{_NOTE_NAMES[int(root) % 12]} {self.quality}")
 
     def do(self, action):
         """Carry out one keyboard action from the key map."""
@@ -292,6 +294,13 @@ class InputRouter:
         elif kind == "root":                   # a chord on a note of the scale
             degree = int(arg) - 1
             self._fret(self.root + MAJOR_SCALE[degree % len(MAJOR_SCALE)])
+        elif action == "open":                 # let go of the chord
+            self._chord_root = None
+            self.current_bend = 0.0
+            self.engine.set_bend(0.0)
+            self.engine.open_strings(ring_out=not self.bend_into)
+            if self.on_pitch:
+                self.on_pitch("open strings")
         elif kind in ("pluck", "pick"):        # "less analog" strumming; "pick"
             #                                    is the same while the mouse strums
             string = int(arg) - 1

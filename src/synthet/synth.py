@@ -21,7 +21,11 @@ import numpy as np
 # Standard guitar tuning as MIDI note numbers: E2 A2 D3 G3 B3 E4
 STANDARD_TUNING = [40, 45, 50, 55, 59, 64]
 
-# Chord "shapes" as semitone offsets stacked across the 6 strings, low -> high.
+# The chord types, each as a stack of semitone offsets from the root. What
+# the instrument takes from a stack is its notes (see chord_tones): a chord
+# is fretted on whatever the strings are tuned to (see fret_chord), not
+# laid out in this order. (chord_voicing still lays it out so, for code that
+# wants a fixed set of notes.)
 CHORD_SHAPES = {
     "maj":  [0, 7, 12, 16, 19, 24],
     "min":  [0, 7, 12, 15, 19, 24],
@@ -52,6 +56,34 @@ def chord_voicing(root_midi: int, quality: str = "maj", n: int = 6):
     """Return `n` MIDI notes voicing `quality` on `root_midi`, low -> high."""
     shape = CHORD_SHAPES.get(quality, CHORD_SHAPES["maj"])
     return [root_midi + shape[i % len(shape)] for i in range(n)]
+
+
+def chord_tones(quality: str = "maj"):
+    """The notes of a chord type, as semitones above its root within one
+    octave: major is [0, 4, 7]."""
+    shape = CHORD_SHAPES.get(quality, CHORD_SHAPES["maj"])
+    return sorted({offset % 12 for offset in shape})
+
+
+def fret_chord(open_notes, root_midi: int, quality: str = "maj"):
+    """A chord as a player frets it on strings tuned to `open_notes`: each
+    string goes to the nearest note of the chord at or above its open note
+    (a string cannot go below it). Returns one MIDI note per string.
+
+    Only which notes the chord has matters, not the octave of `root_midi`.
+    The chord comes out voiced the tuning's own way. In standard tuning
+    that gives the shapes guitarists play: E major is 0 2 2 1 0 0 and
+    G major 3 2 0 0 0 3, counted in frets from the lowest string. In a
+    tuning that is itself a chord it gives a straight barre: A major on
+    open G is every string at the second fret. The lowest string takes the
+    nearest chord note like the others, which is not always the root."""
+    tones = {(int(root_midi) + tone) % 12 for tone in chord_tones(quality)}
+    fretted = []
+    for note in open_notes:
+        note = int(note)
+        up = next(k for k in range(12) if (note + k) % 12 in tones)
+        fretted.append(note + up if note + up <= 127 else note + up - 12)
+    return fretted
 
 
 # --- synthesis --------------------------------------------------------------
@@ -149,9 +181,12 @@ class StringSynth:
         if len(self.base) < n:                          # pad if fewer than n given
             self.base += [self.base[-1] + 5] * (n - len(self.base))
         self.bend = 0.0            # global pitch bend in semitones
-        # `base` is what each string plays when it is plucked; `_held` is
-        # the note it is on now. They differ for a string that is ringing
-        # out an older note (see set_chord).
+        # Three notes a string: `open` is what it is tuned to, `base` what
+        # it plays when it is plucked (its open note, or the note a chord
+        # frets it at), and `_held` the note it is on now. The last two
+        # differ for a string that is ringing out an older note (see
+        # set_chord).
+        self.open = list(self.base)
         self._held = list(self.base)
         self._apply_pitch()
 
@@ -168,14 +203,24 @@ class StringSynth:
         self._apply_pitch(glide)
 
     def set_tuning(self, midi_notes, glide: float = 0.02):
-        self._fret(midi_notes, glide, False)
+        """Tune the open strings. Any chord is let go of, and it takes
+        effect at once, ringing strings included."""
+        self.open = list(midi_notes)[: self.n]
+        self._fret(self.open, glide, False)
 
     def set_chord(self, root_midi: int, quality: str = "maj", glide: float = 0.03,
                   ring_out: bool = False):
-        """Fret a chord. With `ring_out`, a string that is ringing keeps the
-        note it has and takes its new one when it is next plucked; without,
-        every string goes to its new note now (ringing ones bend into it)."""
-        self._fret(chord_voicing(root_midi, quality, self.n), glide, ring_out)
+        """Fret a chord on the open tuning: each string goes to the nearest
+        note of the chord at or above its open note (see fret_chord). With
+        `ring_out`, a string that is ringing keeps the note it has and takes
+        its new one when it is next plucked; without, every string goes to
+        its new note now (ringing ones bend into it)."""
+        self._fret(fret_chord(self.open, root_midi, quality), glide, ring_out)
+
+    def open_strings(self, glide: float = 0.03, ring_out: bool = False):
+        """Let go of the chord: every string back to its open note. With
+        `ring_out`, as for a chord (see set_chord)."""
+        self._fret(self.open, glide, ring_out)
 
     def set_bend(self, semitones: float, glide: float = 0.01):
         """Continuous pitch (mouse-as-pitch): slide every string together."""
