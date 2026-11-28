@@ -1,7 +1,7 @@
 ; Inno Setup script for the Windows installer. Build the app folder first
 ; (see synthet-adc.spec), then from the repo root:
 ;
-;     iscc /DAppVersion=0.1.0 packaging\windows\installer.iss
+;     iscc /DAppVersion=0.3.0b1 packaging\windows\installer.iss
 ;
 ; Output: dist\synthet-adc-<version>-windows-setup.exe
 ; Installs per user (no administrator prompt) with a Start Menu entry and an

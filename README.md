@@ -29,7 +29,7 @@ Three pillars:
 synthet-adc's code is **substantially AI-generated** — mostly-to-entirely, by design and
 out in the open; we'd rather say so than pretend otherwise. The author mostly worked with Claude models/GPT-5.6/Gemini/Cursor models.
 We stand behind it and test
-what matters (28 headless tests, bit-exact DSP equivalence checks, a human in the loop),
+what matters (81 headless tests, bit-exact DSP equivalence checks, a human in the loop),
 and we treat AI-written code as first-class — but it is provided **as-is, with no
 guarantees** (see [`LICENSE`](LICENSE) and [`SECURITY.md`](SECURITY.md)). Run it at your
 own risk, and if something's off, [open an issue](../../issues/new/choose). 
@@ -40,8 +40,11 @@ own risk, and if something's off, [open an issue](../../issues/new/choose).
 
 ### Windows: download and run (no Python needed)
 
-Get the latest files from the
-[Releases page](https://github.com/Solteris-Dev/synthet-adc/releases/latest):
+Get the files from the
+[Releases page](https://github.com/Solteris-Dev/synthet-adc/releases). A build
+marked *Pre-release* there is a beta: newer, and less tried. The
+[latest release](https://github.com/Solteris-Dev/synthet-adc/releases/latest)
+link always goes to the newest build that is not a beta.
 
 - **`synthet-adc-<version>-windows-setup.exe`** — installer. Installs for your
   user only (no administrator prompt), adds a Start Menu entry, and can be
@@ -49,16 +52,30 @@ Get the latest files from the
 - **`synthet-adc-<version>-windows-portable.zip`** — no install. Unzip it
   anywhere and run `synthet-adc.exe` from the folder.
 
-Both are 64-bit, for Windows 10 and 11. Two things to expect:
+Both are 64-bit, for Windows 10 and 11. Three things to expect:
 
 - **Windows will warn about an unknown publisher.** The files are not
   code-signed, so SmartScreen shows "Windows protected your PC" the first
   time. Choose *More info → Run anyway* if you trust this repo. The files are
   built by the [`Windows build`](.github/workflows/windows-build.yml) workflow
   from the tagged source.
-- **The download has MIDI mode switching but no FX chain.** The optional
-  reverb/VST3 hosting uses `pedalboard`, which is GPLv3 and is left out of the
-  download; install from source (below) with the `fx` extra if you want it.
+- **How far the sound is behind your hands depends on your machine.** The
+  app plays through Windows' low-latency sound system (WASAPI, in shared
+  mode, so other programs keep their sound). On the machine it was measured
+  on, that is about 35 ms. If WASAPI cannot be used, the app still plays,
+  through Windows' older sound system, about a fifth of a second late
+  (187 ms measured), which you will notice when you play. The app tells you
+  when that happens: at start-up the status line reads "Sound is delayed by
+  about N ms", and the bottom line of the **FX…** panel always shows the
+  sound system in use and its delay.
+- **The volume starts low.** The **Vol** slider opens at 70% (−12 dB) and the
+  app remembers where you leave it. A limiter after everything else keeps
+  the output below full scale whatever the settings.
+
+Everything the app does is in the download: the reverb and the overdrive are
+built in, and MIDI mode switching works when a MIDI device is connected.
+`pedalboard`, which is GPLv3, is still left out of it; the licences of what is
+bundled are in the About box.
 
 Recordings made with **Rec** are saved to `Music\synthet-adc`.
 
@@ -91,7 +108,7 @@ Activate it (this is the only step that differs per platform):
 **A. Install as a package (recommended)** — also gives you a `synthet-adc` command:
 
 ```bash
-pip install -e .            # add extras: pip install -e ".[fx,midi]"
+pip install -e .            # with MIDI: pip install -e ".[midi]"
 synthet-adc                 # or:  python -m synthet
 ```
 
@@ -102,14 +119,19 @@ pip install -r requirements.txt
 python run.py
 ```
 
-Both paths are equivalent; use whichever you prefer. The optional extras
-(`fx` = pedalboard reverb/VST3, `midi` = MIDI mode switching) are not required —
-the app runs fine without them (dry synth, UI-only mode switching).
+Both paths are equivalent; use whichever you prefer. The optional `midi`
+extra adds MIDI mode switching; without it the app runs the same and the mode
+is switched from the window. The reverb and the overdrive are built in and
+need nothing extra. (There is also an `fx` extra, which installs `pedalboard`,
+a GPLv3 library, for hosting VST3 plugins from code. Nothing in the app's
+window uses it yet.)
 
 ### Platform notes
 
 - **macOS** — works out of the box (CoreAudio). Nothing extra to install.
-- **Windows** — works out of the box (WASAPI/MME). Nothing extra to install.
+- **Windows** — works out of the box. Nothing extra to install. Sound goes
+  through WASAPI where it can, as in the download (see the note on delay
+  above).
 - **Linux** — the `sounddevice`/`soundfile` wheels need two system libraries,
   and Qt needs a few X/Wayland libs for the window. On Debian/Ubuntu:
   ```bash
@@ -123,7 +145,8 @@ the app runs fine without them (dry synth, UI-only mode switching).
 
 ```bash
 python examples/render_demo.py        # renders a ~30 s audio tour to a WAV
-python tests/test_core.py             # 28 headless self-tests (no pytest needed)
+python tests/test_core.py             # 69 headless self-tests (no pytest needed)
+python tests/test_gui.py              # 12 more: the whole window, built off-screen
 ```
 
 `render_demo.py` needs no audio device or GUI — handy for a headless box or a
@@ -132,10 +155,17 @@ have it: `pip install pytest && python -m pytest tests/`.)
 
 ### Troubleshooting
 
-- **`PortAudioError: Error opening OutputStream`** — no output device is
-  available (common on headless/SSH sessions or in a container). The GUI still
-  opens; `render_demo.py` still works. Plug in / select an output device, or run
-  on a machine with audio.
+- **"No sound: no audio output"** — no output device could be opened (common
+  on headless/SSH sessions or in a container). The app says so when it starts
+  and opens anyway, silent, with Play and Rec switched off; `render_demo.py`
+  still works. Connect or enable an output device and start the app again.
+- **The sound is late, or crackles** — open **FX…** and read its bottom line.
+  It names the sound system in use, the delay that system reports, and how
+  many times the sound card ran out of audio this run. On Windows, a system
+  other than WASAPI there means the low-latency stream could not be used (the
+  status line gave the reason at start-up). There is no setting for this yet.
+  On macOS and Linux the app uses the system's default stream, and the delay
+  has not been measured.
 - **Linux: the window doesn't appear / `xcb` plugin error** — install the Qt
   libs listed above (`libxcb-cursor0` is the usual missing one on newer distros).
 - **`No module named synthet` when using `python run.py`** — run it from the
@@ -155,7 +185,7 @@ direct cause of a chip-native sound:
 | Impossible law | What you hear |
 | --- | --- |
 | Displacement is quantised to 2^B rungs (B = 3–8, the **bits** lane, live) | staircase waves: pulse-flavoured spectra; buzz that grows *relative* to the note as it decays — tails get grittier, not smoother |
-| Displacement space is a ring: past +max **wraps** to −max (integer overflow as law) | hard plucks (velocity ≳ 0.66) snarl with wrap-folded polarity flips, then self-clean; diving the bits lane wrap-folds ringing notes live |
+| Displacement space is a ring: past +max **wraps** to −max (integer overflow as law) | the **burst**: a forceful pluck (velocity ≥ 2/3) on a string that is still ringing piles on the old wave and wraps into a snarl of polarity flips, for 30 ms just over the threshold up to 150 ms flat out, and then the note is clean; softer plucks are clean; diving the bits lane wrap-folds ringing notes live |
 | The only friction is **truncation-toward-zero** at the bridge — a narrow gate touching 1 cell in K per pass (K = the sustain lane, a 2-bit register: 2/4/8/closed) | terraced, digit-dependent decay: two identical notes die slightly differently; longer strings ring longer; at sustain = 1 the gate closes and rounding **freezes the wave into an immortal drone** |
 | **The existence threshold**: motion under one quantum does not exist | notes never fade out — they gate off hard, like a chip channel |
 | Space is gridded and the world clock is slow: pitch = sr/(H·(L+0.5)), integer L; the pickup holds values between ticks (ZOH) | the exact NES period-register pitch grid (machine temperament up high); bends **zipper** in integer steps; alias shimmer on high notes |
@@ -174,11 +204,15 @@ from the losers were grafted in. The **bitstring** bank (the runner-up: a
 quantised waveguide with error-feedback "rounding debts", smooth continuous
 pitch, and resample-preserving re-fretting) ships alongside it — its glassy
 theremin-like bends complement the Koto's zipper grid in `MOUSE_PITCH` mode —
-plus **strings**, a clean plucked-string bank, as the control group. Each bank
-carries **per-synth sane defaults** for the five envelope lanes, applied on
-switch. Bitstring in particular caps its `bits` lane to a low **1–5 bit** range
-(vs. 1–8) so the whole lane travel — and the editor's readout — lands in the
-crunchy zone where it sounds best; a hard strum on low bits is a highlight.
+plus **strings**, a clean plucked-string bank, as the control group (and the
+one bank the overdrive runs on). The app opens on the Koto, and the **Synth**
+buttons switch between the three. Each bank keeps **its own envelopes** —
+curves, resting values and loop length — with built-in defaults, so switching
+synths switches to that synth's set. Bitstring in particular caps its `bits`
+lane to a low **1–5 bit** range (vs. 1–8) so the whole lane travel — and the
+editor's readout — lands in the crunchy zone where it sounds best; a hard strum
+on low bits is a highlight. It also comes with a drawn `bits` envelope over a
+1.5 s loop: press **Play** to hear it.
 
 ## Ask 1 — the input matrix
 
@@ -186,24 +220,42 @@ Two articulation **roles**, mapped onto **devices** by the current `Mode`:
 
 | Mode | Mouse / tablet (analog) | Keyboard (discrete) |
 | ---- | ----------------------- | ------------------- |
-| `MOUSE_STRUM` | **strum** — sweep the cursor across the string lanes (bare hover strums); speed = velocity, direction = up/down-stroke | **pitch** — `a s d f g h j k` chord roots; `q w e r t y` quality |
+| `MOUSE_STRUM` | **strum** — sweep the cursor across the strings (bare hover strums); a string plucks as the cursor crosses its line; speed = velocity, direction = up/down-stroke | **pitch** — `a s d f g h j k` chord roots; `q w e r t y` quality |
 | `MOUSE_PITCH` | **pitch** — drag left↔right to bend (koto: zipper steps; bitstring: smooth glide); **right-click resets** to 0 | **strum** — `1–6` pluck, `space` strums all |
 | `DUAL_ANALOG` | **tablet = pitch**, **mouse = strum** | **choke** — `space` damps all strings (koto: evaporation staircase) |
 
-`MOUSE_PITCH` paints a **semitone grid** with a live marker so you can see where
-a bend lands; the **Snap** toggle quantises to in-tune semitones (off =
-continuous / microtonal).
+The keys in the table are the defaults. **F1** (or ⚙ → *Controls*) lists every
+control and lets you give the keyboard ones other keys. A pluck from a key is
+always the clean note at full strength: a key press carries no force.
+
+When the window fills the screen, a strip at each side of the strings is kept
+free of them, so the cursor can travel from one string to a distant one without
+strumming those between.
+
+`MOUSE_PITCH` paints a **semitone grid** with two markers, so you can see where
+a bend lands: a solid line and a number for the bend that is sounding, and a
+thin dashed line where the cursor is. The **Snap** toggle quantises to in-tune
+semitones (off = continuous / microtonal).
 
 The mode switch is itself an input: MIDI `note_on` selects a mode by note
 number, CC 80 cycles them — plug in a footswitch and flip roles hands-free.
+That is all MIDI does so far: the notes of a MIDI keyboard switch modes, they
+do not play the strings.
 
 **Emergency kill switch:** the **Mute** button (or **`Esc`**) instantly silences
 the output and chokes every ringing string — hammer it while trying settings so
 a drone can't blast your ears.
 
+**Volume:** the **Vol** slider sets the output level after everything else, so
+nothing plays louder than it allows, and a limiter keeps the output below full
+scale. It opens at 70%, and the app remembers where you leave it.
+
 **Settings** (the ⚙ button): live-applying input preferences — toggle
-**strum-on-hover vs. click-drag**, set the **pitch bend range**. Preferences and
-per-synth defaults are saved with the session.
+**strum-on-hover vs. click-drag**, set the **pitch bend range**, and choose
+which lines of text are shown on the panels (mode and pitch readout, how-to-play
+line, envelope help line). The list of controls and the About box are reached
+from here too. The strum and bend preferences are saved with the session; the
+volume, the key choices and the on-screen text are remembered per machine.
 
 **Tuning** (the *Tuning…* button): set each open string's pitch independently of
 chord fretting, with common presets (Standard, Drop D, Open G/D, DADGAD,
@@ -215,32 +267,86 @@ per-string pitch control (only a global bend).
 
 ## Ask 2 — playhead envelopes
 
-The lower panel edits five automation lanes — `gain`, `brightness`, `reverb`,
-`bits`, `sustain`. Left-drag **paints** a lane (the stroke overwrites the span
-it sweeps, so the curve follows the cursor cleanly); right-click clears it.
-**Play** loops the playhead over them; on the Koto, drawing the `bits` lane is
-live wrap-folding and the `sustain` lane opens and closes the friction gate.
+The lower panel edits six automation lanes — `gain`, `brightness`, `reverb`,
+`drive`, `bits`, `sustain` — and the bar above it has a button for each lane the
+current synth uses (`drive` belongs to the strings, `bits` to the Koto and the
+Bitstring).
+
+| In the editor | Does |
+| --- | --- |
+| Left-drag | **paints** the selected lane (the stroke overwrites the span it sweeps, so the curve follows the cursor cleanly) |
+| Right-click | resets the lane to the synth's default |
+| Right-drag | moves the whole lane up or down; on a lane with nothing drawn, that sets its resting value |
+| Mouse wheel | makes the loop longer or shorter (hold Ctrl for fine steps) |
+| Ctrl+Z · Ctrl+Shift+Z or Ctrl+Y | undo · redo |
+
+**Play** loops the playhead over the lanes; on the Koto, drawing the `bits` lane
+is live wrap-folding and the `sustain` lane opens and closes the friction gate.
+With Play off, every parameter sits at its lane's resting value.
+
 **Rec** captures the output to a timestamped WAV in your Music folder
-(`Music/synthet-adc/take-<date>-<time>.wav`). Sessions (mode, synth, warble,
-tuning, params, all lanes) save/load as JSON.
+(`Music/synthet-adc/take-<date>-<time>.wav`). A take never replaces another,
+closing the window while recording saves the take first, and if a take cannot
+be saved the app offers another place for it and asks before discarding it.
+
+Sessions (mode, synth, warble, tuning, every synth's envelopes, the effects'
+settings) save/load as JSON. A loaded file is checked whole before any of it is
+applied, and saving replaces the old file only once the new one is complete.
+
+## Effects
+
+**FX…** opens a panel that stays open while you play.
+
+- **Overdrive** — on the strings synth only (the other two alias by design, and
+  clipping would add to that). Settings: Drive, Tone, Clean below, Level. How
+  hard it is pushed is the `drive` lane.
+- **Reverb** — on every synth, with an On switch. Settings: Decay, Size,
+  Diffusion, Pre-delay, Damping, Low cut, Early, Level, Width. How much is
+  mixed in is the `reverb` lane. The structure follows Geraint Luff's
+  [Let's Write A Reverb](https://signalsmith-audio.co.uk/writing/2021/lets-write-a-reverb/);
+  the code is our own.
+
+Both are written in NumPy and are part of the app, so there is nothing to
+install. Their default settings were chosen by measurement and have not been
+tuned by ear yet. The panel's bottom line counts the times the sound card ran
+out of audio this run, and names the sound system in use and its delay.
+
+## Known limits
+
+- **MIDI switches modes; it does not play notes.**
+- **Sound delay is measured on one Windows machine only.** There is no setting
+  yet to choose the sound device, the sound system or the buffer size.
+- **Changing or unplugging the sound device while the app is open** has not
+  been tested. Start the app again if the sound stops.
+- **A real tablet pen has not been tried.** The pen's side of `DUAL_ANALOG` is
+  tested with made-up pen events only.
+- **The panels redraw 60 times a second**, also when nothing moves, which
+  keeps part of one CPU core busy while the app is open.
 
 ## Layout
 
 | File | Role |
 | ---- | ---- |
-| `src/synthet/app.py` | Qt window; wiring; MIDI mode switch; save/load |
+| `src/synthet/app.py` | Qt window; wiring; MIDI mode switch; save/load; recorded takes |
 | `src/synthet/input_router.py` | **Ask 1** — the strum/pitch role matrix |
+| `src/synthet/keymap.py` / `controls.py` | every control in one table; the Controls window that lists them and changes the keys |
 | `src/synthet/modulokoto.py` | **the Modulo Koto** — integer-arithmetic physics |
 | `src/synthet/bitstring.py` | the Bitstring — quantised waveguide, rounding debts |
 | `src/synthet/synth.py` | clean plucked strings + music-theory helpers |
-| `src/synthet/audio_engine.py` | RT output stream, bank switching, optional FX, recording |
+| `src/synthet/audio_engine.py` | RT output stream (low-latency where the machine has one), bank switching, effects, recording |
+| `src/synthet/reverb.py` / `overdrive.py` / `onepole.py` | the built-in reverb and overdrive; the one-pole filter both run exactly over a block |
+| `src/synthet/levels.py` | per-bank trims, the master volume, the soft limiter |
 | `src/synthet/envelope.py` | **Ask 2** — multi-lane playhead automation |
-| `src/synthet/surfaces.py` | Qt widgets: performance surface, envelope editor, control bar |
-| `src/synthet/settings.py` / `tuning.py` | Settings dialog; the open-tuning editor |
-| `src/synthet/midi_io.py` / `storage.py` | optional MIDI; JSON sessions |
+| `src/synthet/surfaces.py` | Qt widgets: performance surface, envelope editor, the control bars |
+| `src/synthet/fx_panel.py` | the FX panel |
+| `src/synthet/settings.py` / `tuning.py` / `about.py` | Settings dialog; the open-tuning editor; the About box |
+| `src/synthet/branding.py` | the logo, as the windows' icon |
+| `src/synthet/midi_io.py` / `storage.py` | optional MIDI; JSON sessions, checked when loaded |
+| `packaging/windows/` | the Windows download: PyInstaller spec, a launcher with a self-test, the Inno Setup installer |
 | `run.py` · `requirements.txt` · `pyproject.toml` | launch from source · deps · package/install config |
-| `tests/` | 28 headless tests, incl. **bit-exact** equivalence of both banks' chunk-vectorised loops against naive per-sample references |
+| `tests/` | 81 headless tests, incl. **bit-exact** equivalence of both banks' chunk-vectorised loops against naive per-sample references, and the effects' block versions against per-sample ones |
 | `examples/render_demo.py` | offline audio tour, no device needed |
+| `examples/defaults_from_session.py` | turns a saved session into built-in defaults for the synths |
 
 ## Engineering notes
 
@@ -256,4 +362,12 @@ tuning, params, all lanes) save/load as JSON.
   phase per block).
 * Descends from the `python-instrument-thingie` prototype; its bugs (a local
   `pedalboard.py` shadowing the pip package, unwired MIDI/storage, a broken
-  duplex path) are fixed here, and FX/MIDI are optional extras.
+  duplex path) are fixed here. The reverb and the overdrive are now the app's
+  own NumPy code, and MIDI is an optional extra.
+* Two threads share the engine: the window's and the sound card's. Each piece
+  of state has one writer. The window writes the envelope lanes; the audio
+  thread writes the voice bank, the effects and the parameter targets; the
+  rest crosses over as queued commands. A synth switch builds the new bank on
+  the window's thread and hands it over on the audio thread.
+* If the audio callback ever raises, that block is silent, the fault is counted
+  and shown in the status line, and the stream keeps running.

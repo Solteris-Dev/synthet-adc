@@ -52,7 +52,7 @@ body:
     id: version
     attributes:
       label: synthet-adc version or commit
-      placeholder: "0.1.0, or a commit sha"
+      placeholder: "0.3.0b1, or a commit sha"
   - type: textarea
     id: extra
     attributes:

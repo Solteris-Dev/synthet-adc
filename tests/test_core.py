@@ -2980,6 +2980,26 @@ def test_engine_bank_trim_follows_the_synth():
         sd.OutputStream = orig
 
 
+def test_the_version_is_the_same_everywhere():
+    """The version is written twice: in pyproject.toml, which names the
+    package that is uploaded, and in the package itself, which names the
+    Windows download's files and is shown in the About box. A release tag is
+    checked against the second, so the two must not drift apart. It must also
+    be a version in the form Python packaging keeps (a beta is "0.3.0b1"),
+    or the built package's name would differ from what is written here."""
+    import os
+    import re
+    import synthet
+    here = os.path.dirname(os.path.abspath(__file__))
+    path = os.path.join(here, os.pardir, "pyproject.toml")
+    if not os.path.exists(path):                 # running from an installed copy
+        return
+    with open(path, encoding="utf-8") as f:
+        written = re.findall(r'^version = "([^"]+)"$', f.read(), flags=re.M)
+    assert written == [synthet.__version__], (written, synthet.__version__)
+    assert re.fullmatch(r"\d+\.\d+\.\d+((a|b|rc)\d+)?", synthet.__version__), synthet.__version__
+
+
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for fn in fns:
