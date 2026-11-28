@@ -48,12 +48,30 @@ def test_app_constructs_and_wires():
         assert win.router.mode.name == "MOUSE_STRUM"
         assert win.controls.mode.currentData() == "MOUSE_STRUM"
 
-        # Synth switch via the combo installs the bitstring bank
-        idx = win.controls.synth.findText("bitstring")
-        win.controls.synth.setCurrentIndex(idx)     # emits synthChanged
+        # The synths are buttons, the Modulo Koto first and the one the app
+        # opens on, the Bitstring right beside it.
+        from synthet.modulokoto import ModuloKotoSynth
+        from synthet.surfaces import DEFAULT_SYNTH, SYNTH_BUTTONS
+        assert [name for name, _label, _tip in SYNTH_BUTTONS][:2] == ["modulokoto", "bitstring"]
+        assert set(win.controls.synths) == set(win.engine.SYNTHS)
+        assert DEFAULT_SYNTH == "modulokoto" == win.controls.synth_name() == win.engine.synth_name
+        assert isinstance(win.engine.synth, ModuloKotoSynth)
+        assert all(b.focusPolicy() == QtCore.Qt.NoFocus and b.toolTip()
+                   for b in win.controls.synths.values())
+
+        def pick_synth(name):
+            win.controls.synths[name].click()       # emits synthChanged
+            win.engine._callback(out, 256, None, None)   # the swap lands here
+
+        # A synth button installs that bank
         out = np.zeros((256, 2), dtype=np.float32)
-        win.engine._callback(out, 256, None, None)  # drain the swap command
+        pick_synth("bitstring")
         assert isinstance(win.engine.synth, BitStringSynth)
+        assert win.controls.synth_name() == "bitstring"
+        # ...and a session load can show a synth without re-emitting
+        win.controls.set_synth_display("strings")
+        assert win.controls.synth_name() == "strings" and win.engine.synth_name == "bitstring"
+        win.controls.set_synth_display("bitstring")
 
         # Warble checkbox reaches the synth through the queue
         win.controls.warble.setChecked(True)
@@ -76,15 +94,28 @@ def test_app_constructs_and_wires():
         win.fxbar.lanes["gain"].click()
         assert all(b.focusPolicy() == QtCore.Qt.NoFocus for b in win.fxbar.lanes.values())
         assert win.fxbar.wrap.minimumSize().width() < win.fxbar.wrap.sizeHint().width()
-        # A lane the bank ignores is greyed and says so: strings have no bit depth.
-        assert "bits" not in win.fxbar._idle             # bitstring uses it
-        win.controls.synth.setCurrentIndex(win.controls.synth.findText("strings"))
-        assert "bits" in win.fxbar._idle
-        assert "Does nothing" in win.fxbar.lanes["bits"].toolTip()
-        win.controls.synth.setCurrentIndex(win.controls.synth.findText("bitstring"))
-        win.engine._callback(out, 256, None, None)
-        assert "bits" not in win.fxbar._idle
-        assert "Does nothing" not in win.fxbar.lanes["bits"].toolTip()
+        # Only real options are on show. A lane the synth does not use has no
+        # button and its curve is not drawn: the bitstring has no overdrive,
+        # strings have no bit depth. Warble is there only where it exists.
+        def shown():
+            return [n for n, b in win.fxbar.lanes.items() if not b.isHidden()]
+
+        assert "drive" not in shown() and "bits" in shown()      # bitstring
+        assert not win.controls.warble.isHidden()
+        win.fxbar.lanes["bits"].click()
+        assert win.envelope.active_lane == "bits"
+        pick_synth("strings")
+        assert "bits" not in shown() and "drive" in shown()
+        assert win.envelope.hidden_lanes == {"bits"}
+        # the lane being edited went away: the editor moves to one that is shown
+        assert win.fxbar.lane() == win.envelope.active_lane == shown()[0] == "gain"
+        assert win.controls.warble.isHidden()
+        pick_synth("modulokoto")
+        assert "drive" not in shown() and "bits" in shown()
+        assert not win.controls.warble.isHidden()
+        pick_synth("bitstring")
+        assert win.envelope.hidden_lanes == {"drive"}
+        win.fxbar.lanes["gain"].click()
 
         # Transport: Play loops the envelopes, and lives beside them
         win.fxbar.btnPlay.setChecked(True)
@@ -156,7 +187,7 @@ def test_app_constructs_and_wires():
         wrap = win.controls.wrap
         assert wrap.minimumSize().width() < wrap.sizeHint().width()
         assert len(wrap.rows(wrap.sizeHint().width())) == 1
-        assert len(wrap.rows(wrap.minimumSize().width())) == wrap.count()
+        assert 1 < len(wrap.rows(wrap.minimumSize().width())) <= wrap.count()
         assert wrap.heightForWidth(wrap.minimumSize().width()) > \
             wrap.heightForWidth(wrap.sizeHint().width())
         # A long status message is shortened, not allowed to widen the bar.
@@ -201,22 +232,20 @@ def test_app_constructs_and_wires():
         assert drv.on is None                        # no switch: the lane at 0 is off
         panel._poll()
         assert "bitstring" in drv.note.text() and "off" in drv.note.text()
-        assert "drive" in win.fxbar._idle
+        assert win.fxbar.lanes["drive"].isHidden()
         drv.sliders["tone"].setValue(0)
         assert win.engine.drive_params["tone"] == drive_fx.PARAMS["tone"][1]
         drv.btnReset.click()
         assert win.engine.drive_params == drive_fx.DEFAULTS
-        win.controls.synth.setCurrentIndex(win.controls.synth.findText("strings"))
-        win.engine._callback(out, 256, None, None)
+        pick_synth("strings")
         panel._poll()
-        assert "off" not in drv.note.text() and "drive" not in win.fxbar._idle
+        assert "off" not in drv.note.text() and not win.fxbar.lanes["drive"].isHidden()
         strings_drive = win.engine.SYNTHS["strings"].DEFAULTS["drive"]
         assert drv.amount.value() == round(strings_drive * 1000)
         drv.amount.setValue(800)
         win.engine._callback(out, 256, None, None)
         assert abs(win.engine.param_targets["drive"] - 0.8) < 1e-9
-        win.controls.synth.setCurrentIndex(win.controls.synth.findText("bitstring"))
-        win.engine._callback(out, 256, None, None)
+        pick_synth("bitstring")
         assert win.engine.param_targets["drive"] == 0.0
         # keys typed into the panel still play the instrument
         before = win.router.quality

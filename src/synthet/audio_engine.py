@@ -176,6 +176,10 @@ class AudioEngine:
             idle.append("drive")
         return tuple(idle)
 
+    def has_warble(self):
+        """Whether the current voice bank has the warble effect."""
+        return hasattr(self.SYNTHS[self.synth_name], "set_warble")
+
     def lane_default(self, name):
         """The current voice bank's own resting value for a lane."""
         defaults = getattr(self.SYNTHS[self.synth_name], "DEFAULTS", {})

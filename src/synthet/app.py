@@ -17,7 +17,8 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from .audio_engine import AudioEngine
 from .input_router import InputRouter, Mode
-from .surfaces import PerformanceSurface, EnvelopeEditor, ControlBar, FxBar
+from .surfaces import (PerformanceSurface, EnvelopeEditor, ControlBar, FxBar,
+                       DEFAULT_SYNTH)
 from .settings import SettingsDialog
 from .tuning import TuningDialog
 from .fx_panel import FxPanel
@@ -56,7 +57,7 @@ class Main(QtWidgets.QMainWindow):
         self.setWindowTitle("synthet-adc — computer instrument")
         self.prefs = prefs
 
-        self.engine = AudioEngine(n_strings=N_STRINGS)
+        self.engine = AudioEngine(n_strings=N_STRINGS, synth=DEFAULT_SYNTH)
         self.router = InputRouter(self.engine, n_strings=N_STRINGS)
 
         self.surface = PerformanceSurface(self.router, n_strings=N_STRINGS)
@@ -72,7 +73,7 @@ class Main(QtWidgets.QMainWindow):
         self.fxbar.playToggled.connect(self.engine.play)
         self.fxbar.laneChanged.connect(self.envelope.set_active_lane)
         self.fxbar.fxRequested.connect(self._on_fx)
-        self.fxbar.set_idle_lanes(self.engine.idle_lanes())
+        self._show_synth_options()
         self.controls.recordToggled.connect(self._on_record)
         self.controls.modeChanged.connect(self.router.set_mode)
         self.controls.synthChanged.connect(self._on_synth)
@@ -187,10 +188,17 @@ class Main(QtWidgets.QMainWindow):
     def _on_mode_change(self, mode: Mode):
         self.controls.set_mode_display(mode)
 
+    def _show_synth_options(self):
+        """Show only what the current synth has: its lanes, and Warble."""
+        unused = self.engine.idle_lanes()
+        self.envelope.set_hidden_lanes(unused)
+        self.fxbar.set_idle_lanes(unused)
+        self.controls.set_warble_available(self.engine.has_warble())
+
     def _on_synth(self, name: str):
         if self.engine.set_synth(name):
-            self.fxbar.set_idle_lanes(self.engine.idle_lanes())
-            self.controls.status.setText(f"Voice bank: {name}")
+            self._show_synth_options()
+            self.controls.status.setText(f"Synth: {name}")
 
     # -- envelope undo ----------------------------------------------------
     def _on_undo(self):
@@ -253,7 +261,7 @@ class Main(QtWidgets.QMainWindow):
             self.controls.set_synth_display(self.engine.synth_name)
             self.controls.set_warble_display(self.engine.warble_on)
             self.controls.set_snap_display(self.router.snap)
-            self.fxbar.set_idle_lanes(self.engine.idle_lanes())
+            self._show_synth_options()
             self.envelope.clear_history()      # those edits were to the old session
             if self.fx_panel is not None:
                 self.fx_panel.refresh()

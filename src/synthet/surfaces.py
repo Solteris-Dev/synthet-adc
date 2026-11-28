@@ -34,6 +34,21 @@ LANE_TIPS = {
     "sustain": "How long notes ring.",
 }
 
+# The synths in the order their buttons are shown: (name the engine and
+# sessions use, name on the button, what makes it worth trying). The first is
+# the one the app opens on.
+SYNTH_BUTTONS = (
+    ("modulokoto", "Modulo Koto",
+     "A koto strung with two's-complement integers. Notes gate off hard "
+     "instead of fading, hard plucks wrap and snarl, and bends move in steps."),
+    ("bitstring", "Bitstring",
+     "A quantised string: crunchy at low bit depths, with smooth, glassy bends."),
+    ("strings", "Strings",
+     "Clean plucked strings. The one synth the overdrive runs on."),
+)
+DEFAULT_SYNTH = SYNTH_BUTTONS[0][0]
+SYNTH_COLOR = QtGui.QColor(214, 214, 228)
+
 # Rest strips. When the window fills the screen the cursor cannot leave the
 # play surface sideways, so there is no way to hover from one string to a
 # distant one without strumming those in between. A strip at each side is
@@ -316,6 +331,7 @@ class EnvelopeEditor(QtWidgets.QWidget):
         self.active_lane = "gain"
         self._stroke_t = None            # last painted time within the drag
         self._grab = None                # a right-press in progress, see mousePressEvent
+        self.hidden_lanes = set()        # lanes the current synth does not use
         self._undo, self._redo = [], []  # lane states: (name, points, default)
         self.setMinimumHeight(100)
         self.setMouseTracking(True)
@@ -325,6 +341,10 @@ class EnvelopeEditor(QtWidgets.QWidget):
 
     def set_active_lane(self, name):
         self.active_lane = name
+
+    def set_hidden_lanes(self, names):
+        """Lanes the current synth does not use: their curves are not drawn."""
+        self.hidden_lanes = set(names)
 
     def _edit(self, pos):
         w, h = max(1, self.width()), max(1, self.height())
@@ -465,6 +485,8 @@ class EnvelopeEditor(QtWidgets.QWidget):
             tick += every
 
         for name, curve in self.automation.lanes.items():
+            if name in self.hidden_lanes:
+                continue
             color = LANE_COLORS.get(name, QtGui.QColor(200, 200, 200))
             active = name == self.active_lane
             pen = QtGui.QPen(color, 2.5 if active else 1.2)
@@ -616,11 +638,11 @@ def _group(*widgets):
     return box
 
 
-def _lane_style(color, idle):
-    """Stylesheet for a lane button in its curve's colour. An idle lane (one
-    the current voice bank ignores) is greyed."""
-    c = QtGui.QColor(112, 112, 126) if idle else color
-    # Dark like the editor below, so the curve colours read as they do there.
+def _chip_style(color):
+    """Stylesheet for a pick-one button (a lane, a synth) in `color`: dark
+    with coloured text, and filled with the colour when it is the one picked.
+    Dark like the editor, so a lane's colour reads as its curve does there."""
+    c = color
     return (f"QPushButton{{color:{c.name()}; background:#16161c; "
             f"border:1px solid {c.darker(170).name()}; border-radius:3px; padding:2px 9px;}}"
             f"QPushButton:checked{{color:#101014; background:{c.name()}; "
@@ -630,7 +652,8 @@ def _lane_style(color, idle):
 class FxBar(QtWidgets.QWidget):
     """The strip between the play surface and the envelope editor: what
     shapes the sound over time. Pick the envelope lane to edit (each button
-    is the colour of its curve), loop the envelopes, open the FX panel."""
+    is the colour of its curve), loop the envelopes, open the FX panel.
+    Only the lanes the current synth uses have a button."""
     playToggled = QtCore.Signal(bool)
     laneChanged = QtCore.Signal(str)
     fxRequested = QtCore.Signal()
@@ -650,11 +673,12 @@ class FxBar(QtWidgets.QWidget):
         for name in LANE_NAMES:
             b = QtWidgets.QPushButton(name)
             b.setCheckable(True)
+            b.setStyleSheet(_chip_style(LANE_COLORS[name]))
+            b.setToolTip(LANE_TIPS.get(name, ""))
             b.clicked.connect(lambda _checked=False, n=name: self.laneChanged.emit(n))
             pick.addButton(b)
             self.lanes[name] = b
         self.lanes[LANE_NAMES[0]].setChecked(True)
-        self.set_idle_lanes(())
 
         self.btnFx = QtWidgets.QPushButton("FX…")
         self.btnFx.setToolTip("Effect settings. The panel stays open while you play.")
@@ -679,15 +703,21 @@ class FxBar(QtWidgets.QWidget):
         if name in self.lanes:
             self.lanes[name].setChecked(True)
 
+    def shown_lanes(self):
+        return [name for name in self.lanes if name not in self._idle]
+
     def set_idle_lanes(self, names):
-        """Grey the lanes the current voice bank ignores. They can still be
-        picked and drawn; they just do nothing on this bank."""
-        self._idle = set(names)
+        """Take away the buttons of lanes the current synth does not use, so
+        only real options are on show. If the selected lane is one of them,
+        the first lane left is selected instead (and laneChanged says so)."""
+        self._idle = set(names) & set(self.lanes)
         for name, b in self.lanes.items():
-            idle = name in self._idle
-            b.setStyleSheet(_lane_style(LANE_COLORS[name], idle))
-            tip = LANE_TIPS.get(name, "")
-            b.setToolTip(tip + (" Does nothing on the current synth." if idle else ""))
+            b.setVisible(name not in self._idle)
+        if self.lane() in self._idle and self.shown_lanes():
+            first = self.shown_lanes()[0]
+            self.lanes[first].setChecked(True)
+            self.laneChanged.emit(first)
+        self.wrap.invalidate()
 
 
 class ControlBar(QtWidgets.QWidget):
@@ -734,14 +764,25 @@ class ControlBar(QtWidgets.QWidget):
         self.mode.currentIndexChanged.connect(
             lambda _i: self.modeChanged.emit(self.mode.currentData()))
 
-        self.synth = QtWidgets.QComboBox()
-        for name in ("strings", "bitstring", "modulokoto"):
-            self.synth.addItem(name)
-        self.synth.currentTextChanged.connect(self.synthChanged.emit)
+        # One button per synth, the most distinctive first.
+        self.synths = {}                         # engine name -> its button
+        pick = QtWidgets.QButtonGroup(self)
+        pick.setExclusive(True)
+        for name, label, tip in SYNTH_BUTTONS:
+            b = QtWidgets.QPushButton(label)
+            b.setCheckable(True)
+            b.setStyleSheet(_chip_style(SYNTH_COLOR))
+            b.setToolTip(tip)
+            b.setFocusPolicy(QtCore.Qt.NoFocus)
+            b.clicked.connect(lambda _checked=False, n=name: self.synthChanged.emit(n))
+            pick.addButton(b)
+            self.synths[name] = b
+        self.synths[DEFAULT_SYNTH].setChecked(True)
 
         self.warble = QtWidgets.QCheckBox("Warble")
-        self.warble.setToolTip("Bitstring only: C64-style arpeggio flicker of "
-                               "the string lengths, following the chord quality")
+        self.warble.setToolTip("Modulo Koto and Bitstring: C64-style arpeggio "
+                               "flicker of the string lengths, following the "
+                               "chord quality")
         self.warble.toggled.connect(self.warbleToggled.emit)
 
         self.btnTuning = QtWidgets.QPushButton("Tuning…")
@@ -775,7 +816,7 @@ class ControlBar(QtWidgets.QWidget):
         for group in (
             _group(self.btnRec, self.btnMute, label("Vol:"), self.volume),
             _group(label("Mode:"), self.mode, self.snap),
-            _group(label("Synth:"), self.synth, self.warble, self.btnTuning),
+            _group(label("Synth:"), *self.synths.values(), self.warble, self.btnTuning),
             _group(self.status, self.btnSettings, self.btnSave, self.btnLoad),
         ):
             self.wrap.addWidget(group)
@@ -810,11 +851,17 @@ class ControlBar(QtWidgets.QWidget):
     def set_synth_display(self, name: str):
         """Reflect a synth change from elsewhere (e.g. session load) without
         re-emitting synthChanged."""
-        self.synth.blockSignals(True)
-        idx = self.synth.findText(name)
-        if idx >= 0:
-            self.synth.setCurrentIndex(idx)
-        self.synth.blockSignals(False)
+        if name in self.synths:
+            self.synths[name].setChecked(True)     # setChecked does not emit clicked
+
+    def synth_name(self):
+        """Engine name of the synth whose button is down."""
+        return next(name for name, b in self.synths.items() if b.isChecked())
+
+    def set_warble_available(self, available: bool):
+        """Warble is only shown for a synth that has it."""
+        self.warble.setVisible(bool(available))
+        self.wrap.invalidate()
 
     def set_warble_display(self, on: bool):
         self.warble.blockSignals(True)
