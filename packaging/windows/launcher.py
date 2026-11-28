@@ -69,14 +69,61 @@ def _self_test(report_path):
             if not win.engine.set_synth(name):
                 raise RuntimeError(f"voice bank {name} did not load")
         folder = app_module.recordings_dir()
+        if win.prefs is not None:
+            raise RuntimeError("the self-test must not touch saved settings")
+        win.surface.rest_strips = True           # normally only when maximized
+        if win.surface.rest_width() <= 0:
+            raise RuntimeError("the play surface has no rest strips")
+        win.surface.rest_strips = None
+        win.controls.btnFx.click()               # the Reverb panel opens
+        if win.fx_panel is None or win.fx_panel.isModal():
+            raise RuntimeError("the Reverb panel did not open as a side window")
+        win.fx_panel.close()
+        from synthet.about import AboutDialog, licenses_dir
+        AboutDialog(win)
+        if getattr(sys, "_MEIPASS", None) and licenses_dir() is None:
+            raise RuntimeError("the About box cannot find the licence texts")
         win.close()
-        return f"main window built, recordings go to {folder}"
+        return f"main window and About box built, recordings go to {folder}"
 
     def version():
         import synthet
         return synthet.__version__
 
+    def bundle():
+        root = getattr(sys, "_MEIPASS", None)
+        if root is None:
+            return "not a frozen build, nothing to check"
+        asio = [n for _d, _s, names in os.walk(root) for n in names
+                if "asio" in n.lower()]
+        if asio:
+            raise RuntimeError(f"ASIO builds must not be bundled: {asio}")
+        needed = ("README.txt", "synthet-adc/LICENSE", "Python/LICENSE.txt",
+                  "Qt-and-PySide6/LGPL-3.0.txt", "Qt-and-PySide6/GPL-3.0.txt",
+                  "PortAudio/LICENSE.txt")
+        missing = [n for n in needed
+                   if not os.path.isfile(os.path.join(root, "licenses", n))]
+        if missing:
+            raise RuntimeError(f"licence texts missing from the bundle: {missing}")
+        folders = len(os.listdir(os.path.join(root, "licenses")))
+        return f"no ASIO build, licence texts present ({folders} entries)"
+
+    def reverb():
+        import numpy as np
+        from synthet.reverb import Reverb
+        fx = Reverb(48000)
+        click = np.zeros(4800)
+        click[0] = 1.0
+        out = np.concatenate([fx.process(click, 1.0)] +
+                             [fx.process(np.zeros(4800), 1.0) for _ in range(4)])
+        tail = out[4800:]
+        if not np.all(np.isfinite(out)) or not np.any(np.abs(tail) > 1e-4):
+            raise RuntimeError("the reverb produced no tail")
+        return f"tail peak {float(np.max(np.abs(tail))):.3f} after a click"
+
     check("version", version)
+    check("bundle", bundle)
+    check("reverb", reverb)
     check("portaudio", portaudio)
     check("libsndfile", libsndfile)
     check("midi", midi)

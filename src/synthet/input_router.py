@@ -63,8 +63,9 @@ class InputRouter:
         self.on_mode_change = None         # optional callback(Mode) for the UI
         self.on_strum = None               # optional callback(string, velocity) for visuals
         self.on_pitch = None               # optional callback(label:str) for visuals
-        # Last string-lane each analog device was in, to detect crossings.
-        self._last_lane = {"mouse": None, "tablet": None}
+        # Last vertical position (0..1) of each analog device, to detect a
+        # string's line being crossed. None = no gesture in progress.
+        self._last_y = {"mouse": None, "tablet": None}
 
     # -- pitch options ----------------------------------------------------
     def set_snap(self, on: bool):
@@ -83,7 +84,7 @@ class InputRouter:
         if isinstance(mode, str):
             mode = Mode[mode]
         self.mode = mode
-        self._last_lane = {"mouse": None, "tablet": None}
+        self._last_y = {"mouse": None, "tablet": None}
         if self.on_mode_change:
             self.on_mode_change(mode)
 
@@ -122,18 +123,31 @@ class InputRouter:
             self._pitch_pointer(nx, ny)
 
     def pointer_released(self, device):
-        self._last_lane[device] = None
+        self._last_y[device] = None
+
+    def string_y(self, string):
+        """Where a string sits on the surface, from 0 (top) to 1 (bottom).
+        The surface draws the strings here and strums fire here, so a string
+        sounds when the pointer reaches the line you can see."""
+        return (string + 0.5) / self.n
 
     def _strum_pointer(self, device, ny, speed):
-        """Dragging across the horizontal string lanes plucks each crossed string."""
-        lane = min(self.n - 1, max(0, int(ny * self.n)))
-        prev = self._last_lane[device]
-        self._last_lane[device] = lane
-        if prev is None or prev == lane:
+        """Moving the pointer across a string's line plucks it.
+
+        The first position after a release (or on entering the surface) only
+        sets where the gesture starts. Arriving on a line plucks it; moving
+        off a line the pointer was resting on does not pluck it again."""
+        prev = self._last_y[device]
+        self._last_y[device] = ny
+        if prev is None or prev == ny:
             return
-        step = 1 if lane > prev else -1
+        if ny > prev:                          # moving down the strings
+            crossed = [s for s in range(self.n) if prev < self.string_y(s) <= ny]
+        else:                                  # moving up, nearest string first
+            crossed = [s for s in reversed(range(self.n))
+                       if ny <= self.string_y(s) < prev]
         vel = max(0.25, min(1.0, speed))       # faster drag -> louder pluck
-        for s in range(prev + step, lane + step, step):
+        for s in crossed:
             self._fire_strum(s, vel)
 
     def _pitch_pointer(self, nx, ny):

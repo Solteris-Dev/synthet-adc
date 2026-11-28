@@ -13,6 +13,7 @@ import time
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from .input_router import Mode, Role
+from .levels import DEFAULT_MASTER_PERCENT, master_db
 from .synth import midi_to_hz  # noqa: F401  (handy for future string labels)
 
 LANE_COLORS = {
@@ -24,13 +25,22 @@ LANE_COLORS = {
 }
 LANE_NAMES = tuple(LANE_COLORS)
 
+# Rest strips. When the window fills the screen the cursor cannot leave the
+# play surface sideways, so there is no way to hover from one string to a
+# distant one without strumming those in between. A strip at each side is
+# then kept free of strings: moving through it plucks nothing.
+REST_FRACTION = 0.08            # of the surface's width, each side
+REST_MIN, REST_MAX = 56, 160    # pixels
+
 
 class PerformanceSurface(QtWidgets.QWidget):
     def __init__(self, router, n_strings=6, parent=None):
         super().__init__(parent)
         self.router = router
         self.n = n_strings
-        self.setMinimumSize(680, 300)
+        # Small enough to fit a half- or quarter-screen tile; below its
+        # minimum a window's panels are drawn over one another.
+        self.setMinimumSize(480, 180)
         self.setMouseTracking(True)
         self.setTabletTracking(True)
         self.setFocusPolicy(QtCore.Qt.StrongFocus)
@@ -39,6 +49,9 @@ class PerformanceSurface(QtWidgets.QWidget):
         self._pitch_label = ""
         self._cursor_nx = 0.5                     # last mouse x (for the pitch marker)
         self._last = {"mouse": None, "tablet": None}   # (x, y, t) per device
+        # Rest strips: None = only when the window is maximized or full
+        # screen; True / False force them on or off.
+        self.rest_strips = None
 
         router.on_strum = self._on_strum
         router.on_pitch = self._on_pitch
@@ -59,10 +72,30 @@ class PerformanceSurface(QtWidgets.QWidget):
         self._flash = [max(0.0, f - 0.06) for f in self._flash]
         self.update()
 
+    # -- rest strips ------------------------------------------------------
+    def rest_width(self):
+        """Width in pixels of the rest strip at each side; 0 when there is
+        none. They only exist for hover strumming with the mouse: with
+        click-strum you lift off by letting go of the button instead."""
+        on = self.rest_strips
+        if on is None:
+            window = self.window()
+            on = window.isMaximized() or window.isFullScreen()
+        if not on or not self.router.hover_strum \
+                or self.router.role_of("mouse") is not Role.STRUM:
+            return 0
+        return int(min(REST_MAX, max(REST_MIN, self.width() * REST_FRACTION)))
+
+    def _strings_span(self):
+        """Left and right edge, in pixels, of the part the strings cross."""
+        rest = self.rest_width()
+        return rest, self.width() - rest
+
     # -- pointer handling -------------------------------------------------
-    def _emit_pointer(self, device, pos, extra_speed=0.0):
+    def _speed(self, device, pos, extra_speed=0.0):
+        """Pointer speed (0..1) since the last tracked position, which this
+        call replaces."""
         w, h = max(1, self.width()), max(1, self.height())
-        nx, ny = pos.x() / w, pos.y() / h
         now = time.perf_counter()
         prev = self._last[device]
         speed = extra_speed
@@ -72,7 +105,48 @@ class PerformanceSurface(QtWidgets.QWidget):
             diag = (w * w + h * h) ** 0.5
             speed = max(speed, ((dx * dx + dy * dy) ** 0.5 / diag) / dt / 6.0)
         self._last[device] = (pos.x(), pos.y(), now)
-        self.router.pointer_moved(device, nx, min(1.0, max(0.0, ny)), min(1.0, speed))
+        return min(1.0, speed)
+
+    def _send(self, device, x, y, speed):
+        w, h = max(1, self.width()), max(1, self.height())
+        self.router.pointer_moved(device, x / w, min(1.0, max(0.0, y / h)), speed)
+
+    def _emit_pointer(self, device, pos, extra_speed=0.0):
+        self._send(device, pos.x(), pos.y(), self._speed(device, pos, extra_speed))
+
+    def _mouse_pointer(self, pos):
+        if self.rest_width() > 0:
+            self._strum_move(pos)
+        else:
+            self._emit_pointer("mouse", pos)
+
+    def _strum_move(self, pos):
+        """A mouse move while the rest strips are showing. Only the part of
+        the move that lies over the strings strums: a stroke starts where the
+        path comes in over a strip's edge and ends where it goes back out, so
+        a quick diagonal entry cannot skip a string or pluck one it only
+        passed while still over the strip."""
+        lo, hi = self._strings_span()
+        prev = self._last["mouse"]
+        speed = self._speed("mouse", pos)       # timing carries on through the strips
+        x1, y1 = pos.x(), pos.y()
+        x0, y0 = (prev[0], prev[1]) if prev is not None else (x1, y1)
+        started_over = prev is not None and lo <= x0 <= hi
+        # The stretch a..b of this move (as fractions of it) over the strings.
+        if x0 == x1:
+            a, b = (0.0, 1.0) if lo <= x1 <= hi else (1.0, 0.0)
+        else:
+            ta, tb = (lo - x0) / (x1 - x0), (hi - x0) / (x1 - x0)
+            a, b = max(0.0, min(ta, tb)), min(1.0, max(ta, tb))
+        if a > b:                               # stayed in a strip
+            self.router.pointer_released("mouse")
+            return
+        if not started_over:                    # coming in: the stroke starts here
+            self.router.pointer_released("mouse")
+            self._send("mouse", x0 + (x1 - x0) * a, y0 + (y1 - y0) * a, 0.0)
+        self._send("mouse", x0 + (x1 - x0) * b, y0 + (y1 - y0) * b, speed)
+        if b < 1.0:                             # went out into a strip
+            self.router.pointer_released("mouse")
 
     def mouseMoveEvent(self, ev):
         self._cursor_nx = ev.position().x() / max(1, self.width())
@@ -83,7 +157,7 @@ class PerformanceSurface(QtWidgets.QWidget):
         strumming = self.router.role_of("mouse") is Role.STRUM
         hover_ok = strumming and self.router.hover_strum
         if hover_ok or (ev.buttons() & QtCore.Qt.LeftButton):
-            self._emit_pointer("mouse", ev.position())
+            self._mouse_pointer(ev.position())
 
     def enterEvent(self, ev):
         # Fresh gesture on (re-)entry: clear the velocity tracker AND the strum
@@ -91,12 +165,17 @@ class PerformanceSurface(QtWidgets.QWidget):
         # one phantom stroke. A deliberate fast sweep from within still fires.
         self._last["mouse"] = None
         self.router.pointer_released("mouse")
+        # A hover strum starts where the cursor came in, so a sweep from
+        # outside the surface plucks the first string it meets too.
+        if self.router.role_of("mouse") is Role.STRUM and self.router.hover_strum \
+                and hasattr(ev, "position"):
+            self._mouse_pointer(ev.position())
 
     def mousePressEvent(self, ev):
         self.setFocus()
         if ev.button() == QtCore.Qt.LeftButton:
             self._last["mouse"] = None
-            self._emit_pointer("mouse", ev.position())
+            self._mouse_pointer(ev.position())
         elif ev.button() == QtCore.Qt.RightButton and \
                 self.router.role_of("mouse") is Role.PITCH:
             self.router.reset_pitch()    # right-click zeroes the bend
@@ -137,27 +216,43 @@ class PerformanceSurface(QtWidgets.QWidget):
         if self.router.role_of("mouse") is Role.PITCH:
             self._paint_pitch_guides(p, r)
 
-        lane_h = r.height() / self.n
+        # With rest strips the strings stop at the strips' edges, so what is
+        # drawn is exactly what plucks; without them there is a small inset.
+        rest = self.rest_width()
+        left, right = (rest, r.width() - rest) if rest else (8, r.width() - 8)
+        if rest:
+            shade = QtGui.QColor(24, 24, 31)
+            p.fillRect(QtCore.QRect(0, 0, rest, r.height()), shade)
+            p.fillRect(QtCore.QRect(right, 0, r.width() - right, r.height()), shade)
+
         for i in range(self.n):
-            y = r.top() + (i + 0.5) * lane_h
+            # the router plucks a string at this same line
+            y = int(r.top() + self.router.string_y(i) * r.height())
             glow = self._flash[i]
             base = 70 + int(120 * glow)
             pen = QtGui.QPen(QtGui.QColor(base, base, min(255, base + 40)),
                              1 + 2 * glow)
             p.setPen(pen)
-            p.drawLine(r.left() + 8, int(y), r.right() - 8, int(y))
+            p.drawLine(left, y, right, y)
+            if rest:                    # a mark to aim at from inside the strip
+                p.setPen(QtGui.QColor(62, 62, 76))
+                p.drawLine(left - 12, y, left - 3, y)
+                p.drawLine(right + 3, y, right + 12, y)
 
         # Mode + pitch readout.
+        text_x = left + 4 if rest else r.left() + 12
         p.setPen(QtGui.QColor(150, 210, 255))
         f = p.font(); f.setPointSize(10); p.setFont(f)
-        p.drawText(r.left() + 12, r.top() + 20, f"Mode: {self.router.mode.name}")
+        p.drawText(text_x, r.top() + 20, f"Mode: {self.router.mode.name}")
         if self._pitch_label:
             p.setPen(QtGui.QColor(255, 220, 150))
-            p.drawText(r.left() + 12, r.top() + 40, f"Pitch: {self._pitch_label}")
+            p.drawText(text_x, r.top() + 40, f"Pitch: {self._pitch_label}")
 
         hint = _mode_hint(self.router.mode)
+        if rest:
+            hint += " · the side strips let you move without strumming"
         p.setPen(QtGui.QColor(110, 110, 125))
-        p.drawText(r.left() + 12, r.bottom() - 12, hint)
+        p.drawText(text_x, r.bottom() - 12, hint)
 
     def _paint_pitch_guides(self, p, r):
         """Vertical semitone grid + a live marker to coordinate bends.
@@ -201,7 +296,7 @@ class EnvelopeEditor(QtWidgets.QWidget):
         self.automation = engine.automation
         self.active_lane = "gain"
         self._stroke_t = None            # last painted time within the drag
-        self.setMinimumHeight(160)
+        self.setMinimumHeight(100)
         self.setMouseTracking(True)
         self.timer = QtCore.QTimer(self)
         self.timer.timeout.connect(self.update)
@@ -285,6 +380,119 @@ class EnvelopeEditor(QtWidgets.QWidget):
         p.drawText(r.left() + 8, r.top() + 16, label)
 
 
+class WrapLayout(QtWidgets.QLayout):
+    """Lays its items out left to right at their natural size and starts a new
+    row when the width runs out, so the bar never forces the window wide. The
+    last item is pushed to the right-hand edge of its row."""
+
+    def __init__(self, parent=None, hspacing=14, vspacing=4):
+        super().__init__(parent)
+        self._items = []
+        self._hspacing = hspacing
+        self._vspacing = vspacing
+
+    def addItem(self, item):
+        self._items.append(item)
+
+    def count(self):
+        return len(self._items)
+
+    def itemAt(self, index):
+        return self._items[index] if 0 <= index < len(self._items) else None
+
+    def takeAt(self, index):
+        return self._items.pop(index) if 0 <= index < len(self._items) else None
+
+    def expandingDirections(self):
+        return QtCore.Qt.Orientation(0)
+
+    def hasHeightForWidth(self):
+        return True
+
+    def heightForWidth(self, width):
+        return self._arrange(QtCore.QRect(0, 0, width, 0), place=False)
+
+    def setGeometry(self, rect):
+        super().setGeometry(rect)
+        self._arrange(rect, place=True)
+
+    def sizeHint(self):
+        """Everything on one row."""
+        m = self.contentsMargins()
+        hints = [item.sizeHint() for item in self._items]
+        width = sum(h.width() for h in hints) + self._hspacing * max(0, len(hints) - 1)
+        height = max((h.height() for h in hints), default=0)
+        return QtCore.QSize(width + m.left() + m.right(), height + m.top() + m.bottom())
+
+    def minimumSize(self):
+        """One item per row."""
+        m = self.contentsMargins()
+        hints = [item.sizeHint() for item in self._items]
+        return QtCore.QSize(max((h.width() for h in hints), default=0) + m.left() + m.right(),
+                            max((h.height() for h in hints), default=0) + m.top() + m.bottom())
+
+    def rows(self, width):
+        """How the items split into rows at this width (lists of items)."""
+        m = self.contentsMargins()
+        room = width - m.left() - m.right()
+        rows, row, used = [], [], 0
+        for item in self._items:
+            w = item.sizeHint().width()
+            if row and used + self._hspacing + w > room:
+                rows.append(row)
+                row, used = [], 0
+            used += w if not row else self._hspacing + w
+            row.append(item)
+        if row:
+            rows.append(row)
+        return rows
+
+    def _arrange(self, rect, place):
+        m = self.contentsMargins()
+        left = rect.x() + m.left()
+        right = rect.x() + rect.width() - m.right()
+        y = rect.y() + m.top()
+        last = self._items[-1] if self._items else None
+        for row in self.rows(rect.width()):
+            height = max(item.sizeHint().height() for item in row)
+            x = left
+            for item in row:
+                hint = item.sizeHint()
+                if item is last:
+                    x = max(x, right - hint.width())
+                if place:
+                    item.setGeometry(QtCore.QRect(
+                        x, y + (height - hint.height()) // 2, hint.width(), hint.height()))
+                x += hint.width() + self._hspacing
+            y += height + self._vspacing
+        return y - self._vspacing + m.bottom() - rect.y()
+
+
+class StatusLabel(QtWidgets.QLabel):
+    """Status text that cannot push the bar wider: a long message (a saved
+    file's full path, say) is shortened with an ellipsis in the middle, and
+    the whole of it is in the tooltip."""
+    MAX_WIDTH = 280
+    full_text = ""
+
+    def setText(self, text):
+        self.full_text = text
+        shown = self.fontMetrics().elidedText(text, QtCore.Qt.ElideMiddle, self.MAX_WIDTH)
+        self.setToolTip(text if shown != text else "")
+        super().setText(shown)
+
+
+def _group(*widgets):
+    """Widgets that stay together when the bar wraps."""
+    box = QtWidgets.QWidget()
+    lay = QtWidgets.QHBoxLayout(box)
+    lay.setContentsMargins(0, 0, 0, 0)
+    lay.setSpacing(6)
+    for w in widgets:
+        lay.addWidget(w)
+    return box
+
+
 class ControlBar(QtWidgets.QWidget):
     playToggled = QtCore.Signal(bool)
     recordToggled = QtCore.Signal(bool)
@@ -295,14 +503,14 @@ class ControlBar(QtWidgets.QWidget):
     synthChanged = QtCore.Signal(str)           # voice bank name
     warbleToggled = QtCore.Signal(bool)
     muteToggled = QtCore.Signal(bool)
+    volumeChanged = QtCore.Signal(int)          # master volume, 0..100
     snapToggled = QtCore.Signal(bool)
     settingsRequested = QtCore.Signal()
     tuningRequested = QtCore.Signal()
+    fxRequested = QtCore.Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        lay = QtWidgets.QHBoxLayout(self)
-        lay.setContentsMargins(6, 4, 6, 4)
 
         self.btnPlay = QtWidgets.QPushButton("▶ Play"); self.btnPlay.setCheckable(True)
         self.btnRec = QtWidgets.QPushButton("● Rec"); self.btnRec.setCheckable(True)
@@ -315,6 +523,17 @@ class ControlBar(QtWidgets.QWidget):
                                 "and chokes every ringing string")
         self.btnMute.setStyleSheet("QPushButton:checked{background:#a03040;color:white;}")
         self.btnMute.toggled.connect(self.muteToggled.emit)
+
+        # Master volume. Starts at DEFAULT_MASTER_PERCENT; app.py restores the
+        # player's own level if one was saved.
+        self.volume = QtWidgets.QSlider(QtCore.Qt.Horizontal)
+        self.volume.setRange(0, 100)
+        self.volume.setFixedWidth(110)
+        # No keyboard focus: with focus, End would jump it to full volume and
+        # the playing keys would stop reaching the surface.
+        self.volume.setFocusPolicy(QtCore.Qt.NoFocus)
+        self.volume.valueChanged.connect(self._on_volume)
+        self.set_volume_display(DEFAULT_MASTER_PERCENT)
 
         self.mode = QtWidgets.QComboBox()
         for m in Mode:
@@ -337,6 +556,10 @@ class ControlBar(QtWidgets.QWidget):
                                   "chord fretting) — tune it like a guitar")
         self.btnTuning.clicked.connect(self.tuningRequested.emit)
 
+        self.btnFx = QtWidgets.QPushButton("Reverb…")
+        self.btnFx.setToolTip("Reverb settings. The panel stays open while you play.")
+        self.btnFx.clicked.connect(self.fxRequested.emit)
+
         self.snap = QtWidgets.QCheckBox("Snap")
         self.snap.setToolTip("MOUSE_PITCH: snap bends to in-tune semitones "
                              "(off = continuous / microtonal)")
@@ -357,26 +580,40 @@ class ControlBar(QtWidgets.QWidget):
         self.btnSave.clicked.connect(self.saveRequested.emit)
         self.btnLoad.clicked.connect(self.loadRequested.emit)
 
-        self.status = QtWidgets.QLabel("")
+        self.status = StatusLabel("")
         self.status.setStyleSheet("color:#8a8a96;")
 
-        lay.addWidget(self.btnPlay)
-        lay.addWidget(self.btnRec)
-        lay.addWidget(self.btnMute)
-        lay.addSpacing(12)
-        lay.addWidget(QtWidgets.QLabel("Mode:")); lay.addWidget(self.mode)
-        lay.addWidget(self.snap)
-        lay.addSpacing(8)
-        lay.addWidget(QtWidgets.QLabel("Synth:")); lay.addWidget(self.synth)
-        lay.addWidget(self.warble)
-        lay.addWidget(self.btnTuning)
-        lay.addSpacing(8)
-        lay.addWidget(QtWidgets.QLabel("Envelope:")); lay.addWidget(self.lane)
-        lay.addStretch(1)
-        lay.addWidget(self.status)
-        lay.addWidget(self.btnSettings)
-        lay.addWidget(self.btnSave)
-        lay.addWidget(self.btnLoad)
+        # Groups stay whole; the bar wraps between them when the window is
+        # narrow. The last group sits at the right-hand edge.
+        self.wrap = WrapLayout(self)
+        self.wrap.setContentsMargins(6, 4, 6, 4)
+        label = QtWidgets.QLabel
+        for group in (
+            _group(self.btnPlay, self.btnRec, self.btnMute, label("Vol:"), self.volume),
+            _group(label("Mode:"), self.mode, self.snap),
+            _group(label("Synth:"), self.synth, self.warble, self.btnTuning, self.btnFx),
+            _group(label("Envelope:"), self.lane),
+            _group(self.status, self.btnSettings, self.btnSave, self.btnLoad),
+        ):
+            self.wrap.addWidget(group)
+
+    def _volume_tip(self, percent: int):
+        level = "silent" if percent <= 0 else f"{master_db(percent):+.0f} dB"
+        self.volume.setToolTip(f"Output volume: {percent}% ({level}). "
+                               "Applies after everything else, so nothing "
+                               "plays louder than this.")
+
+    def _on_volume(self, percent: int):
+        self._volume_tip(percent)
+        self.volumeChanged.emit(percent)
+
+    def set_volume_display(self, percent: int):
+        """Show a volume that came from elsewhere (the saved setting) without
+        re-emitting volumeChanged."""
+        self.volume.blockSignals(True)
+        self.volume.setValue(int(percent))
+        self.volume.blockSignals(False)
+        self._volume_tip(self.volume.value())
 
     def set_mode_display(self, mode: Mode):
         """Reflect a mode change that came from elsewhere (e.g. MIDI) without

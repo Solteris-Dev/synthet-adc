@@ -20,6 +20,7 @@ from .input_router import InputRouter, Mode
 from .surfaces import PerformanceSurface, EnvelopeEditor, ControlBar
 from .settings import SettingsDialog
 from .tuning import TuningDialog
+from .fx_panel import ReverbPanel
 from .midi_io import MidiIn
 from . import storage
 
@@ -39,15 +40,21 @@ def recordings_dir():
 
 
 def _new_take_path():
-    folder = recordings_dir()
-    os.makedirs(folder, exist_ok=True)
-    return os.path.join(folder, time.strftime("take-%Y%m%d-%H%M%S.wav"))
+    # The engine creates the folder, and only once there is audio to write.
+    return os.path.join(recordings_dir(), time.strftime("take-%Y%m%d-%H%M%S.wav"))
+
+
+VOLUME_KEY = "audio/master_percent"
 
 
 class Main(QtWidgets.QMainWindow):
-    def __init__(self):
+    def __init__(self, prefs=None):
+        """`prefs` is a QSettings to remember per-machine choices in (so far:
+        the master volume). Leave it out and nothing is read or saved, which
+        is what the tests and the build self-test want."""
         super().__init__()
         self.setWindowTitle("synthet-adc — computer instrument")
+        self.prefs = prefs
 
         self.engine = AudioEngine(n_strings=N_STRINGS)
         self.router = InputRouter(self.engine, n_strings=N_STRINGS)
@@ -68,9 +75,12 @@ class Main(QtWidgets.QMainWindow):
         self.controls.synthChanged.connect(self._on_synth)
         self.controls.warbleToggled.connect(self.engine.set_warble)
         self.controls.muteToggled.connect(self._on_mute)
+        self.controls.volumeChanged.connect(self._on_volume)
         self.controls.snapToggled.connect(self.router.set_snap)
         self.controls.settingsRequested.connect(self._on_settings)
         self.controls.tuningRequested.connect(self._on_tuning)
+        self.controls.fxRequested.connect(self._on_fx)
+        self.fx_panel = None
         self.controls.saveRequested.connect(self._on_save)
         self.controls.loadRequested.connect(self._on_load)
 
@@ -84,7 +94,12 @@ class Main(QtWidgets.QMainWindow):
         lay.addWidget(self.surface, stretch=3)
         lay.addWidget(self.envelope, stretch=2)
         self.setCentralWidget(central)
-        self.resize(1060, 620)
+        # Wide enough for the control bar on one row where the screen allows;
+        # on a smaller screen the bar wraps onto a second row instead.
+        one_row = self.controls.sizeHint().width() + 24
+        screen = QtGui.QGuiApplication.primaryScreen()
+        room = screen.availableGeometry().width() - 80 if screen else 1200
+        self.resize(max(1060, min(one_row, room)), 620)
 
         # Optional MIDI: notes 0..2 (or any note) cycle/select the mode.
         self.midi = MidiIn(self._on_midi)
@@ -93,7 +108,23 @@ class Main(QtWidgets.QMainWindow):
         self.controls.status.setText(
             f"MIDI: {ports[0]}" if opened and ports else "MIDI: none")
 
+        # The engine starts at the low default volume; a level the player
+        # chose on an earlier run replaces it.
+        if self.prefs is not None:
+            try:
+                saved = int(self.prefs.value(VOLUME_KEY))
+            except (TypeError, ValueError):
+                saved = None
+            if saved is not None and 0 <= saved <= 100:
+                self.engine.set_master(saved)
+                self.controls.set_volume_display(saved)
+
         self.surface.setFocus()
+
+    def _on_volume(self, percent: int):
+        self.engine.set_master(percent)
+        if self.prefs is not None:
+            self.prefs.setValue(VOLUME_KEY, int(percent))
 
     # -- transport --------------------------------------------------------
     def _on_record(self, rec: bool):
@@ -123,6 +154,15 @@ class Main(QtWidgets.QMainWindow):
 
     def _on_tuning(self):
         TuningDialog(self.engine, self).exec()
+
+    def _on_fx(self):
+        """Open the Reverb panel beside the main window. It is not modal, so
+        the instrument stays playable while its sliders are moved."""
+        if self.fx_panel is None:
+            self.fx_panel = ReverbPanel(self.engine, key_target=self.surface, parent=self)
+        self.fx_panel.refresh()
+        self.fx_panel.show()
+        self.fx_panel.raise_()
 
     def _on_mute(self, on: bool):
         """Emergency kill switch: silence output and choke every ringing string
@@ -163,6 +203,8 @@ class Main(QtWidgets.QMainWindow):
             self.controls.set_synth_display(self.engine.synth_name)
             self.controls.set_warble_display(self.engine.warble_on)
             self.controls.set_snap_display(self.router.snap)
+            if self.fx_panel is not None:
+                self.fx_panel.refresh()
             self.controls.status.setText(f"Loaded {path.split('/')[-1]}")
 
     def closeEvent(self, ev):
@@ -173,7 +215,7 @@ class Main(QtWidgets.QMainWindow):
 
 def main():
     app = QtWidgets.QApplication(sys.argv)
-    win = Main()
+    win = Main(prefs=QtCore.QSettings("synthet-adc", "synthet-adc"))
     win.show()
     return app.exec()
 

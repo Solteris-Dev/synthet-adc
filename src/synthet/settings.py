@@ -7,6 +7,8 @@ Add new rows here as more toggles earn their place.
 """
 from PySide6 import QtWidgets
 
+from .about import AboutDialog
+
 
 class SettingsDialog(QtWidgets.QDialog):
     def __init__(self, router, parent=None):
@@ -42,6 +44,8 @@ class SettingsDialog(QtWidgets.QDialog):
         form.addRow("", note)
 
         btns = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Close)
+        self.btnAbout = btns.addButton("About…", QtWidgets.QDialogButtonBox.HelpRole)
+        self.btnAbout.clicked.connect(lambda: AboutDialog(self).exec())
         btns.accepted.connect(self.accept)
         btns.rejected.connect(self.accept)
         form.addRow(btns)

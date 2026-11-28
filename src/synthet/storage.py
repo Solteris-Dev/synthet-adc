@@ -28,6 +28,7 @@ def session_dict(router, engine):
         "tuning": list(engine.tuning),           # the open tuning, not a held chord
         "params": dict(engine.param_targets),
         "automation": engine.automation.to_dict(),
+        "fx": {"reverb": dict(engine.reverb_params, on=engine.reverb_on)},
         "settings": {
             "hover_strum": router.hover_strum,
             "snap": router.snap,
@@ -52,6 +53,11 @@ def apply_session(data, router, engine):
         engine.set_param(name, val)
     if "automation" in data:
         engine.automation.load_dict(data["automation"])
+    rev = data.get("fx", {}).get("reverb")
+    if isinstance(rev, dict):                  # older sessions have no FX block
+        rev = dict(rev)
+        engine.set_reverb_enabled(bool(rev.pop("on", True)))
+        engine.set_reverb_params(rev)
     s = data.get("settings", {})
     if "hover_strum" in s:
         router.hover_strum = bool(s["hover_strum"])

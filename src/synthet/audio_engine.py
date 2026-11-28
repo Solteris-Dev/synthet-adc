@@ -1,18 +1,29 @@
 # audio_engine.py
-"""Real-time audio: synth voices -> (optional) FX -> speakers, with recording.
+"""Real-time audio: synth voices -> FX -> speakers, with recording.
+
+The signal path, in order:
+
+    voice bank (mono) -> bank trim -> FX chain -> gain lane -> soft limiter
+        -> [record tap] -> master volume -> sound card
+
+The FX chain is planned as overdrive -> phaser -> reverb -> EQ -> multiband
+compressor. Only the reverb exists so far (reverb.py); it is where the signal
+becomes stereo.
 
 Improvements over the reference `python-instrument-thingie` engine:
 * Output-only `sounddevice` stream (it's a synth — no broken duplex input path).
-* pedalboard FX is *optional*: the instrument makes sound with just NumPy +
-  sounddevice; reverb/plugins layer on only if the `pedalboard` package is
-  installed. (The reference crashed because an empty local `pedalboard.py`
-  shadowed the real package — that file does not exist here.)
+* The reverb is our own NumPy code, so the instrument needs nothing beyond
+  NumPy + sounddevice. `pedalboard` is only used if a plugin is loaded with
+  `set_vst3` (nothing in the app calls that yet).
 * The playhead-driven `Automation` is sampled inside the callback, so drawn
   envelopes automate gain / brightness / reverb in real time.
+* Output safety: a per-bank level trim, a soft limiter and a master volume
+  (which starts low) sit between the synth and the sound card.
 
 Control flows in from the GUI thread through a lock-free queue; the audio
 callback drains it, so no mutation happens on the audio thread from outside.
 """
+import os
 import queue
 import numpy as np
 import sounddevice as sd
@@ -22,14 +33,21 @@ from .synth import StringSynth
 from .bitstring import BitStringSynth
 from .modulokoto import ModuloKotoSynth
 from .envelope import Automation
+from .levels import DEFAULT_MASTER_PERCENT, bank_trim, master_amp, soft_limit
+from . import reverb as reverb_fx
 
 # pedalboard is optional — degrade gracefully if it (or a plugin host) is absent.
 try:
-    from pedalboard import Pedalboard, Reverb, load_plugin
+    from pedalboard import Pedalboard, load_plugin
     _HAVE_PEDALBOARD = True
 except Exception:  # pragma: no cover - environment dependent
-    Pedalboard = Reverb = load_plugin = None
+    Pedalboard = load_plugin = None
     _HAVE_PEDALBOARD = False
+
+# A bank that misbehaves must not be able to load the reverb's feedback loop
+# with something that never dies: non-finite samples become silence and the
+# rest is held to this range before the FX chain.
+FX_INPUT_LIMIT = 4.0
 
 
 class AudioEngine:
@@ -59,18 +77,28 @@ class AudioEngine:
         self.recording = False
         self.muted = False         # emergency kill switch: silence the output
 
+        # Output safety (see the constants at the top of this file).
+        self._trim = bank_trim(self.synth_name)
+        self.master = master_amp(DEFAULT_MASTER_PERCENT)   # target, set by the GUI
+        self._master_now = self.master                     # what the last block ended on
+
         # Live parameter targets (0..1) — the automation and UI write these.
         # Seeded from the active bank's per-synth defaults just below.
         self.param_targets = {"gain": 0.8, "brightness": 0.7, "reverb": 0.15,
                               "bits": 0.85, "sustain": 0.6}
         self._apply_synth_defaults()
 
-        # Optional FX chain.
-        self.board = None
-        self.reverb = None
-        if _HAVE_PEDALBOARD:
-            self.reverb = Reverb(room_size=0.35, wet_level=self.param_targets["reverb"])
-            self.board = Pedalboard([self.reverb])
+        # FX. The reverb's wet amount is the `reverb` lane; its other
+        # settings live in `reverb_params` (the GUI thread's copy) and reach
+        # the audio thread as a ready-made `Tuning` through the queue.
+        self.reverb = reverb_fx.Reverb(samplerate)
+        self.reverb_params = dict(reverb_fx.DEFAULTS)
+        self.reverb_on = True
+        self._reverb_live = True           # the audio thread's copy of reverb_on
+        self.board = None                  # a pedalboard plugin chain, see set_vst3
+
+        # Times the sound card ran dry because a block was late (dropouts).
+        self.underruns = 0
 
         self.stream = sd.OutputStream(
             samplerate=self.sr, blocksize=self.block, channels=self.ch,
@@ -104,6 +132,15 @@ class AudioEngine:
     def set_param(self, name, value):
         self._push("param", (str(name), float(value)))
 
+    def set_lane_rest(self, name, value):
+        """Set a lane's resting value: what the parameter is now, and what an
+        undrawn lane holds while Play is on. A drawn lane still overrides it."""
+        value = float(np.clip(value, 0.0, 1.0))
+        lane = self.automation.lanes.get(name)
+        if lane is not None:
+            lane.default = value
+        self.set_param(name, value)
+
     def set_synth(self, name):
         """Swap the voice bank. The instance is built on the GUI thread and
         handed to the audio thread through the queue (it isn't audible until
@@ -115,7 +152,9 @@ class AudioEngine:
         if hasattr(inst, "set_warble"):
             inst.set_warble(self.warble_on)
         self.synth_name = name
-        self._push("synth", inst)
+        # The trim travels with the instance so the audio thread switches
+        # both in the same block.
+        self._push("synth", (inst, bank_trim(name)))
         return True
 
     def set_warble(self, on: bool):
@@ -142,6 +181,34 @@ class AudioEngine:
         so it silences the output on the very next block."""
         self.muted = bool(on)
 
+    def set_master(self, percent):
+        """Master volume from the 0-100 slider. Read live in the callback (an
+        atomic float), which ramps to it over one block so moving the slider
+        does not click."""
+        self.master = master_amp(percent)
+
+    # -- reverb -----------------------------------------------------------
+    def set_reverb_param(self, name, value):
+        """Change one reverb setting (see reverb.PARAMS). The new delays and
+        filters are worked out here, on the caller's thread, and swapped in
+        whole by the audio thread."""
+        if name not in reverb_fx.PARAMS:
+            return False
+        self.reverb_params[name] = reverb_fx.clamp_param(name, value)
+        self._push("reverb", reverb_fx.derive(self.sr, self.reverb_params))
+        return True
+
+    def set_reverb_params(self, params):
+        """Replace several reverb settings at once (session load, reset)."""
+        for name, value in dict(params).items():
+            if name in reverb_fx.PARAMS:
+                self.reverb_params[name] = reverb_fx.clamp_param(name, value)
+        self._push("reverb", reverb_fx.derive(self.sr, self.reverb_params))
+
+    def set_reverb_enabled(self, on: bool):
+        self.reverb_on = bool(on)
+        self._push("reverb_on", self.reverb_on)
+
     def _apply_synth_defaults(self):
         """Seed the live params and the empty automation lanes' resting values
         from the active bank's DEFAULTS, so each synth sounds sane out of the
@@ -158,7 +225,8 @@ class AudioEngine:
 
     # -- FX ---------------------------------------------------------------
     def set_vst3(self, path):
-        """Insert a VST3/AU plugin ahead of the reverb (no-op without pedalboard)."""
+        """Insert a VST3/AU plugin ahead of the built-in FX (no-op without
+        pedalboard, which is GPLv3 and never part of the Windows download)."""
         if not _HAVE_PEDALBOARD:
             return False
         plugin = load_plugin(path)
@@ -185,11 +253,17 @@ class AudioEngine:
                     name, value = payload
                     self.param_targets[name] = float(np.clip(value, 0.0, 1.0))
                 elif kind == "synth":
-                    self.synth = payload
+                    self.synth, self._trim = payload
                     self._apply_synth_defaults()   # sane resting values per bank
                 elif kind == "warble":
                     if hasattr(self.synth, "set_warble"):
                         self.synth.set_warble(payload)
+                elif kind == "reverb":
+                    self.reverb.tuning = payload
+                elif kind == "reverb_on":
+                    if payload and not self._reverb_live:
+                        self.reverb.reset()        # no stale tail from before
+                    self._reverb_live = payload
                 elif kind == "damp":
                     if hasattr(self.synth, "damp_all"):
                         self.synth.damp_all()
@@ -197,6 +271,8 @@ class AudioEngine:
             pass
 
     def _callback(self, outdata, frames, time, status):
+        if status is not None and getattr(status, "output_underflow", False):
+            self.underruns += 1
         self._apply_commands()
 
         # Advance the playhead and let drawn envelopes drive live parameters.
@@ -223,20 +299,51 @@ class AudioEngine:
         mono = self.synth.render(frames)
 
         if self.board is not None:
-            if self.reverb is not None:
-                self.reverb.wet_level = float(self.param_targets["reverb"])
             mono = self.board(mono.reshape(-1, 1), self.sr, reset=False).reshape(-1)
 
-        mono = mono * float(self.param_targets["gain"])
-        stereo = np.repeat(mono.reshape(-1, 1), self.ch, axis=1).astype(np.float32)
-        np.clip(stereo, -1.0, 1.0, out=stereo)
-        outdata[:] = stereo
+        # The bank trim goes ahead of the FX chain so every bank reaches it
+        # at a comparable level.
+        mono = np.nan_to_num(np.asarray(mono, dtype=np.float64),
+                             nan=0.0, posinf=0.0, neginf=0.0) * self._trim
+        np.clip(mono, -FX_INPUT_LIMIT, FX_INPUT_LIMIT, out=mono)
+        if self._reverb_live:
+            wide = self.reverb.process(mono, pt["reverb"])        # (frames, 2)
+        else:
+            wide = np.repeat(mono.reshape(-1, 1), 2, axis=1)
 
+        # Output safety: the gain lane, then the limiter, then the master
+        # volume last so it caps everything before it.
+        wide = soft_limit(wide * float(pt["gain"]))
+        if self.ch == 2:
+            stereo = wide.astype(np.float32)
+        else:                                   # mono device, or more than two outputs
+            stereo = np.zeros((frames, self.ch), dtype=np.float32)
+            if self.ch == 1:
+                stereo[:, 0] = wide.mean(axis=1)
+            else:
+                stereo[:, :2] = wide
+        np.nan_to_num(stereo, copy=False)      # never hand NaN to the sound card
+
+        # A take is what was played, not how loud it was monitored: record
+        # before the master volume.
         if self.recording:
             try:
                 self.q_rec.put_nowait(stereo.copy())
             except queue.Full:
                 pass
+
+        target = self.master
+        if target == self._master_now:
+            stereo *= np.float32(target)
+        else:
+            ramp = np.linspace(self._master_now, target, frames, dtype=np.float32)
+            stereo *= ramp.reshape(-1, 1)
+            self._master_now = target
+        # Nothing above can exceed the limiter's ceiling, so this never
+        # triggers today. It is the last line of defence if a later change
+        # puts something after the limiter.
+        np.clip(stereo, -1.0, 1.0, out=stereo)
+        outdata[:] = stereo
 
     # -- rendering out ----------------------------------------------------
     def render_wav(self, path):
@@ -248,6 +355,9 @@ class AudioEngine:
             pass
         if not chunks:
             return False
+        folder = os.path.dirname(path)
+        if folder:
+            os.makedirs(folder, exist_ok=True)
         sf.write(path, np.concatenate(chunks, axis=0), self.sr)
         return True
 

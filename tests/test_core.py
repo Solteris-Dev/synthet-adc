@@ -441,7 +441,7 @@ def test_input_matrix():
     r.set_mode(Mode.MOUSE_STRUM)
     r.pointer_moved("mouse", 0.5, 0.05, 0.8)
     r.pointer_moved("mouse", 0.5, 0.95, 0.8)
-    assert [c[1] for c in fe.calls if c[0] == "pluck"] == [1, 2, 3, 4, 5]
+    assert [c[1] for c in fe.calls if c[0] == "pluck"] == [0, 1, 2, 3, 4, 5]
 
     fe.calls.clear()
     r.key_pressed("w"); r.key_pressed("a")
@@ -475,19 +475,63 @@ def test_strum_no_phantom_sweep_on_reentry():
     only a continuous in-surface motion strums the lanes it crosses."""
     fe = FakeEngine(); r = InputRouter(fe, n_strings=6)
     r.set_mode(Mode.MOUSE_STRUM)
-    r.pointer_moved("mouse", 0.5, 0.05, 0.8)     # baseline lane 0
-    r.pointer_moved("mouse", 0.5, 0.95, 0.8)     # sweep -> plucks 1..5
-    assert [c[1] for c in fe.calls if c[0] == "pluck"] == [1, 2, 3, 4, 5]
+    r.pointer_moved("mouse", 0.5, 0.05, 0.8)     # start above the first string
+    r.pointer_moved("mouse", 0.5, 0.95, 0.8)     # sweep -> plucks all six
+    assert [c[1] for c in fe.calls if c[0] == "pluck"] == [0, 1, 2, 3, 4, 5]
 
     # Simulate leaving + re-entering at the opposite end (surface calls this).
     r.pointer_released("mouse")
     fe.calls.clear()
-    r.pointer_moved("mouse", 0.5, 0.05, 0.8)     # land on string 0
+    r.pointer_moved("mouse", 0.5, 0.05, 0.8)     # land above the first string
     assert not any(c[0] == "pluck" for c in fe.calls), \
         "landing after re-entry must not phantom-sweep"
-    # A real crossing from there still fires exactly the crossed string.
-    r.pointer_moved("mouse", 0.5, 0.30, 0.8)     # -> lane 1
-    assert [c[1] for c in fe.calls if c[0] == "pluck"] == [1]
+    # A real crossing from there still fires exactly the crossed strings.
+    r.pointer_moved("mouse", 0.5, 0.30, 0.8)     # past strings 0 and 1
+    assert [c[1] for c in fe.calls if c[0] == "pluck"] == [0, 1]
+
+
+def test_strum_fires_at_the_drawn_string():
+    """A string plucks when the pointer reaches its line, which is where the
+    surface draws it, and not at the edge of a lane between two strings."""
+    fe = FakeEngine(); r = InputRouter(fe, n_strings=6)
+    r.set_mode(Mode.MOUSE_STRUM)
+
+    def plucks():
+        got = [c[1] for c in fe.calls if c[0] == "pluck"]
+        fe.calls.clear()
+        return got
+
+    lines = [r.string_y(s) for s in range(6)]
+    assert lines == sorted(lines) and 0 < lines[0] and lines[-1] < 1
+    assert abs(lines[1] - 0.25) < 1e-12
+
+    # Just short of string 1's line: nothing. Reaching it: string 1, once.
+    r.pointer_moved("mouse", 0.5, 0.17, 0.5)             # between strings 0 and 1
+    assert plucks() == []
+    r.pointer_moved("mouse", 0.5, lines[1] - 0.01, 0.5)  # past the old lane edge (1/6)
+    assert plucks() == [], "must not pluck before the line is reached"
+    r.pointer_moved("mouse", 0.5, lines[1], 0.5)
+    assert plucks() == [1]
+    # Resting on the line and moving off it, either way, is not another pluck.
+    r.pointer_moved("mouse", 0.5, lines[1] + 0.02, 0.5)
+    assert plucks() == []
+    r.pointer_moved("mouse", 0.5, lines[1], 0.5)         # back up onto it
+    assert plucks() == [1]
+    r.pointer_moved("mouse", 0.5, lines[1] - 0.02, 0.5)
+    assert plucks() == []
+
+    # An upstroke from the bottom edge plucks all six, lowest string first.
+    r.pointer_released("mouse")
+    r.pointer_moved("mouse", 0.5, 1.0, 0.9)
+    r.pointer_moved("mouse", 0.5, 0.0, 0.9)
+    assert plucks() == [5, 4, 3, 2, 1, 0]
+
+    # Speed sets how hard: a slow crossing is the floor, a fast one is full.
+    r.pointer_moved("mouse", 0.5, 0.2, 0.01)
+    assert [c for c in fe.calls if c[0] == "pluck"] == [("pluck", 0, 0.25)]
+    fe.calls.clear()
+    r.pointer_moved("mouse", 0.5, 0.3, 5.0)
+    assert [c for c in fe.calls if c[0] == "pluck"] == [("pluck", 1, 1.0)]
 
 
 def test_pitch_snap_and_reset():
@@ -673,6 +717,372 @@ def test_engine_with_stubbed_stream():
         assert eng2.synth.warble_on is True
         assert router2.hover_strum is False and router2.snap is True
         assert router2.pitch_range == 12.0
+    finally:
+        sd.OutputStream = orig
+
+
+# --- reverb (reverb.py) -------------------------------------------------------------
+
+def _naive_reverb(x, t, sr, wet):
+    """reverb.Reverb written the slow, obvious way: one sample at a time."""
+    import math
+    from synthet import reverb as rv
+    n = len(x)
+    out = np.zeros((n, 2))
+    lc_pole = math.exp(-2.0 * math.pi * t.params["low_cut"] / sr)
+    ratio = 1.0 - 0.9 * t.params["damping"]
+    r = t.gain ** (1.0 / ratio - 1.0)
+    poles = np.minimum(0.9, (1.0 - r) / (1.0 + r))
+    low = 0.0
+    damp = np.zeros(rv.CHANNELS)
+    pre, loop = [], []
+    dif = [[] for _ in range(rv.STEPS)]
+
+    def past(history, i, delay, c=None):
+        if i - delay < 0:
+            return 0.0
+        return history[i - delay] if c is None else history[i - delay][c]
+
+    for i in range(n):
+        low = (1.0 - lc_pole) * x[i] + lc_pole * low
+        pre.append(x[i] - low)
+        v = np.full(rv.CHANNELS, past(pre, i, t.predelay))
+        for s in range(rv.STEPS):
+            dif[s].append(v)
+            v = np.array([past(dif[s], i, int(d), c) for c, d in enumerate(t.dif_delay[s])])
+            v = v[rv._SHUFFLE[s]] * rv._POLARITY[s]
+            v = rv.HADAMARD @ v
+        delayed = np.array([past(loop, i, int(d), c) for c, d in enumerate(t.loop_delay)])
+        damp = (1.0 - poles) * delayed + poles * damp
+        fed = damp * t.gain
+        fed = fed - fed.sum() * (2.0 / rv.CHANNELS)
+        loop.append(v + fed)
+        left = t.early * v[0] + 0.5 * delayed[0::2].sum()
+        right = t.early * v[1] + 0.5 * delayed[1::2].sum()
+        mid, side = 0.5 * (left + right), 0.5 * (left - right) * t.width
+        out[i, 0] = x[i] + wet * t.wet * (mid + side)
+        out[i, 1] = x[i] + wet * t.wet * (mid - side)
+    return out
+
+
+def test_reverb_matches_naive_reference():
+    """The block-at-a-time reverb equals a per-sample one, whatever the block
+    size: one sample, shorter than the shortest delay, longer than the loop."""
+    from synthet import reverb as rv
+    sr = 8000
+    params = {"decay": 0.5, "size": 0.3, "diffusion": 40.0, "predelay": 3.0,
+              "damping": 0.7, "low_cut": 200.0, "early": 0.6, "level": -3.0,
+              "width": 0.7}
+    rnd = np.random.RandomState(7)
+    x = np.zeros(3000)
+    x[0] = 1.0
+    x[400:900] = rnd.uniform(-0.5, 0.5, 500)
+    x[1500:1510] = 0.8
+    wet = 0.75
+
+    fx = rv.Reverb(sr, params)
+    t = fx.tuning
+    assert t.loop_delay.min() < 1000, "a 1000-sample block must exceed the loop"
+    assert t.dif_delay.min() < 7, "some diffusion delay is shorter than a block"
+    got = []
+    pos = 0
+    sizes = [1, 1, 7, 64, 256, 255, 1000, 300, 2, 513]
+    k = 0
+    while pos < len(x):
+        m = min(sizes[k % len(sizes)], len(x) - pos)
+        got.append(fx.process(x[pos:pos + m], wet))
+        pos += m
+        k += 1
+    got = np.concatenate(got)
+    want = _naive_reverb(x, t, sr, wet)
+    err = float(np.max(np.abs(got - want)))
+    assert err < 1e-10, f"block reverb differs from the per-sample reference by {err:.2e}"
+    assert not np.allclose(got[:, 0], got[:, 1]), "the two sides must differ"
+
+
+def test_reverb_decay_time_and_idle():
+    from synthet import reverb as rv
+    sr = 48000
+    fx = rv.Reverb(sr, {"decay": 1.0, "damping": 0.0, "early": 0.0})
+    assert fx.idle
+    x = np.zeros(256)
+    assert np.array_equal(fx.process(x, 1.0), np.zeros((256, 2))), "silence in, silence out"
+    assert fx.idle, "with nothing played the tank is never computed"
+
+    click = np.zeros(256)
+    click[0] = 1.0
+    blocks = [fx.process(click, 1.0)]
+    blocks += [fx.process(x, 1.0) for _ in range(int(2.2 * sr / 256))]
+    wet = np.concatenate(blocks)[:, 0]
+    wet[0] -= 1.0                                 # take the dry click back out
+
+    def level_db(seconds):
+        a = int(seconds * sr)
+        return 10 * np.log10(np.mean(wet[a:a + sr // 5] ** 2) + 1e-30)
+
+    # decay = 1 s means 60 dB per second
+    slope = level_db(1.5) - level_db(0.5)
+    assert -66 < slope < -54, f"tail fell {slope:.1f} dB in a second, wanted about -60"
+    assert np.all(np.isfinite(wet))
+
+    # Long after the last sound the tank is bypassed: output is exactly the
+    # dry signal and no work is done.
+    for _ in range(int(4 * sr / 256)):
+        last = fx.process(x, 1.0)
+    assert fx.idle and np.array_equal(last, np.zeros((256, 2)))
+    assert fx._loop.any(), "idle leaves the buffers alone rather than clearing them"
+    again = fx.process(click, 1.0)                # and wakes up when played
+    # what was left in the buffers is below -120 dB, so the click is all there is
+    assert not fx.idle and abs(again[0, 0] - 1.0) < 1e-5
+
+
+def test_reverb_tables_are_well_formed():
+    from synthet import reverb as rv
+    assert np.allclose(rv.HADAMARD @ rv.HADAMARD.T, np.eye(rv.CHANNELS))
+    for s in range(rv.STEPS):
+        assert sorted(rv._SHUFFLE[s]) == list(range(rv.CHANNELS))
+        assert set(np.abs(rv._POLARITY[s])) == {1.0}
+    # every parameter's default sits inside its own range, and derive clamps
+    for name, (default, lo, hi, *_rest) in rv.PARAMS.items():
+        assert lo <= default <= hi, name
+    t = rv.derive(48000, {"decay": 1e9, "size": -5, "nonsense": 1})
+    assert t.params["decay"] == rv.PARAMS["decay"][2]
+    assert t.params["size"] == rv.PARAMS["size"][1]
+    assert "nonsense" not in t.params
+    assert t.chunk <= t.loop_delay.min()
+
+
+def test_reverb_realtime_budget():
+    """Worst case for the reverb: every setting at its most expensive."""
+    from synthet import reverb as rv
+    fx = rv.Reverb(48000, {"damping": 1.0, "decay": 12.0, "size": 2.0,
+                           "diffusion": 200.0, "predelay": 200.0, "width": 0.5})
+    rnd = np.random.RandomState(3)
+    x = rnd.uniform(-0.5, 0.5, 256)
+    times = []
+    for _ in range(300):
+        t0 = time.perf_counter()
+        fx.process(x, 1.0)
+        times.append((time.perf_counter() - t0) * 1000)
+    typical = float(np.median(times))
+    assert typical < 1.5, f"reverb block took {typical:.2f}ms (budget 5.33ms shared with the synth)"
+
+
+def test_engine_reverb_lane_and_switch():
+    import sounddevice as sd
+    orig = sd.OutputStream
+
+    class DummyStream:
+        def __init__(self, *a, **k): pass
+        def start(self): pass
+        def stop(self): pass
+        def close(self): pass
+
+    sd.OutputStream = DummyStream
+    try:
+        from synthet.audio_engine import AudioEngine
+        from synthet import reverb as rv
+
+        def run(eng, blocks=60):
+            out = np.zeros((256, 2), dtype=np.float32)
+            got = []
+            for _ in range(blocks):
+                eng._callback(out, 256, None, None)
+                got.append(out.copy())
+            return np.concatenate(got)
+
+        def played(reverb_lane, on=True):
+            eng = AudioEngine(48000, 256, 2, 6)
+            eng.set_master(100)
+            eng.set_reverb_enabled(on)
+            eng.param_targets["reverb"] = reverb_lane
+            eng.pluck(0, 0.9)
+            return eng, run(eng)
+
+        # Lane at 0, or the reverb switched off: both sides are the dry bank.
+        _eng, dry = played(0.0)
+        assert np.array_equal(dry[:, 0], dry[:, 1])
+        _eng, off = played(1.0, on=False)
+        assert np.array_equal(off, dry)
+
+        # Lane up: the sides differ (the reverb is stereo) and it adds sound.
+        eng, wet = played(1.0)
+        assert not np.allclose(wet[:, 0], wet[:, 1])
+        assert np.sum(wet ** 2) > np.sum(dry ** 2)
+        assert np.all(np.isfinite(wet))
+
+        # A setting change reaches the audio thread whole, through the queue.
+        assert eng.set_reverb_param("decay", 4.0)
+        assert not eng.set_reverb_param("no such thing", 1.0)
+        assert eng.reverb.tuning.params["decay"] == rv.DEFAULTS["decay"]
+        run(eng, 1)
+        assert eng.reverb.tuning.params["decay"] == 4.0
+        assert eng.reverb_params["decay"] == 4.0
+
+        # Switching it back on starts from an empty tank, not an old tail.
+        eng.set_reverb_enabled(False)
+        run(eng, 1)
+        eng.set_reverb_enabled(True)
+        run(eng, 1)
+        assert not eng.reverb._loop.any() or eng.reverb._w <= 256
+
+        # It survives a session round trip.
+        from synthet import storage
+        from synthet.input_router import InputRouter
+        eng.set_reverb_param("size", 1.5)
+        d = storage.session_dict(InputRouter(eng, n_strings=6), eng)
+        eng2 = AudioEngine(48000, 256, 2, 6)
+        storage.apply_session(d, InputRouter(eng2, n_strings=6), eng2)
+        assert eng2.reverb_params["size"] == 1.5 and eng2.reverb_params["decay"] == 4.0
+        assert eng2.reverb_on is True
+    finally:
+        sd.OutputStream = orig
+
+
+# --- output safety (levels.py + the engine's last stages) -------------------------
+
+def test_soft_limit_holds_the_ceiling():
+    from synthet.levels import LIMIT_CEILING, LIMIT_KNEE, soft_limit
+
+    quiet = np.linspace(-LIMIT_KNEE, LIMIT_KNEE, 1001)
+    assert np.array_equal(soft_limit(quiet), quiet), "below the knee is untouched"
+
+    hot = np.linspace(-50.0, 50.0, 20001)
+    out = soft_limit(hot)
+    assert np.max(np.abs(out)) <= LIMIT_CEILING
+    assert np.all(np.diff(out) >= 0), "the curve never folds back"
+    # no step where the curve takes over from the straight part
+    edge = soft_limit(np.array([LIMIT_KNEE, LIMIT_KNEE + 1e-6]))
+    assert abs(edge[1] - edge[0]) < 2e-6
+    assert np.max(np.abs(soft_limit(np.array([np.inf, -np.inf])))) <= LIMIT_CEILING
+
+
+def test_engine_master_volume_is_a_ceiling():
+    import sounddevice as sd
+    from synthet.levels import (DEFAULT_MASTER_PERCENT, LIMIT_CEILING,
+                                master_amp)
+    orig = sd.OutputStream
+
+    class DummyStream:
+        def __init__(self, *a, **k): pass
+        def start(self): pass
+        def stop(self): pass
+        def close(self): pass
+
+    sd.OutputStream = DummyStream
+    try:
+        from synthet.audio_engine import AudioEngine
+        eng = AudioEngine(48000, 256, 2, 6)
+        out = np.zeros((256, 2), dtype=np.float32)
+        # A bank gone wrong: far over full scale, with a NaN thrown in.
+        def runaway(frames):
+            x = np.full(frames, 40.0)
+            x[::2] = -40.0
+            x[5] = np.nan
+            return x
+        eng.synth.render = runaway
+        eng.param_targets["gain"] = 1.0
+
+        # Out of the box the master sits well below full level.
+        assert DEFAULT_MASTER_PERCENT < 100
+        eng._callback(out, 256, None, None)
+        assert np.all(np.isfinite(out))
+        cap = master_amp(DEFAULT_MASTER_PERCENT) * LIMIT_CEILING
+        assert 0 < np.max(np.abs(out)) <= cap + 1e-6 and cap < 0.3
+
+        # Even at full master the limiter keeps it under full scale.
+        eng.set_master(100)
+        eng._callback(out, 256, None, None)      # ramps up during this block
+        eng._callback(out, 256, None, None)
+        assert np.max(np.abs(out)) <= LIMIT_CEILING + 1e-6
+
+        # A take is recorded before the master, so turning down does not
+        # make the recording quieter.
+        eng.set_master(20)
+        eng._callback(out, 256, None, None)
+        eng.start_record()
+        eng._callback(out, 256, None, None)
+        eng.stop_record()
+        take = eng.q_rec.get_nowait()
+        assert np.max(np.abs(out)) <= master_amp(20) * LIMIT_CEILING + 1e-6
+        assert np.max(np.abs(take)) > 4 * np.max(np.abs(out))
+
+        # Zero is silence, and mute still wins over everything.
+        eng.set_master(0)
+        eng._callback(out, 256, None, None)
+        eng._callback(out, 256, None, None)
+        assert np.all(out == 0.0)
+        eng.set_master(100)
+        eng.set_mute(True)
+        eng._callback(out, 256, None, None)
+        assert np.all(out == 0.0)
+    finally:
+        sd.OutputStream = orig
+
+
+def test_limiter_leaves_hard_playing_alone():
+    """The loudest ordinary playing stays under the limiter's knee, so the
+    limiter never reshapes it. If a bank gets louder, raise the knee or trim
+    the bank rather than letting the limiter colour normal playing."""
+    import sounddevice as sd
+    from synthet.levels import LIMIT_KNEE
+    orig = sd.OutputStream
+
+    class DummyStream:
+        def __init__(self, *a, **k): pass
+        def start(self): pass
+        def stop(self): pass
+        def close(self): pass
+
+    sd.OutputStream = DummyStream
+    try:
+        from synthet.audio_engine import AudioEngine
+        # (bank, strings strummed, lanes): the worst case measured per bank.
+        cases = (("strings", 6, {"sustain": 1.0}),
+                 ("bitstring", 6, {"bits": 0.0, "sustain": 1.0}),
+                 ("modulokoto", 4, {"sustain": 1.0}))
+        for bank, n, lanes in cases:
+            eng = AudioEngine(48000, 256, 2, 6, synth=bank)
+            eng.set_master(100)
+            eng.param_targets.update(gain=1.0, **lanes)
+            out = np.zeros((256, 2), dtype=np.float32)
+            peak = 0.0
+            for i in range(190):                     # ~1 s, a hard strum every ~100 ms
+                if i % 19 == 0 and i // 19 < 8:
+                    for s in range(n):
+                        eng.pluck(s, 1.0)
+                eng._callback(out, 256, None, None)
+                peak = max(peak, float(np.max(np.abs(out))))
+            assert 0 < peak < LIMIT_KNEE, f"{bank}: peak {peak:.2f} reaches the limiter"
+    finally:
+        sd.OutputStream = orig
+
+
+def test_engine_bank_trim_follows_the_synth():
+    import sounddevice as sd
+    from synthet.levels import BANK_TRIM_DB, bank_trim
+    orig = sd.OutputStream
+
+    class DummyStream:
+        def __init__(self, *a, **k): pass
+        def start(self): pass
+        def stop(self): pass
+        def close(self): pass
+
+    sd.OutputStream = DummyStream
+    try:
+        from synthet.audio_engine import AudioEngine
+        assert all(db <= 0 for db in BANK_TRIM_DB.values()), "trims only cut"
+        eng = AudioEngine(48000, 256, 2, 6)
+        out = np.zeros((256, 2), dtype=np.float32)
+        assert eng._trim == 1.0
+        for name in ("bitstring", "modulokoto", "strings"):
+            assert eng.set_synth(name)
+            eng._callback(out, 256, None, None)      # the swap lands here
+            assert eng._trim == bank_trim(name)
+        assert bank_trim("bitstring") < 1.0
+        # an engine created on a trimmed bank starts trimmed
+        assert AudioEngine(48000, 256, 2, 6, synth="bitstring")._trim == bank_trim("bitstring")
     finally:
         sd.OutputStream = orig
 

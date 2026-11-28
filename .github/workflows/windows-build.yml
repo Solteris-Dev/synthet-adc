@@ -70,9 +70,16 @@ jobs:
       - name: Installer (Inno Setup)
         shell: pwsh
         run: |
-          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-          if (-not (Test-Path $iscc)) { choco install innosetup --no-progress -y }
-          if (-not (Test-Path $iscc)) { throw "Inno Setup compiler not found at $iscc after install" }
+          # Inno Setup 6 installs under "Program Files (x86)", 7 under
+          # "Program Files"; take whichever is there, newest first.
+          function Find-Iscc {
+            Get-ChildItem "$env:ProgramFiles\Inno Setup *\ISCC.exe", "${env:ProgramFiles(x86)}\Inno Setup *\ISCC.exe" -ErrorAction SilentlyContinue |
+              Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+          }
+          $iscc = Find-Iscc
+          if (-not $iscc) { choco install innosetup --no-progress -y; $iscc = Find-Iscc }
+          if (-not $iscc) { throw 'Inno Setup compiler (ISCC.exe) not found, even after "choco install innosetup"' }
+          Write-Host "Using $iscc"
           & $iscc "/DAppVersion=${{ steps.ver.outputs.version }}" packaging\windows\installer.iss
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
 
