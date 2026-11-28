@@ -121,8 +121,21 @@ def _self_test(report_path):
             raise RuntimeError("the reverb produced no tail")
         return f"tail peak {float(np.max(np.abs(tail))):.3f} after a click"
 
+    def overdrive():
+        import numpy as np
+        from synthet.overdrive import Overdrive
+        fx = Overdrive(48000)
+        tone = np.sin(2 * np.pi * 220 * np.arange(4800) / 48000) * 0.4
+        if fx.process(tone, 0.0) is not tone:
+            raise RuntimeError("the overdrive is not a clean bypass at zero")
+        driven = fx.process(tone, 1.0)
+        if not np.all(np.isfinite(driven)) or np.allclose(driven, tone):
+            raise RuntimeError("the overdrive did nothing at full drive")
+        return f"peak {float(np.max(np.abs(driven))):.3f} from a 0.400 sine at full drive"
+
     check("version", version)
     check("bundle", bundle)
+    check("overdrive", overdrive)
     check("reverb", reverb)
     check("portaudio", portaudio)
     check("libsndfile", libsndfile)

@@ -15,7 +15,7 @@ Why it suits this app: nothing in it is a short recursive loop. The diffuser
 is feed-forward, and the feedback delays are far longer than an audio block,
 so a whole block is computed with array operations, the same way the voice
 banks are. The damping filters are the only recursion, and they are run
-exactly over a block (see `_lowpass_block`). `tests/test_core.py` checks the
+exactly over a block (see onepole.py). `tests/test_core.py` checks the
 block version against a naive per-sample one.
 
 The delay jitter, channel shuffles and polarity flips are fixed tables rather
@@ -28,6 +28,8 @@ from __future__ import annotations  # keeps `float | None` annotations 3.9-safe
 import math
 
 import numpy as np
+
+from . import onepole
 
 CHANNELS = 8
 STEPS = 4
@@ -104,33 +106,6 @@ def _pow2_at_least(n):
     return 1 << max(1, int(n - 1).bit_length())
 
 
-def _kernel(pole):
-    """For the low-pass y[n] = (1-p)*x[n] + p*y[n-1]: its impulse response,
-    and how a leftover y[-1] rings out, both cut where they have fallen below
-    rounding error (or at the longest chunk)."""
-    if pole <= 0.0:
-        return np.array([1.0]), np.zeros(0)
-    length = min(_MAX_CHUNK, int(math.ceil(math.log(1e-16) / math.log(pole))) + 1)
-    k = np.arange(length)
-    return (1.0 - pole) * pole ** k, pole ** (k + 1.0)
-
-
-def _lowpass_block(x, kernel, ringout, state):
-    """A one-pole low-pass over a whole block, exactly. The block's own part
-    is a convolution with the filter's impulse response; the filter's memory
-    from before the block adds `state` (the previous output sample) times
-    `ringout`. The caller keeps the last output sample as the next `state`."""
-    m = x.shape[0]
-    if kernel.shape[0] > 1:
-        y = np.convolve(x, kernel[:m])[:m]      # taps past m cannot reach y[:m]
-    else:
-        y = x * kernel[0]
-    k = min(m, ringout.shape[0])
-    if k and state != 0.0:
-        y[:k] += state * ringout[:k]
-    return y
-
-
 class Tuning:
     """Everything `Reverb` needs that follows from the parameters. Built on
     the GUI thread by `derive` and handed to the audio thread whole, so the
@@ -151,8 +126,8 @@ def derive(samplerate, params=None):
     t.params = p
     t.predelay = int(round(p["predelay"] * sr / 1000.0))
 
-    lc_pole = math.exp(-2.0 * math.pi * p["low_cut"] / sr)
-    t.lc_kernel, t.lc_ringout = _kernel(lc_pole)
+    t.lc_kernel, t.lc_ringout = onepole.kernel(
+        onepole.pole_for(p["low_cut"], sr), _MAX_CHUNK)
 
     # Diffusion: step s spans diffusion / 2**(STEPS-1-s) ms; each channel gets
     # one delay inside its own eighth of that span.
@@ -175,7 +150,7 @@ def derive(samplerate, params=None):
     t.gain = g
     t.damp_kernel, t.damp_ringout = [], []
     for c in range(CHANNELS):
-        kernel, ringout = _kernel(float(poles[c]))
+        kernel, ringout = onepole.kernel(float(poles[c]), _MAX_CHUNK)
         t.damp_kernel.append(kernel)
         t.damp_ringout.append(ringout)
 
@@ -255,7 +230,7 @@ class Reverb:
         w = self._w
 
         # Low cut: subtract a one-pole low-pass from the signal.
-        low = _lowpass_block(x, t.lc_kernel, t.lc_ringout, self._lc_state)
+        low = onepole.lowpass_block(x, t.lc_kernel, t.lc_ringout, self._lc_state)
         self._lc_state = float(low[-1])
         u = x - low
 
@@ -282,8 +257,8 @@ class Reverb:
         delayed = self._loop[_ROWS, (w - t.loop_delay[:, None] + ar[None, :]) & mask]
         fed = np.empty_like(delayed)
         for c in range(CHANNELS):
-            y = _lowpass_block(delayed[c], t.damp_kernel[c], t.damp_ringout[c],
-                               self._damp_state[c])
+            y = onepole.lowpass_block(delayed[c], t.damp_kernel[c],
+                                      t.damp_ringout[c], self._damp_state[c])
             self._damp_state[c] = y[-1]
             fed[c] = y * t.gain[c]
         fed -= fed.sum(axis=0) * (2.0 / CHANNELS)          # Householder mix

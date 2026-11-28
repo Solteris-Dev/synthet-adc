@@ -131,25 +131,57 @@ def test_app_constructs_and_wires():
         assert win.controls.status.toolTip() == long_text
         win.controls.status.setText("")
 
-        # Reverb panel: opens without blocking, and its controls drive the engine.
-        from synthet.fx_panel import ReverbPanel, from_slider, to_slider
-        from synthet import reverb as reverb_fx
+        # FX panel: opens without blocking, one tab per effect, and its
+        # controls drive the engine.
+        from synthet.fx_panel import FxPanel, from_slider, to_slider
+        from synthet import overdrive as drive_fx, reverb as reverb_fx
         win.fxbar.btnFx.click()
         panel = win.fx_panel
-        assert isinstance(panel, ReverbPanel) and not panel.isModal()
-        for name, (default, lo, hi, *_rest) in reverb_fx.PARAMS.items():
-            assert abs(from_slider(name, to_slider(name, default)) - default) <= (hi - lo) / 400
-            assert panel.sliders[name].focusPolicy() == QtCore.Qt.NoFocus
-        panel.sliders["decay"].setValue(panel.sliders["decay"].maximum())
+        assert isinstance(panel, FxPanel) and not panel.isModal()
+        assert [panel.tabs.tabText(i) for i in range(panel.tabs.count())] == \
+            ["Overdrive", "Reverb"]
+        for tab, module in ((panel.overdrive, drive_fx), (panel.reverb, reverb_fx)):
+            for name, spec in module.PARAMS.items():
+                default, lo, hi = spec[:3]
+                log = name in tab.log_scaled
+                back = from_slider(spec, to_slider(spec, default, log), log)
+                assert abs(back - default) <= (hi - lo) / 400
+                assert tab.sliders[name].focusPolicy() == QtCore.Qt.NoFocus
+        rev = panel.reverb
+        rev.sliders["decay"].setValue(rev.sliders["decay"].maximum())
         assert win.engine.reverb_params["decay"] == reverb_fx.PARAMS["decay"][2]
-        panel.on.setChecked(False)
+        rev.on.setChecked(False)
         assert win.engine.reverb_on is False
-        panel.amount.setValue(500)
+        rev.amount.setValue(500)
         win.engine._callback(out, 256, None, None)
         assert abs(win.engine.param_targets["reverb"] - 0.5) < 1e-9
-        panel.btnReset.click()
+        rev.btnReset.click()
         assert win.engine.reverb_params == reverb_fx.DEFAULTS
-        panel.on.setChecked(True)
+        rev.on.setChecked(True)
+
+        # Overdrive tab. The bank here is bitstring, where it never runs: the
+        # tab says so and the drive lane's button is greyed.
+        drv = panel.overdrive
+        assert drv.on is None                        # no switch: the lane at 0 is off
+        panel._poll()
+        assert "bitstring" in drv.note.text() and "off" in drv.note.text()
+        assert "drive" in win.fxbar._idle
+        drv.sliders["tone"].setValue(0)
+        assert win.engine.drive_params["tone"] == drive_fx.PARAMS["tone"][1]
+        drv.btnReset.click()
+        assert win.engine.drive_params == drive_fx.DEFAULTS
+        win.controls.synth.setCurrentIndex(win.controls.synth.findText("strings"))
+        win.engine._callback(out, 256, None, None)
+        panel._poll()
+        assert "off" not in drv.note.text() and "drive" not in win.fxbar._idle
+        strings_drive = win.engine.SYNTHS["strings"].DEFAULTS["drive"]
+        assert drv.amount.value() == round(strings_drive * 1000)
+        drv.amount.setValue(800)
+        win.engine._callback(out, 256, None, None)
+        assert abs(win.engine.param_targets["drive"] - 0.8) < 1e-9
+        win.controls.synth.setCurrentIndex(win.controls.synth.findText("bitstring"))
+        win.engine._callback(out, 256, None, None)
+        assert win.engine.param_targets["drive"] == 0.0
         # keys typed into the panel still play the instrument
         before = win.router.quality
         panel.keyPressEvent(QtGui.QKeyEvent(

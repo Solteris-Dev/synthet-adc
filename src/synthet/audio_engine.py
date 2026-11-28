@@ -7,8 +7,8 @@ The signal path, in order:
         -> [record tap] -> master volume -> sound card
 
 The FX chain is planned as overdrive -> phaser -> reverb -> EQ -> multiband
-compressor. Only the reverb exists so far (reverb.py); it is where the signal
-becomes stereo.
+compressor. Two exist so far: the overdrive (overdrive.py, strings bank
+only) and the reverb (reverb.py), which is where the signal becomes stereo.
 
 Improvements over the reference `python-instrument-thingie` engine:
 * Output-only `sounddevice` stream (it's a synth — no broken duplex input path).
@@ -34,6 +34,7 @@ from .bitstring import BitStringSynth
 from .modulokoto import ModuloKotoSynth
 from .envelope import Automation
 from .levels import DEFAULT_MASTER_PERCENT, bank_trim, master_amp, soft_limit
+from . import overdrive as drive_fx
 from . import reverb as reverb_fx
 
 # pedalboard is optional — degrade gracefully if it (or a plugin host) is absent.
@@ -70,7 +71,8 @@ class AudioEngine:
         self.tuning = list(self.synth.base)
         self.warble_on = False
         self.automation = Automation(
-            seconds=8.0, lanes=("gain", "brightness", "reverb", "bits", "sustain"))
+            seconds=8.0,
+            lanes=("gain", "brightness", "reverb", "drive", "bits", "sustain"))
 
         self.q_cmd = queue.Queue()
         self.q_rec = queue.Queue()
@@ -79,18 +81,21 @@ class AudioEngine:
 
         # Output safety (see the constants at the top of this file).
         self._trim = bank_trim(self.synth_name)
+        self._drive_live = self.synth_name in drive_fx.BANKS   # audio thread's copy
         self.master = master_amp(DEFAULT_MASTER_PERCENT)   # target, set by the GUI
         self._master_now = self.master                     # what the last block ended on
 
         # Live parameter targets (0..1) — the automation and UI write these.
         # Seeded from the active bank's per-synth defaults just below.
         self.param_targets = {"gain": 0.8, "brightness": 0.7, "reverb": 0.15,
-                              "bits": 0.85, "sustain": 0.6}
+                              "drive": 0.0, "bits": 0.85, "sustain": 0.6}
         self._apply_synth_defaults()
 
         # FX. The reverb's wet amount is the `reverb` lane; its other
         # settings live in `reverb_params` (the GUI thread's copy) and reach
         # the audio thread as a ready-made `Tuning` through the queue.
+        self.overdrive = drive_fx.Overdrive(samplerate)
+        self.drive_params = dict(drive_fx.DEFAULTS)
         self.reverb = reverb_fx.Reverb(samplerate)
         self.reverb_params = dict(reverb_fx.DEFAULTS)
         self.reverb_on = True
@@ -134,8 +139,12 @@ class AudioEngine:
 
     def idle_lanes(self):
         """Lanes that do nothing on the current voice bank (the GUI greys
-        them): the bank's own `IDLE_LANES`."""
-        return tuple(getattr(self.SYNTHS[self.synth_name], "IDLE_LANES", ()))
+        them): the bank's own `IDLE_LANES`, and `drive` on a bank the
+        overdrive does not run on."""
+        idle = list(getattr(self.SYNTHS[self.synth_name], "IDLE_LANES", ()))
+        if not self.overdrive_available():
+            idle.append("drive")
+        return tuple(idle)
 
     def lane_default(self, name):
         """The current voice bank's own resting value for a lane."""
@@ -167,7 +176,7 @@ class AudioEngine:
         self.synth_name = name
         # The trim travels with the instance so the audio thread switches
         # both in the same block.
-        self._push("synth", (inst, bank_trim(name)))
+        self._push("synth", (inst, bank_trim(name), name in drive_fx.BANKS))
         return True
 
     def set_warble(self, on: bool):
@@ -199,6 +208,26 @@ class AudioEngine:
         atomic float), which ramps to it over one block so moving the slider
         does not click."""
         self.master = master_amp(percent)
+
+    # -- overdrive --------------------------------------------------------
+    def overdrive_available(self):
+        """Whether the current voice bank runs the overdrive at all."""
+        return self.synth_name in drive_fx.BANKS
+
+    def set_drive_param(self, name, value):
+        """Change one overdrive setting (see overdrive.PARAMS). How hard it is
+        driven is the `drive` lane, not a setting here."""
+        if name not in drive_fx.PARAMS:
+            return False
+        self.drive_params[name] = drive_fx.clamp_param(name, value)
+        self._push("drive", drive_fx.derive(self.sr, self.drive_params))
+        return True
+
+    def set_drive_params(self, params):
+        for name, value in dict(params).items():
+            if name in drive_fx.PARAMS:
+                self.drive_params[name] = drive_fx.clamp_param(name, value)
+        self._push("drive", drive_fx.derive(self.sr, self.drive_params))
 
     # -- reverb -----------------------------------------------------------
     def set_reverb_param(self, name, value):
@@ -266,8 +295,11 @@ class AudioEngine:
                     name, value = payload
                     self.param_targets[name] = float(np.clip(value, 0.0, 1.0))
                 elif kind == "synth":
-                    self.synth, self._trim = payload
+                    self.synth, self._trim, self._drive_live = payload
+                    self.overdrive.reset()
                     self._apply_synth_defaults()   # sane resting values per bank
+                elif kind == "drive":
+                    self.overdrive.tuning = payload
                 elif kind == "warble":
                     if hasattr(self.synth, "set_warble"):
                         self.synth.set_warble(payload)
@@ -319,6 +351,8 @@ class AudioEngine:
         mono = np.nan_to_num(np.asarray(mono, dtype=np.float64),
                              nan=0.0, posinf=0.0, neginf=0.0) * self._trim
         np.clip(mono, -FX_INPUT_LIMIT, FX_INPUT_LIMIT, out=mono)
+        if self._drive_live and pt["drive"] > 0.0:
+            mono = self.overdrive.process(mono, pt["drive"])
         if self._reverb_live:
             wide = self.reverb.process(mono, pt["reverb"])        # (frames, 2)
         else:

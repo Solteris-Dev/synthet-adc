@@ -20,7 +20,7 @@ from .input_router import InputRouter, Mode
 from .surfaces import PerformanceSurface, EnvelopeEditor, ControlBar, FxBar
 from .settings import SettingsDialog
 from .tuning import TuningDialog
-from .fx_panel import ReverbPanel
+from .fx_panel import FxPanel
 from .midi_io import MidiIn
 from . import storage
 
@@ -174,10 +174,10 @@ class Main(QtWidgets.QMainWindow):
         TuningDialog(self.engine, self).exec()
 
     def _on_fx(self):
-        """Open the Reverb panel beside the main window. It is not modal, so
-        the instrument stays playable while its sliders are moved."""
+        """Open the FX panel beside the main window. It is not modal, so the
+        instrument stays playable while its sliders are moved."""
         if self.fx_panel is None:
-            self.fx_panel = ReverbPanel(self.engine, key_target=self.surface, parent=self)
+            self.fx_panel = FxPanel(self.engine, key_target=self.surface, parent=self)
         self.fx_panel.refresh()
         self.fx_panel.show()
         self.fx_panel.raise_()

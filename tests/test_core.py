@@ -985,6 +985,166 @@ def test_engine_reverb_lane_and_switch():
         sd.OutputStream = orig
 
 
+# --- overdrive (overdrive.py) -------------------------------------------------------
+
+def _naive_overdrive(x, t, sr, amount):
+    """overdrive.Overdrive written one sample at a time."""
+    import math
+    from synthet import overdrive as od
+    lc = math.exp(-2.0 * math.pi * t.params["low_cut"] / sr)
+    tone = math.exp(-2.0 * math.pi * t.params["tone"] / sr)
+    pregain_db = amount * t.drive_db
+    gain = 10.0 ** (pregain_db / 20.0)
+    match = 10.0 ** (od.makeup_db(pregain_db) / 20.0) * t.level
+    mix = min(1.0, amount / od.FADE)
+    low = toned = 0.0
+    out = np.zeros(len(x))
+    for i in range(len(x)):
+        low = (1.0 - lc) * x[i] + lc * low
+        shaped = math.tanh(gain * (x[i] - low)) * match
+        toned = (1.0 - tone) * shaped + tone * toned
+        out[i] = x[i] + mix * ((low + toned) - x[i])
+    return out
+
+
+def test_overdrive_matches_naive_reference():
+    from synthet import overdrive as od
+    sr = 48000
+    rnd = np.random.RandomState(5)
+    x = rnd.uniform(-0.7, 0.7, 5000) * np.linspace(1.0, 0.1, 5000)
+    for amount in (0.05, 0.4, 1.0):                  # in the fade-in, mid, flat out
+        fx = od.Overdrive(sr, {"drive": 30.0, "tone": 3000.0, "low_cut": 200.0,
+                               "level": -2.0})
+        got, pos, k = [], 0, 0
+        sizes = [1, 3, 64, 256, 255, 1024, 1500, 2, 700]   # 1500 > the longest chunk
+        while pos < len(x):
+            m = min(sizes[k % len(sizes)], len(x) - pos)
+            got.append(fx.process(x[pos:pos + m], amount))
+            pos += m
+            k += 1
+        want = _naive_overdrive(x, fx.tuning, sr, amount)
+        err = float(np.max(np.abs(np.concatenate(got) - want)))
+        assert err < 1e-10, f"amount {amount}: block overdrive differs by {err:.2e}"
+
+
+def test_overdrive_bypass_fade_and_level():
+    from synthet import overdrive as od
+    from synthet.synth import StringSynth
+    sr = 48000
+    fx = od.Overdrive(sr)
+    x = np.sin(2 * np.pi * 220 * np.arange(2048) / sr) * 0.4
+
+    # Lane at zero: the very same array comes back, nothing is computed.
+    assert fx.process(x, 0.0) is x
+    assert fx.process(x, -1.0) is x
+    # Just above zero it is still almost the clean signal: no step on the way in.
+    barely = od.Overdrive(sr).process(x, 0.001)
+    assert np.max(np.abs(barely - x)) < 5e-3
+    # Flat out it never exceeds what goes in plus the clipper's ceiling.
+    hot = od.Overdrive(sr).process(x * 3, 1.0)
+    assert np.all(np.isfinite(hot)) and np.max(np.abs(hot)) < np.max(np.abs(x * 3)) + 1.0
+
+    # Level match: the overdrive must not simply be louder. At the bank's
+    # default drive a strum comes out as loud as it went in; pushed harder,
+    # soft playing may rise a little and hard playing is held back.
+    assert od.BANKS == ("strings",)
+    rms = lambda v: float(np.sqrt(np.mean(v ** 2)))
+    for strings, velocity in ((1, 0.3), (4, 0.6), (6, 1.0)):
+        s = StringSynth(sr, 6)
+        for i in range(strings):
+            s.pluck(i, velocity, brightness=0.6)
+        strum = np.concatenate([s.render(256) for _ in range(120)]).astype(np.float64)
+        for amount in (StringSynth.DEFAULTS["drive"], 0.5, 1.0):
+            fx = od.Overdrive(sr)
+            y = np.concatenate([fx.process(strum[a:a + 256], amount)
+                                for a in range(0, len(strum), 256)])
+            change = 20 * np.log10(rms(y) / rms(strum))
+            where = f"{strings} strings at {velocity}, drive lane {amount}"
+            if amount == StringSynth.DEFAULTS["drive"]:
+                assert -1.0 < change < 0.5, f"{where}: level moved {change:+.1f} dB"
+            assert -6.0 < change < 2.0, f"{where}: level moved {change:+.1f} dB"
+
+    # settings clamp, and unknown ones are ignored
+    t = od.derive(sr, {"drive": 999, "tone": 1, "nonsense": 3})
+    assert t.params["drive"] == od.PARAMS["drive"][2]
+    assert t.params["tone"] == od.PARAMS["tone"][1] and "nonsense" not in t.params
+    for name, (default, lo, hi, *_rest) in od.PARAMS.items():
+        assert lo <= default <= hi, name
+
+
+def test_engine_overdrive_is_strings_only():
+    import sounddevice as sd
+    orig = sd.OutputStream
+
+    class DummyStream:
+        def __init__(self, *a, **k): pass
+        def start(self): pass
+        def stop(self): pass
+        def close(self): pass
+
+    sd.OutputStream = DummyStream
+    try:
+        from synthet.audio_engine import AudioEngine
+        from synthet import overdrive as od
+
+        def played(bank, drive, blocks=40):
+            eng = AudioEngine(48000, 256, 2, 6, synth=bank)
+            eng.set_master(100)
+            eng.set_reverb_enabled(False)
+            eng.param_targets["drive"] = drive
+            out = np.zeros((256, 2), dtype=np.float32)
+            got = []
+            for i in range(blocks):
+                if i == 1:
+                    for s in range(4):
+                        eng.pluck(s, 1.0)
+                eng._callback(out, 256, None, None)
+                got.append(out.copy())
+            return eng, np.concatenate(got)
+
+        # Strings: the drive lane changes the sound; at zero it is the clean bank.
+        _e, clean = played("strings", 0.0)
+        _e, driven = played("strings", 1.0)
+        assert not np.allclose(clean, driven)
+        assert np.all(np.isfinite(driven))
+
+        # The other banks never run it: bit-identical whatever the lane says.
+        for bank in ("bitstring", "modulokoto"):
+            eng, off = played(bank, 0.0)
+            _e, on = played(bank, 1.0)
+            assert np.array_equal(off, on), f"{bank} must be untouched by the drive lane"
+            assert not eng.overdrive_available() and "drive" in eng.idle_lanes()
+            assert AudioEngine.SYNTHS[bank].DEFAULTS["drive"] == 0.0
+
+        # The gate follows a synth switch in the same block as the bank.
+        eng, _ = played("strings", 0.5, blocks=2)
+        assert eng.overdrive_available() and "drive" not in eng.idle_lanes()
+        assert eng._drive_live is True
+        eng.set_synth("modulokoto")
+        out = np.zeros((256, 2), dtype=np.float32)
+        eng._callback(out, 256, None, None)
+        assert eng._drive_live is False and eng.param_targets["drive"] == 0.0
+        eng.set_synth("strings")
+        eng._callback(out, 256, None, None)
+        assert eng._drive_live is True
+        assert eng.param_targets["drive"] == AudioEngine.SYNTHS["strings"].DEFAULTS["drive"]
+
+        # Settings reach the audio thread whole, and survive a session.
+        assert eng.set_drive_param("tone", 2000.0) and not eng.set_drive_param("nope", 1)
+        assert eng.overdrive.tuning.params["tone"] == od.DEFAULTS["tone"]
+        eng._callback(out, 256, None, None)
+        assert eng.overdrive.tuning.params["tone"] == 2000.0
+        from synthet import storage
+        from synthet.input_router import InputRouter
+        d = storage.session_dict(InputRouter(eng, n_strings=6), eng)
+        eng2 = AudioEngine(48000, 256, 2, 6)
+        storage.apply_session(d, InputRouter(eng2, n_strings=6), eng2)
+        assert eng2.drive_params["tone"] == 2000.0
+        assert "drive" in eng2.automation.lanes
+    finally:
+        sd.OutputStream = orig
+
+
 # --- output safety (levels.py + the engine's last stages) -------------------------
 
 def test_soft_limit_holds_the_ceiling():

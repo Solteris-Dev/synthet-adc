@@ -20,6 +20,7 @@ LANE_COLORS = {
     "gain": QtGui.QColor(120, 210, 255),
     "brightness": QtGui.QColor(255, 200, 120),
     "reverb": QtGui.QColor(180, 160, 255),
+    "drive": QtGui.QColor(255, 128, 96),
     "bits": QtGui.QColor(140, 255, 170),
     "sustain": QtGui.QColor(255, 140, 190),
 }
@@ -28,6 +29,7 @@ LANE_TIPS = {
     "gain": "Output level of the voice bank.",
     "brightness": "How bright each pluck is.",
     "reverb": "How much reverb is mixed in.",
+    "drive": "How hard the overdrive is pushed (strings synth only).",
     "bits": "Bit depth of the bitstring and koto banks.",
     "sustain": "How long notes ring.",
 }

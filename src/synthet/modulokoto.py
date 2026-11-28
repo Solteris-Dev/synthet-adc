@@ -246,7 +246,7 @@ class ModuloKotoSynth:
     # the chip character), ~7-bit lattice, sustain 0.4 -> friction gate K=4 so
     # notes ring plucky instead of drone-immortal.
     DEFAULTS = {"gain": 0.80, "brightness": 0.65, "reverb": 0.10,
-                "bits": 0.80, "sustain": 0.40}
+                "drive": 0.0, "bits": 0.80, "sustain": 0.40}
 
     def __init__(self, samplerate=48000, n=6, tuning=None):
         self.sr = samplerate

@@ -209,7 +209,7 @@ class BitStringSynth:
     # Sane resting values for the 5 automation lanes (0..1): a crunchy low-bit
     # lattice, a touch of reverb, medium decay.
     DEFAULTS = {"gain": 0.80, "brightness": 0.60, "reverb": 0.15,
-                "bits": 0.45, "sustain": 0.55}
+                "drive": 0.0, "bits": 0.45, "sustain": 0.55}
 
     def __init__(self, samplerate=48000, n=6, tuning=None):
         self.sr = samplerate

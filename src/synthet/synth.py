@@ -133,10 +133,11 @@ class Voice:
 class StringSynth:
     """A bank of `n` string voices with tuning / chord / bend control."""
 
-    # Sane resting values for the 5 automation lanes (0..1). `bits` is inert
-    # for a real string; a little reverb suits its natural tone.
+    # Sane resting values for the automation lanes (0..1). `bits` is inert
+    # for a real string; a little reverb suits its natural tone, and this is
+    # the one bank the overdrive runs on, so it gets a touch of drive.
     DEFAULTS = {"gain": 0.80, "brightness": 0.60, "reverb": 0.22,
-                "bits": 0.50, "sustain": 0.55}
+                "drive": 0.25, "bits": 0.50, "sustain": 0.55}
     # Lanes that do nothing on this bank; the GUI greys their buttons.
     IDLE_LANES = ("bits",)
 
