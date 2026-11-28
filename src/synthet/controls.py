@@ -130,7 +130,7 @@ class ControlsDialog(QtWidgets.QDialog):
             return                          # a bare Shift or Ctrl: keep waiting
         action = self._listening
         if not km.can_bind(name):
-            return self._refresh(f"{name} is taken by a fixed control. Press another key "
+            return self._refresh(f"{name} is kept for the app itself. Press another key "
                                  f"for: {km.LABEL_OF[action]}. Esc cancels.")
         other = self.keymap.bind(action, name)
         message = f"{km.LABEL_OF[action]}: {name}."

@@ -57,6 +57,11 @@ jobs:
       # bundle has its DLLs and can build the main window.
       - name: Self-test the built exe
         shell: pwsh
+        env:
+          # Set on purpose: with this variable present sounddevice asks for
+          # the ASIO build of PortAudio, which is not bundled. The exe has to
+          # ignore it, or the app starts without sound on such a machine.
+          SD_ENABLE_ASIO: "1"
         run: |
           $report = Join-Path $env:RUNNER_TEMP 'selftest.txt'
           $p = Start-Process dist\synthet-adc\synthet-adc.exe -ArgumentList '--self-test', "`"$report`"" -Wait -PassThru

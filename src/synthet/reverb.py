@@ -21,6 +21,12 @@ block version against a naive per-sample one.
 The delay jitter, channel shuffles and polarity flips are fixed tables rather
 than random draws, so the reverb sounds the same on every machine and run.
 
+When nothing has gone in and the tail has been below -120 dB for as long as
+the reverb can remember, the tank is emptied and skipped until something is
+played. The check is made once per block, so with a different block size the
+very end of a tail (below -120 dB) can stop a little sooner or later; above
+that the output does not depend on the block size.
+
 Pure NumPy, no Qt and no audio device.
 """
 from __future__ import annotations  # keeps `float | None` annotations 3.9-safe

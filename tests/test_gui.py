@@ -886,6 +886,273 @@ def test_takes_and_sessions_are_not_lost():
         app_module._new_take_path = real_new_path
 
 
+def test_strings_pluck_where_they_are_drawn():
+    """A string plucks when the pointer arrives on the line that is drawn,
+    from above or below, anywhere along it; and nothing plucks where no
+    string is drawn, whichever device is strumming."""
+    orig = sd.OutputStream
+    sd.OutputStream = DummyStream
+    try:
+        from PySide6 import QtWidgets, QtCore, QtGui
+        from synthet.audio_engine import AudioEngine
+        from synthet.input_router import InputRouter
+        from synthet.surfaces import PerformanceSurface
+        QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        engine = AudioEngine(n_strings=6)
+        router = InputRouter(engine, n_strings=6)
+        plucked = []
+        engine.pluck = lambda string, velocity=1.0: plucked.append(string)
+
+        class Pen:                       # a tablet event, as far as the surface looks at it
+            def __init__(self, x, y, kind=QtCore.QEvent.TabletMove):
+                self._at, self._kind = QtCore.QPointF(x, y), kind
+            def position(self): return self._at
+            def pressure(self): return 0.5
+            def type(self): return self._kind
+            def accept(self): pass
+
+        for width, height in ((600, 200), (640, 333), (946, 187), (1280, 401)):
+            size = f"{width}x{height}"
+            s = PerformanceSurface(router, n_strings=6)
+            s.resize(width, height)
+            s.rest_strips = False
+            s.show_readout = s.show_hints = False        # strings only, for the pixel checks
+            rows = s._string_rows()
+            assert rows == sorted(set(rows)) and 0 < rows[0] and rows[-1] < height
+
+            def move(x, y):
+                s.mouseMoveEvent(QtGui.QMouseEvent(
+                    QtCore.QEvent.MouseMove, QtCore.QPointF(x, y),
+                    QtCore.Qt.NoButton, QtCore.Qt.NoButton, QtCore.Qt.NoModifier))
+
+            def fresh():
+                router.pointer_released("mouse")
+                s._last["mouse"] = None
+                plucked.clear()
+
+            image = s.grab().toImage()
+
+            def lit(x, y):
+                return image.pixelColor(x, y).red() > 50
+            for i, row in enumerate(rows):
+                # Drawn on this row and no other, from edge to edge.
+                for x in (0, 2, width // 2, width - 1):
+                    assert lit(x, row), f"{size}: string {i} is not drawn at x={x}"
+                assert not lit(width // 2, row - 1) and not lit(width // 2, row + 1), size
+                # Arriving on the row plucks, from either side, wherever along it.
+                for x in (2, width // 2, width - 3):
+                    for start, before, beyond in ((row - 3, row - 1, row + 1),
+                                                  (row + 3, row + 1, row - 1)):
+                        fresh()
+                        move(x, start); move(x, before)
+                        assert plucked == [], f"{size}: string {i} plucked before its line"
+                        move(x, row)
+                        assert plucked == [i], f"{size}: arriving on string {i} did not pluck it"
+                        move(x, beyond)
+                        assert plucked == [i], f"{size}: leaving string {i} plucked it again"
+
+            # With rest strips the strings stop at the strips, for the pen too
+            # when the pen is strumming (in MOUSE_STRUM both devices strum).
+            s.rest_strips = True
+            lo, hi = s._strings_span()
+            assert 0 < lo < hi < width
+            image = s.grab().toImage()
+            assert lit((lo + hi) // 2, rows[2]) and not lit(lo - 20, rows[2])
+            for x in (2, width - 3):
+                plucked.clear()
+                s.tabletEvent(Pen(x, 1)); s.tabletEvent(Pen(x, height - 1))
+                s.tabletEvent(Pen(x, height - 1, QtCore.QEvent.TabletRelease))
+                assert plucked == [], f"{size}: the pen plucked inside a rest strip"
+            s.tabletEvent(Pen(lo + 40, 1)); s.tabletEvent(Pen(lo + 40, height - 1))
+            s.tabletEvent(Pen(lo + 40, height - 1, QtCore.QEvent.TabletRelease))
+            assert plucked == [0, 1, 2, 3, 4, 5]
+            # In DUAL_ANALOG the pen bends instead, and the whole width is its.
+            router.set_mode("DUAL_ANALOG")
+            assert s.rest_width() > 0
+            s.tabletEvent(Pen(2, height // 2))
+            assert router.current_bend < -0.45 * router.pitch_range
+            router.set_mode("MOUSE_STRUM")
+            router.reset_pitch()
+            s.timer.stop()
+    finally:
+        sd.OutputStream = orig
+
+
+def test_markers_and_gestures_mean_what_they_show():
+    """The pitch readout shows the bend that is sounding (not where the
+    cursor happens to be), and a right-drag across the envelope editor is
+    not a right-click."""
+    orig = sd.OutputStream
+    sd.OutputStream = DummyStream
+    try:
+        from PySide6 import QtWidgets, QtCore, QtGui
+        from synthet.audio_engine import AudioEngine
+        from synthet.input_router import InputRouter
+        from synthet.surfaces import EnvelopeEditor, PerformanceSurface
+        QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        engine = AudioEngine(n_strings=6)
+        router = InputRouter(engine, n_strings=6)
+        left, right, none = QtCore.Qt.LeftButton, QtCore.Qt.RightButton, QtCore.Qt.NoButton
+
+        def send(widget, kind, x, y, button, held):
+            handler = {QtCore.QEvent.MouseButtonPress: widget.mousePressEvent,
+                       QtCore.QEvent.MouseMove: widget.mouseMoveEvent,
+                       QtCore.QEvent.MouseButtonRelease: widget.mouseReleaseEvent}[kind]
+            handler(QtGui.QMouseEvent(kind, QtCore.QPointF(x, y), button, held,
+                                      QtCore.Qt.NoModifier))
+
+        press, move, release = (QtCore.QEvent.MouseButtonPress, QtCore.QEvent.MouseMove,
+                                QtCore.QEvent.MouseButtonRelease)
+
+        # --- the pitch marker --------------------------------------------
+        s = PerformanceSurface(router, n_strings=6)
+        s.resize(600, 300)
+        router.set_mode("MOUSE_PITCH")
+        assert router.pitch_range == 24.0
+        send(s, press, 525, 150, left, left)             # 7/8 of the way across: +9
+        assert router.current_bend == 9.0
+        assert s.pitch_readout().startswith("+9.0 st") and s.pitch_marks() == (9.0, 9.0)
+        send(s, release, 525, 150, left, none)
+        send(s, press, 525, 150, right, right)           # right-click: back to zero
+        send(s, release, 525, 150, right, none)
+        assert router.current_bend == 0.0
+        assert s.pitch_readout().startswith("+0.0 st"), \
+            f"the bend is zero but the surface says {s.pitch_readout()!r}"
+        sounding, cursor = s.pitch_marks()
+        assert sounding == 0.0 and cursor == 9.0         # the cursor has not moved
+        send(s, move, 100, 150, none, none)              # hovering changes nothing you hear
+        assert router.current_bend == 0.0 and s.pitch_readout().startswith("+0.0 st")
+        sounding, cursor = s.pitch_marks()
+        assert sounding == 0.0 and abs(cursor - (100 / 600 - 0.5) * 24.0) < 1e-9
+        assert not s.grab().isNull()
+        # A chord key takes the bend off, and the router's own note of it follows.
+        send(s, press, 525, 150, left, left)
+        send(s, release, 525, 150, left, none)
+        assert router.current_bend == 9.0
+        router.do("root_1")
+        assert router.current_bend == 0.0
+        s.timer.stop()
+
+        # --- right-drag in the envelope editor -----------------------------
+        ed = EnvelopeEditor(engine)
+        ed.resize(600, 200)
+        lane = engine.automation.lane("gain")
+        curve = [(1.0, 0.25), (5.0, 0.75)]
+        lane.set_points(curve)
+        send(ed, press, 100, 100, right, right)
+        for x in range(110, 230, 10):                    # sideways, a pixel of wobble
+            send(ed, move, x, 101, none, right)
+        send(ed, release, 220, 101, right, none)
+        assert lane.points() == curve, "a sideways right-drag reset the lane"
+        assert ed.undo() is None, "and nothing was done, so there is nothing to undo"
+        # A right-click that stays put still resets...
+        send(ed, press, 100, 100, right, right)
+        send(ed, move, 101, 101, none, right)
+        send(ed, release, 101, 101, right, none)
+        assert lane.points() == []
+        assert ed.undo() == "gain" and lane.points() == curve
+        # ...and an up-and-down right-drag still moves the curve.
+        send(ed, press, 100, 100, right, right)
+        send(ed, move, 100, 80, none, right)
+        send(ed, release, 100, 80, right, none)
+        assert [round(v, 9) for _t, v in lane.points()] == [0.35, 0.85]
+        ed.timer.stop()
+    finally:
+        sd.OutputStream = orig
+
+
+def test_keys_always_reach_the_instrument():
+    """The keyboard plays the instrument, so nothing else in the window may
+    take it: not a button that was clicked, not the mode list, not Tab, not
+    the FX panel. And what MIDI asks for is done on the GUI thread."""
+    orig = sd.OutputStream
+    sd.OutputStream = DummyStream
+    try:
+        import threading
+        from PySide6 import QtWidgets, QtCore, QtGui
+        from PySide6.QtTest import QTest
+        from synthet import app as app_module, keymap as km
+        qapp = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        win = app_module.Main()
+        win.show()
+        for _ in range(5):
+            qapp.processEvents()
+        plucked = []
+        win.engine.pluck = lambda string, velocity=1.0: plucked.append(string)
+
+        # Nothing in the two bars can take the keyboard.
+        for bar in (win.controls, win.fxbar):
+            for kind in (QtWidgets.QAbstractButton, QtWidgets.QComboBox,
+                         QtWidgets.QAbstractSlider):
+                for control in bar.findChildren(kind):
+                    assert control.focusPolicy() == QtCore.Qt.NoFocus, \
+                        f"{type(control).__name__} {getattr(control, 'text', str)()!r} takes the keyboard"
+        win.surface.setFocus()
+        for control in (win.controls.btnMute, win.controls.btnMute, win.controls.snap,
+                        win.controls.snap, win.fxbar.btnPlay, win.fxbar.btnPlay):
+            QTest.mouseClick(control, QtCore.Qt.LeftButton)
+            assert win.focusWidget() is win.surface, f"{control.text()} took the keyboard"
+        assert not win.engine.muted
+
+        # Pick a mode from the list, and its keys play at once.
+        win.controls.mode.setCurrentIndex(win.controls.mode.findData("MOUSE_PITCH"))
+        assert win.router.mode.name == "MOUSE_PITCH"
+        QTest.keyClick(win.focusWidget(), QtCore.Qt.Key_1)
+        assert plucked == [0]
+        # Space strums; it does not press the button that was clicked last.
+        plucked.clear()
+        QTest.keyClick(win.focusWidget(), QtCore.Qt.Key_Space)
+        assert plucked == [0, 1, 2, 3, 4, 5] and not win.engine.muted
+        # Tab is not a key to play with, and does not move the keyboard away.
+        assert not km.can_bind("Tab") and not km.can_bind("Backtab")
+        QTest.keyClick(win.surface, QtCore.Qt.Key_Tab)
+        assert win.focusWidget() is win.surface
+
+        # In the FX panel Esc is still the kill switch (it used to close the
+        # panel and leave the sound on), and undo still undoes.
+        win._on_fx()
+        panel = win.fx_panel
+
+        def key(k, mods=QtCore.Qt.NoModifier):
+            panel.keyPressEvent(QtGui.QKeyEvent(QtCore.QEvent.KeyPress, k, mods))
+
+        key(QtCore.Qt.Key_Escape)
+        assert win.engine.muted and panel.isVisible()
+        key(QtCore.Qt.Key_Escape)
+        assert not win.engine.muted and panel.isVisible()
+        lane = win.engine.automation.lane(win.envelope.active_lane)
+        before = lane.points()
+        win.envelope._remember(win.envelope.active_lane)
+        lane.set_points([(1.0, 0.5)])
+        key(QtCore.Qt.Key_Z, QtCore.Qt.ControlModifier)
+        assert lane.points() == before
+        plucked.clear()
+        key(QtCore.Qt.Key_2)                              # and the playing keys still play
+        assert plucked == [1]
+        panel.close()
+
+        # MIDI arrives on its own thread; the mode change it asks for (which
+        # redraws the mode list) is carried out on the GUI thread.
+        where = []
+        win.router.on_mode_change = lambda mode: (
+            where.append(threading.current_thread() is threading.main_thread()),
+            win._on_mode_change(mode))
+
+        class Msg:
+            type = "note_on"; note = 2; velocity = 100
+
+        worker = threading.Thread(target=lambda: win.midi.on_message(Msg()))
+        worker.start(); worker.join()
+        assert where == [], "the MIDI thread changed the mode itself"
+        for _ in range(5):
+            qapp.processEvents()
+        assert where == [True] and win.router.mode.name == "DUAL_ANALOG"
+        assert win.controls.mode.currentData() == "DUAL_ANALOG"
+        win.close()
+    finally:
+        sd.OutputStream = orig
+
+
 def test_qt_binding_counts_references_correctly():
     """PySide6 6.12.0 on Python 3.10/3.11 loses a reference to None on every
     Qt call that returns nothing, and the app then crashes. The requirements
@@ -949,3 +1216,9 @@ if __name__ == "__main__":
     print("test_app_opens_without_an_audio_device: OK")
     test_takes_and_sessions_are_not_lost()
     print("test_takes_and_sessions_are_not_lost: OK")
+    test_strings_pluck_where_they_are_drawn()
+    print("test_strings_pluck_where_they_are_drawn: OK")
+    test_markers_and_gestures_mean_what_they_show()
+    print("test_markers_and_gestures_mean_what_they_show: OK")
+    test_keys_always_reach_the_instrument()
+    print("test_keys_always_reach_the_instrument: OK")

@@ -157,10 +157,15 @@ class EffectTab(QtWidgets.QWidget):
 
 
 class FxPanel(QtWidgets.QDialog):
-    def __init__(self, engine, key_target=None, parent=None):
+    def __init__(self, engine, key_target=None, parent=None, fixed_keys=None):
+        """`key_target` gets the playing keys while this window is in front.
+        `fixed_keys(event)` carries out a fixed control (Esc to mute, undo,
+        redo, F1) and returns True if the event was one: this is a window of
+        its own, so the main window's shortcuts do not reach it."""
         super().__init__(parent)
         self.engine = engine
         self.key_target = key_target
+        self.fixed_keys = fixed_keys
         self.setWindowTitle("synthet-adc · FX")
         self.setMinimumWidth(440)
         lay = QtWidgets.QVBoxLayout(self)
@@ -228,6 +233,10 @@ class FxPanel(QtWidgets.QDialog):
 
     # -- keys: keep the instrument playable while this window is in front --
     def keyPressEvent(self, ev):
+        # Esc is the kill switch here as everywhere else. (A dialog would
+        # otherwise close on Esc, and the sound would go on.)
+        if self.fixed_keys is not None and self.fixed_keys(ev):
+            return
         if ev.key() == QtCore.Qt.Key_Escape or self.key_target is None:
             return super().keyPressEvent(ev)
         self.key_target.keyPressEvent(ev)

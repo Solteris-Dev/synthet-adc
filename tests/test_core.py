@@ -540,7 +540,7 @@ def test_keymap_is_the_one_table_the_keyboard_plays_from():
     assert k.action(km.STRUM, "Z") == "pluck_1" and k.action(km.PITCH, "Z") == "root_2"
     # Keys of other kinds work too; the fixed controls' keys are refused.
     assert k.bind("strum_all", "Up") is None and k.action(km.STRUM, "Up") == "strum_all"
-    for reserved in ("Esc", "F1", "", "Ctrl+Z"):
+    for reserved in ("Esc", "F1", "", "Ctrl+Z", "Tab", "Backtab"):
         try:
             k.bind("choke", reserved)
         except ValueError:
@@ -1169,7 +1169,9 @@ def _naive_reverb(x, t, sr, wet):
 
 def test_reverb_matches_naive_reference():
     """The block-at-a-time reverb equals a per-sample one, whatever the block
-    size: one sample, shorter than the shortest delay, longer than the loop."""
+    size: one sample, shorter than the shortest delay, longer than the loop.
+    (While the tank is running. Once a tail is below -120 dB the tank is
+    emptied and skipped, and when exactly depends on the block size.)"""
     from synthet import reverb as rv
     sr = 8000
     params = {"decay": 0.5, "size": 0.3, "diffusion": 40.0, "predelay": 3.0,

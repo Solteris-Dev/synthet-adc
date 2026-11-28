@@ -187,7 +187,8 @@ class InputRouter:
         elif kind == "root":                   # a chord on a note of the scale
             degree = int(arg) - 1
             root = self.root + MAJOR_SCALE[degree % len(MAJOR_SCALE)]
-            self.engine.set_bend(0.0)          # keyboard pitch is discrete, not bent
+            self.current_bend = 0.0            # keyboard pitch is discrete, not bent
+            self.engine.set_bend(0.0)
             self.engine.set_chord(root, self.quality)
             if self.on_pitch:
                 self.on_pitch(f"{_note_name(root)} {self.quality}")

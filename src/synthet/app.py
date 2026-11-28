@@ -88,6 +88,10 @@ VIEW_KEYS = (("view/readout", "surface", "show_readout"),
 
 
 class Main(QtWidgets.QMainWindow):
+    # MIDI arrives on its own thread. Emitting this from there hands the
+    # message to the GUI thread, where _on_midi may touch the widgets.
+    midiReceived = QtCore.Signal(object)
+
     def __init__(self, prefs=None):
         """`prefs` is a QSettings to remember per-machine choices in (so far:
         the master volume). Leave it out and nothing is read or saved, which
@@ -127,15 +131,14 @@ class Main(QtWidgets.QMainWindow):
         self.controls.saveRequested.connect(self._on_save)
         self.controls.loadRequested.connect(self._on_load)
 
-        # Esc = panic: toggle the kill switch from anywhere in the window.
-        panic = QtGui.QShortcut(QtGui.QKeySequence(QtCore.Qt.Key_Escape), self)
-        panic.activated.connect(self.controls.btnMute.toggle)
-
-        # Undo and redo for envelope edits, and the list of controls, from
-        # anywhere in the window. (These are the fixed keys in keymap.py.)
-        for keys, action in (("Ctrl+Z", self._on_undo), ("Ctrl+Shift+Z", self._on_redo),
-                             ("Ctrl+Y", self._on_redo), ("F1", self._on_controls)):
-            QtGui.QShortcut(QtGui.QKeySequence(keys), self).activated.connect(action)
+        # The fixed keys in keymap.py, from anywhere in the window. Esc =
+        # panic: toggle the kill switch. Undo and redo are for envelope edits.
+        self._fixed_keys = [(QtGui.QKeySequence(keys), action) for keys, action in (
+            ("Esc", self.controls.btnMute.toggle),
+            ("Ctrl+Z", self._on_undo), ("Ctrl+Shift+Z", self._on_redo),
+            ("Ctrl+Y", self._on_redo), ("F1", self._on_controls))]
+        for keys, action in self._fixed_keys:
+            QtGui.QShortcut(keys, self).activated.connect(action)
 
         central = QtWidgets.QWidget()
         lay = QtWidgets.QVBoxLayout(central)
@@ -152,7 +155,8 @@ class Main(QtWidgets.QMainWindow):
         self.resize(max(1060, min(one_row, room)), 620)
 
         # Optional MIDI: notes 0..2 (or any note) cycle/select the mode.
-        self.midi = MidiIn(self._on_midi)
+        self.midiReceived.connect(self._on_midi)
+        self.midi = MidiIn(self.midiReceived.emit)
         opened = self.midi.open()
         ports = MidiIn.available()
         if opened and ports:
@@ -318,11 +322,24 @@ class Main(QtWidgets.QMainWindow):
     def _on_tuning(self):
         TuningDialog(self.engine, self).exec()
 
+    def fixed_key(self, ev):
+        """Carry out a fixed control (Esc, undo, redo, F1) if this key event
+        is one; True if it was. For windows of their own, like the FX panel,
+        which the shortcuts above do not reach."""
+        pressed = QtGui.QKeySequence(ev.keyCombination())
+        for keys, action in self._fixed_keys:
+            if pressed.matches(keys) == QtGui.QKeySequence.ExactMatch:
+                if not ev.isAutoRepeat():
+                    action()
+                return True
+        return False
+
     def _on_fx(self):
         """Open the FX panel beside the main window. It is not modal, so the
         instrument stays playable while its sliders are moved."""
         if self.fx_panel is None:
-            self.fx_panel = FxPanel(self.engine, key_target=self.surface, parent=self)
+            self.fx_panel = FxPanel(self.engine, key_target=self.surface, parent=self,
+                                    fixed_keys=self.fixed_key)
         self.fx_panel.refresh()
         self.fx_panel.show()
         self.fx_panel.raise_()
@@ -337,9 +354,9 @@ class Main(QtWidgets.QMainWindow):
         """A separate IO device drives the mode switch.
 
         note_on maps note number -> mode (mod 3); control_change 80 also cycles.
-        Runs on the MIDI thread; Qt updates are marshalled by set_mode's callback
-        touching only plain Python + a thread-safe combo update, which is fine
-        for this single control. For heavier UI work, post a QTimer/queued call.
+        Runs on the GUI thread: the MIDI thread only emits `midiReceived`,
+        because changing the mode redraws the mode list and no widget may be
+        touched from another thread.
         """
         if msg.type == "note_on" and msg.velocity > 0:
             modes = list(Mode)

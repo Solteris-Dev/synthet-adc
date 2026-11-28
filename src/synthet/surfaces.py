@@ -134,28 +134,59 @@ class PerformanceSurface(QtWidgets.QWidget):
         self._last[device] = (pos.x(), pos.y(), now)
         return min(1.0, speed)
 
+    def _string_rows(self):
+        """The pixel row each string is drawn on."""
+        h = self.height()
+        return [int(round(self.router.string_y(i) * h)) for i in range(self.n)]
+
+    def _router_y(self, y):
+        """A height in pixels as the router's 0 (top) to 1 (bottom).
+
+        The row a string is drawn on becomes exactly that string's place for
+        the router, so a string plucks when the pointer arrives on the line
+        you can see, from above or from below. (A plain y / height would put
+        most strings a fraction of a pixel away from their drawn row, and the
+        pluck one row late from one side.) Between rows, heights are spread
+        evenly."""
+        h = max(1, self.height())
+        y = min(float(h), max(0.0, float(y)))
+        pixels = [0.0] + [float(row) for row in self._string_rows()] + [float(h)]
+        places = [0.0] + [self.router.string_y(i) for i in range(self.n)] + [1.0]
+        for k in range(1, len(pixels)):
+            if y <= pixels[k]:
+                span = pixels[k] - pixels[k - 1]
+                if y == pixels[k] or span <= 0:
+                    return places[k]
+                return places[k - 1] + (places[k] - places[k - 1]) * (y - pixels[k - 1]) / span
+        return 1.0
+
     def _send(self, device, x, y, speed):
-        w, h = max(1, self.width()), max(1, self.height())
-        self.router.pointer_moved(device, x / w, min(1.0, max(0.0, y / h)), speed)
+        self.router.pointer_moved(device, x / max(1, self.width()), self._router_y(y), speed)
 
     def _emit_pointer(self, device, pos, extra_speed=0.0):
         self._send(device, pos.x(), pos.y(), self._speed(device, pos, extra_speed))
 
-    def _mouse_pointer(self, pos):
-        if self.rest_width() > 0:
-            self._strum_move(pos)
+    def _pointer(self, device, pos, extra_speed=0.0):
+        """A move of the mouse or the pen. While the rest strips are showing
+        they are strips for whichever device is strumming; a device that
+        bends the pitch has the whole width."""
+        if self.rest_width() > 0 and self.router.role_of(device) is Role.STRUM:
+            self._strum_move(device, pos, extra_speed)
         else:
-            self._emit_pointer("mouse", pos)
+            self._emit_pointer(device, pos, extra_speed)
 
-    def _strum_move(self, pos):
-        """A mouse move while the rest strips are showing. Only the part of
-        the move that lies over the strings strums: a stroke starts where the
-        path comes in over a strip's edge and ends where it goes back out, so
-        a quick diagonal entry cannot skip a string or pluck one it only
+    def _mouse_pointer(self, pos):
+        self._pointer("mouse", pos)
+
+    def _strum_move(self, device, pos, extra_speed=0.0):
+        """A strumming move while the rest strips are showing. Only the part
+        of the move that lies over the strings strums: a stroke starts where
+        the path comes in over a strip's edge and ends where it goes back out,
+        so a quick diagonal entry cannot skip a string or pluck one it only
         passed while still over the strip."""
         lo, hi = self._strings_span()
-        prev = self._last["mouse"]
-        speed = self._speed("mouse", pos)       # timing carries on through the strips
+        prev = self._last[device]
+        speed = self._speed(device, pos, extra_speed)   # timing carries on through the strips
         x1, y1 = pos.x(), pos.y()
         x0, y0 = (prev[0], prev[1]) if prev is not None else (x1, y1)
         started_over = prev is not None and lo <= x0 <= hi
@@ -166,14 +197,14 @@ class PerformanceSurface(QtWidgets.QWidget):
             ta, tb = (lo - x0) / (x1 - x0), (hi - x0) / (x1 - x0)
             a, b = max(0.0, min(ta, tb)), min(1.0, max(ta, tb))
         if a > b:                               # stayed in a strip
-            self.router.pointer_released("mouse")
+            self.router.pointer_released(device)
             return
         if not started_over:                    # coming in: the stroke starts here
-            self.router.pointer_released("mouse")
-            self._send("mouse", x0 + (x1 - x0) * a, y0 + (y1 - y0) * a, 0.0)
-        self._send("mouse", x0 + (x1 - x0) * b, y0 + (y1 - y0) * b, speed)
+            self.router.pointer_released(device)
+            self._send(device, x0 + (x1 - x0) * a, y0 + (y1 - y0) * a, 0.0)
+        self._send(device, x0 + (x1 - x0) * b, y0 + (y1 - y0) * b, speed)
         if b < 1.0:                             # went out into a strip
-            self.router.pointer_released("mouse")
+            self.router.pointer_released(device)
 
     def mouseMoveEvent(self, ev):
         self._cursor_nx = ev.position().x() / max(1, self.width())
@@ -200,6 +231,7 @@ class PerformanceSurface(QtWidgets.QWidget):
 
     def mousePressEvent(self, ev):
         self.setFocus()
+        self._cursor_nx = ev.position().x() / max(1, self.width())
         if ev.button() == QtCore.Qt.LeftButton:
             self._last["mouse"] = None
             self._mouse_pointer(ev.position())
@@ -220,7 +252,7 @@ class PerformanceSurface(QtWidgets.QWidget):
             self.router.pointer_released("tablet")
             self._last["tablet"] = None
         else:
-            self._emit_pointer("tablet", pos, extra_speed=pressure)
+            self._pointer("tablet", pos, extra_speed=pressure)
         ev.accept()
 
     # -- keyboard handling ------------------------------------------------
@@ -246,18 +278,18 @@ class PerformanceSurface(QtWidgets.QWidget):
         if self.router.role_of("mouse") is Role.PITCH:
             self._paint_pitch_guides(p, r, readout_y)
 
-        # With rest strips the strings stop at the strips' edges, so what is
-        # drawn is exactly what plucks; without them there is a small inset.
+        # What is drawn is exactly what plucks: the strings run from edge to
+        # edge, or with rest strips from one strip's edge to the other's, and
+        # each sits on the row where the pointer plucks it (see _router_y).
         rest = self.rest_width()
-        left, right = (rest, r.width() - rest) if rest else (8, r.width() - 8)
+        left, right = self._strings_span()
         if rest:
             shade = QtGui.QColor(24, 24, 31)
             p.fillRect(QtCore.QRect(0, 0, rest, r.height()), shade)
             p.fillRect(QtCore.QRect(right, 0, r.width() - right, r.height()), shade)
 
-        for i in range(self.n):
-            # the router plucks a string at this same line
-            y = int(r.top() + self.router.string_y(i) * r.height())
+        for i, row in enumerate(self._string_rows()):
+            y = r.top() + row
             glow = self._flash[i]
             base = 70 + int(120 * glow)
             pen = QtGui.QPen(QtGui.QColor(base, base, min(255, base + 40)),
@@ -297,8 +329,8 @@ class PerformanceSurface(QtWidgets.QWidget):
         is switched off, or when the surface is so short that its gap cannot
         hold it (F1 still lists every control)."""
         h = self.height()
-        first = int(self.router.string_y(0) * h)
-        last = int(self.router.string_y(self.n - 1) * h)
+        rows = self._string_rows()
+        first, last = rows[0], rows[-1]
         readout = hint = None
         if self.show_readout:
             readout = min(20, first - readout_metrics.descent() - 1)
@@ -310,12 +342,28 @@ class PerformanceSurface(QtWidgets.QWidget):
                 hint = None
         return readout, hint
 
+    def pitch_marks(self):
+        """Where the two pitch markers go, in semitones: the bend that is
+        sounding, and the bend under the cursor (what pressing there would
+        give; on the grid when Snap is on). They differ whenever the cursor
+        has moved without a button held, or the bend was put back to zero."""
+        under = (self._cursor_nx - 0.5) * float(self.router.pitch_range)
+        if self.router.snap:
+            under = float(round(under))
+        return float(self.router.current_bend), under
+
+    def pitch_readout(self):
+        """The bend that is sounding, as the surface writes it."""
+        tag = "SNAP" if self.router.snap else "free"
+        return f"{self.router.current_bend:+.1f} st · {tag}"
+
     def _paint_pitch_guides(self, p, r, readout_y=20):
-        """Vertical semitone grid + a live marker to coordinate bends.
+        """Vertical semitone grid and two markers to coordinate bends.
 
         Centre (x = 0.5) is bend 0; each in-tune semitone gets a tick, brighter
-        at the octaves. The amber marker shows where the current cursor maps —
-        snapped to the grid when Snap is on."""
+        at the octaves. The solid amber line and the number beside the
+        readout are the bend that is sounding. The thin dashed line follows
+        the cursor: where the bend would go if you pressed there."""
         rng = float(self.router.pitch_range)
         half = int(rng / 2)
         for s in range(-half, half + 1):
@@ -329,19 +377,17 @@ class PerformanceSurface(QtWidgets.QWidget):
                 p.setPen(QtGui.QColor(46, 50, 60))
             p.drawLine(x, r.top() + 26, x, r.bottom() - 26)
 
-        semis = (self._cursor_nx - 0.5) * rng
-        if self.router.snap:
-            semis = round(semis)
-        mx = int(r.left() + (0.5 + semis / rng) * r.width())
-        p.setPen(QtGui.QPen(QtGui.QColor(255, 210, 130),
-                            2 if self.router.snap else 1,
-                            QtCore.Qt.SolidLine if self.router.snap
-                            else QtCore.Qt.DashLine))
-        p.drawLine(mx, r.top(), mx, r.bottom())
+        sounding, under = self.pitch_marks()
+        if under != sounding:
+            x = int(r.left() + (0.5 + under / rng) * r.width())
+            p.setPen(QtGui.QPen(QtGui.QColor(170, 140, 90), 1, QtCore.Qt.DashLine))
+            p.drawLine(x, r.top(), x, r.bottom())
+        x = int(r.left() + (0.5 + sounding / rng) * r.width())
+        p.setPen(QtGui.QPen(QtGui.QColor(255, 210, 130), 2))
+        p.drawLine(x, r.top(), x, r.bottom())
         if readout_y is not None:
-            tag = "SNAP" if self.router.snap else "free"
             p.setPen(QtGui.QColor(255, 210, 130))
-            p.drawText(r.right() - 120, readout_y, f"{semis:+.1f} st · {tag}")
+            p.drawText(r.right() - 120, readout_y, self.pitch_readout())
 
 
 class EnvelopeEditor(QtWidgets.QWidget):
@@ -463,8 +509,11 @@ class EnvelopeEditor(QtWidgets.QWidget):
             self._edit(ev.position())
         elif ev.button() == QtCore.Qt.RightButton:
             # Not known yet whether this is a click (reset) or a drag (move):
-            # decided by how far it travels before the button comes up.
-            self._grab = {"y": ev.position().y(), "moved": False,
+            # decided by how far it travels before the button comes up. A
+            # drag in any direction stops it being a click; only the up-and-
+            # down part of it moves the lane.
+            self._grab = {"x": ev.position().x(), "y": ev.position().y(),
+                          "click": True, "moved": False,
                           "state": self._state(self.active_lane)}
 
     def mouseMoveEvent(self, ev):
@@ -472,7 +521,10 @@ class EnvelopeEditor(QtWidgets.QWidget):
             self._edit(ev.position())
         elif (ev.buttons() & QtCore.Qt.RightButton) and self._grab is not None:
             grab = self._grab
+            dx = ev.position().x() - grab["x"]
             dy = ev.position().y() - grab["y"]
+            if max(abs(dx), abs(dy)) >= self.MOVE_THRESHOLD:
+                grab["click"] = False
             if not grab["moved"] and abs(dy) >= self.MOVE_THRESHOLD:
                 grab["moved"] = True
                 self._remember(grab["state"][0])
@@ -483,7 +535,7 @@ class EnvelopeEditor(QtWidgets.QWidget):
         self._stroke_t = None
         if ev.button() == QtCore.Qt.RightButton and self._grab is not None:
             grab, self._grab = self._grab, None
-            if not grab["moved"]:
+            if grab["click"]:
                 self.reset_lane(grab["state"][0])
 
     def wheelEvent(self, ev):
@@ -686,6 +738,17 @@ def _chip_style(color):
             f"border-color:{c.name()};}}")
 
 
+def _keys_stay_with_the_surface(bar):
+    """Nothing in a bar may take the keyboard. The keyboard plays the
+    instrument, so it has to stay with the play surface: a button that took
+    it when clicked would be pressed again by Space instead of the strings
+    being strummed, and the mode list would swallow the keys that pluck."""
+    for kind in (QtWidgets.QAbstractButton, QtWidgets.QComboBox,
+                 QtWidgets.QAbstractSlider):
+        for control in bar.findChildren(kind):
+            control.setFocusPolicy(QtCore.Qt.NoFocus)
+
+
 class FxBar(QtWidgets.QWidget):
     """The strip between the play surface and the envelope editor: what
     shapes the sound over time. Pick the envelope lane to edit (each button
@@ -721,15 +784,12 @@ class FxBar(QtWidgets.QWidget):
         self.btnFx.setToolTip("Effect settings. The panel stays open while you play.")
         self.btnFx.clicked.connect(self.fxRequested.emit)
 
-        # Clicking these must not take the keyboard away from the play surface.
-        for b in (self.btnPlay, self.btnFx, *self.lanes.values()):
-            b.setFocusPolicy(QtCore.Qt.NoFocus)
-
         self.wrap = WrapLayout(self)
         self.wrap.setContentsMargins(6, 2, 6, 2)
         self.wrap.addWidget(_group(self.btnPlay))
         self.wrap.addWidget(_group(QtWidgets.QLabel("Envelope:"), *self.lanes.values()))
         self.wrap.addWidget(_group(self.btnFx))
+        _keys_stay_with_the_surface(self)
 
     def lane(self):
         """Name of the selected lane."""
@@ -866,6 +926,7 @@ class ControlBar(QtWidgets.QWidget):
             _group(self.status, self.btnSettings, self.btnSave, self.btnLoad),
         ):
             self.wrap.addWidget(group)
+        _keys_stay_with_the_surface(self)
 
     def _volume_tip(self, percent: int):
         level = "silent" if percent <= 0 else f"{master_db(percent):+.0f} dB"

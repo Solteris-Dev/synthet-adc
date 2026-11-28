@@ -7,9 +7,10 @@ app with nothing on screen. This wrapper shows it in a message box instead.
     synthet-adc.exe --self-test OUT.txt  check the bundle, write a report, exit
 
 The self-test is what the build workflow runs against the finished exe: it
-loads the bundled PortAudio and libsndfile DLLs and builds the main window
-off-screen with a stub audio stream, so it passes on a machine with no sound
-card. Exit code 0 means every check passed.
+loads the bundled PortAudio and libsndfile DLLs, builds the main window
+off-screen with a stub audio stream and plays a strum on every voice bank
+through the engine, so it passes on a machine with no sound card. Exit code 0
+means every check passed.
 """
 import os
 import sys
@@ -31,6 +32,8 @@ def _self_test(report_path):
     os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
     def portaudio():
+        if "SD_ENABLE_ASIO" in os.environ:
+            raise RuntimeError("SD_ENABLE_ASIO is still set (see main)")
         import sounddevice as sd
         return sd.get_portaudio_version()[1]
 
@@ -65,9 +68,29 @@ def _self_test(report_path):
         win.show()
         for _ in range(5):
             qapp.processEvents()
+        # Every voice bank has to make sound, not just be built: a strum is
+        # played through the engine's own block routine, which raises here if
+        # a bank cannot render (on the sound card's thread it would not).
+        import numpy as np
+        out = np.zeros((256, 2), dtype="float32")
+        win.engine.set_master(100)
+        heard = []
         for name in ("bitstring", "modulokoto", "strings"):
             if not win.engine.set_synth(name):
                 raise RuntimeError(f"voice bank {name} did not load")
+            for string in range(6):
+                win.engine.pluck(string, 1.0)
+            peak = 0.0
+            for _ in range(40):
+                win.engine._callback(out, 256, None, None)
+                if not np.all(np.isfinite(out)):
+                    raise RuntimeError(f"voice bank {name} produced something that is not sound")
+                peak = max(peak, float(np.max(np.abs(out))))
+            if not isinstance(win.engine.synth, win.engine.SYNTHS[name]):
+                raise RuntimeError(f"voice bank {name} was not the one playing")
+            if peak <= 0.0:
+                raise RuntimeError(f"voice bank {name} made no sound")
+            heard.append(f"{name} {peak:.2f}")
         folder = app_module.recordings_dir()
         if win.prefs is not None:
             raise RuntimeError("the self-test must not touch saved settings")
@@ -84,7 +107,8 @@ def _self_test(report_path):
         if getattr(sys, "_MEIPASS", None) and licenses_dir() is None:
             raise RuntimeError("the About box cannot find the licence texts")
         win.close()
-        return f"main window and About box built, recordings go to {folder}"
+        return (f"main window and About box built, a strum peaks at {', '.join(heard)}, "
+                f"recordings go to {folder}")
 
     def version():
         import synthet
@@ -159,6 +183,11 @@ def _show_error(text):
 
 
 def main():
+    # sounddevice loads the ASIO build of PortAudio when this variable is set
+    # to anything at all. That build is not in this download (its licence
+    # does not allow it), so with the variable set sounddevice would find no
+    # PortAudio and the app would start without sound.
+    os.environ.pop("SD_ENABLE_ASIO", None)
     if len(sys.argv) >= 3 and sys.argv[1] == "--self-test":
         return _self_test(sys.argv[2])
     try:

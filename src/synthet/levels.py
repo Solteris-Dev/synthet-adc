@@ -4,7 +4,9 @@
 The audio engine runs three stages just before the sound card: a per-bank
 level trim, a soft limiter, then the master volume. The master comes last so
 it is a true ceiling: nothing a bank, a lane or a loaded session does can
-exceed it.
+exceed it. (Moving the master itself is faded over one block, about 5 ms, so
+that it does not click; for that one block the level is on its way from the
+old setting to the new.)
 
 The numbers are provisional. They were chosen from measured levels (hard
 strums of 1-6 strings, single and repeated, across the bits/sustain lanes),

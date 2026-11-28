@@ -52,7 +52,9 @@ FIXED_KEYS = (
     ("Ctrl+Shift+Z or Ctrl+Y", "Redo it"),
     ("F1", "Open the list of controls"),
 )
-RESERVED = ("Esc", "Escape", "F1")
+# Tab is here because it moves between controls in every window, so it
+# would never arrive as a key to play with.
+RESERVED = ("Esc", "Escape", "F1", "Tab", "Backtab")
 
 # What the pointer does, per context. Not changeable; shown for reference.
 POINTER = {
