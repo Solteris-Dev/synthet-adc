@@ -33,12 +33,14 @@ BLOCK = 256
 # measured on 2026-11-28, so that the first sound cannot get quieter without
 # a test failing. Whether it is loud enough is for ears to decide, and when
 # the opening levels are raised these floors should be raised after them.
-# (Measured: the koto -25 for a slow sweep, -28 for a click, -27 for Space;
-# a slow sweep on the strings -44 and on the Bitstring -55.)
+# (Measured: the koto -23 for a slow sweep, -28 for a click and for a number
+# key, -14 for Space, which plucks all six strings at once; a slow sweep on
+# the strings -43 and on the Bitstring -55.)
 FLOORS = {
-    ("slow sweep", "modulokoto"): -29.0,
-    ("click on a string", "modulokoto"): -31.0,
-    ("Space, keyboard strumming", "modulokoto"): -31.0,
+    ("slow sweep", "modulokoto"): -27.0,
+    ("click on a string", "modulokoto"): -32.0,
+    ("the 4 key", "modulokoto"): -32.0,
+    ("Space, keyboard strumming", "modulokoto"): -18.0,
     ("slow sweep", "strings"): -48.0,
     ("slow sweep", "bitstring"): -59.0,
 }
@@ -117,6 +119,12 @@ def _click(win, clock, peak):
     surface.mouseReleaseEvent(_mouse(QtCore.QEvent.MouseButtonRelease, x, row - 2, left, none))
 
 
+def _number_key(win, clock, peak):
+    """The 4 key, in the mode the app opens in."""
+    win.surface.keyPressEvent(QtGui.QKeyEvent(
+        QtCore.QEvent.KeyPress, QtCore.Qt.Key_4, QtCore.Qt.NoModifier, "4"))
+
+
 def _space(win, clock, peak):
     """Space, with the keyboard strumming (the MOUSE_PITCH mode)."""
     win.router.set_mode(Mode.MOUSE_PITCH)
@@ -160,6 +168,7 @@ def measure(win):
     try:
         heard.append(take("slow sweep", _slow_sweep))
         heard.append(take("click on a string", _click))
+        heard.append(take("the 4 key", _number_key))
         heard.append(take("Space, keyboard strumming", _space))
         router.set_mode(opening_mode)
         for synth in win.controls.synths:
@@ -181,6 +190,7 @@ def problems(heard, n_strings=6):
     Each move has to pluck what it should, and be heard above its floor."""
     expected = {"slow sweep": tuple(range(n_strings)),
                 "click on a string": (n_strings // 2,),
+                "the 4 key": (3,),
                 "Space, keyboard strumming": tuple(range(n_strings))}
     wrong = []
     for h in heard:

@@ -297,9 +297,14 @@ class PerformanceSurface(QtWidgets.QWidget):
             self._last["mouse"] = None
             if not self._click_pluck(ev.position()):
                 self._mouse_pointer(ev.position())
-        elif ev.button() == QtCore.Qt.RightButton and \
-                self.router.role_of("mouse") is Role.PITCH:
-            self.router.reset_pitch()    # right-click zeroes the bend
+        elif ev.button() == QtCore.Qt.RightButton:
+            if self.router.role_of("mouse") is Role.PITCH:
+                self.router.reset_pitch()    # right-click zeroes the bend
+            else:
+                # While the mouse strums, the right button plucks a string
+                # as the left one does (until it is given something of its
+                # own to do). It starts no stroke: only the left button drags.
+                self._click_pluck(ev.position())
 
     def mouseReleaseEvent(self, ev):
         self.router.pointer_released("mouse")
@@ -1123,7 +1128,8 @@ def _mode_hint(mode: Mode, keymap) -> str:
         return " ".join(keymap.keys(prefix)) or "(no key)"
 
     if mode is Mode.MOUSE_STRUM:
-        hint = (f"Sweep the cursor across the strings, or click one · chords: {keys('root_')} · "
+        hint = (f"Sweep the cursor across the strings, or click one · pluck: {keys('pick_')} · "
+                f"chords: {keys('root_')} · "
                 f"chord type: {keys('quality_')}")
     elif mode is Mode.MOUSE_PITCH:
         hint = (f"Drag left↔right to bend · right-click resets · pluck: {keys('pluck_')} · "

@@ -240,7 +240,8 @@ class InputRouter:
             self.engine.set_chord(root, self.quality)
             if self.on_pitch:
                 self.on_pitch(f"{_note_name(root)} {self.quality}")
-        elif kind == "pluck":                  # "less analog" strumming
+        elif kind in ("pluck", "pick"):        # "less analog" strumming; "pick"
+            #                                    is the same while the mouse strums
             string = int(arg) - 1
             if string < self.n:
                 self._fire_strum(string, 0.9, burst=False)

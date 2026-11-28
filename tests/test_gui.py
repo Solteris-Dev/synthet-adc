@@ -1674,7 +1674,7 @@ def test_a_newcomers_first_moves_are_heard():
         heard = firstsound.measure(win)
         assert not firstsound.problems(heard), firstsound.problems(heard)
         assert [h.move for h in heard if h.synth == win.engine.synth_name] == [
-            "slow sweep", "click on a string", "Space, keyboard strumming"]
+            "slow sweep", "click on a string", "the 4 key", "Space, keyboard strumming"]
         assert {h.synth for h in heard} == set(win.engine.SYNTHS), "every synth is played"
         assert all((h.move, h.synth) in firstsound.FLOORS for h in heard), \
             "a move is measured and held to nothing"
@@ -1694,7 +1694,7 @@ def test_a_newcomers_first_moves_are_heard():
             said = firstsound.problems(firstsound.measure(win))
         finally:
             ModuloKotoSynth.render = real
-        assert sum("modulokoto made no sound" in line for line in said) == 3, said
+        assert sum("modulokoto made no sound" in line for line in said) == 4, said
 
         # The meter beside Vol follows what the sound card is given.
         meter = win.controls.level
@@ -1769,6 +1769,26 @@ def test_a_newcomers_first_moves_are_heard():
             send(press, x, rows[2] + gap // 2, left, left)       # between two strings
             send(release, x, rows[2] + gap // 2, left, none)
             assert plucked == [], f"a click between two strings plucked {plucked}"
+        # The right button plucks as the left one does, and starts no stroke:
+        # dragging on with it held plucks nothing more.
+        right = QtCore.Qt.RightButton
+        for hover in (True, False):
+            win.router.hover_strum, s.rest_strips = hover, False
+            s._last["mouse"] = None
+            win.router.pointer_released("mouse")
+            del plucked[:]
+            send(press, x, rows[1] + reach, right, right)
+            assert plucked == [(1, CLICK_VELOCITY, False)], (hover, plucked)
+            send(release, x, rows[1] + reach, right, none)
+            send(press, x, rows[2] + gap // 2, right, right)     # between two strings
+            send(release, x, rows[2] + gap // 2, right, none)
+            assert len(plucked) == 1, f"a right-click between two strings plucked {plucked}"
+        win.router.hover_strum = False
+        send(press, x, rows[1], right, right)
+        send(move, x, rows[3] + 2, none, right)                  # a right-drag is not a strum
+        send(release, x, rows[3] + 2, right, none)
+        assert [p[0] for p in plucked] == [1, 1], plucked
+        del plucked[:]
         # With the rest strips showing, a click in a strip is not on a string.
         win.router.hover_strum, s.rest_strips = True, True
         lo, _hi = s._strings_span()

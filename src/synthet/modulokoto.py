@@ -38,7 +38,8 @@ native to chip hardware):
   last value (zero-order hold). Pitch is locked to f = sr/(H·(L+0.5)) — the
   exact NES-APU period-register grid, machine temperament included — bends
   zipper in integer steps, and ZOH imaging sprinkles alias shimmer on high notes.
-* **Single-wire pickup** — all six strings share one output wire; above four
+* **Single-wire pickup** (off as the instrument comes; `synth.flicker = 1.0`
+  switches it on) — all six strings share one output wire; above four
   ringing strings it time-multiplexes in ~93 Hz slots: dense chords flicker
   into hardware arpeggios while single lines stay solid.
 * **The lattice remembers** (ghost memory) — cells beyond the current length
@@ -423,7 +424,15 @@ class ModuloKotoSynth:
                                    #   lowering it mid-note wrap-folds the wave
         self.sustain = 0.6         # friction gate width K = 2^(2+6·s);
                                    #   s ≥ 0.995 closes the gate (immortal)
-        self.flicker = 1.0         # single-wire pickup depth
+        # Single-wire pickup depth. 0 = off, which is how the instrument
+        # comes: every string is heard all the time. At 1, once a fifth
+        # string is ringing only one string is heard at a time, in turns:
+        # the sound thins and turns harsh at that moment however softly the
+        # fifth note was played, and stays so until strings die away (the low
+        # ones ring for 10 to 20 s). Played by hand that came across as a
+        # blow-out that builds up with the number of notes, not with force;
+        # the burst (see KotoVoice.pluck) is the one that answers to force.
+        self.flicker = 0.0
         self.pick_material = "square"    # or "noise" (the LFSR pick)
 
         # Warble (grafted from bitstring): chord-quality arpeggio flicker.
@@ -546,8 +555,9 @@ class ModuloKotoSynth:
         if not outs:
             return mix
 
-        # The single-wire pickup: >4 ringing strings time-multiplex in
-        # ~93 Hz slots — dense chords become hardware arpeggios.
+        # The single-wire pickup (when switched on, see `flicker`): >4
+        # ringing strings time-multiplex in ~93 Hz slots — dense chords
+        # become hardware arpeggios.
         if len(outs) > 4 and self.flicker > 0.0:
             dim = np.float32(1.0 - self.flicker)
             n_slots = frames // _SLOT

@@ -34,14 +34,18 @@ BANK_TRIM_DB = {"bitstring": -6.0}
 # is for what goes past that. The koto's margin is thin, and
 # tests/test_core.py fails if any bank's hard playing reaches the knee.
 #
-# One thing does go past it. With the koto's brightness turned down its
+# Two things do go past it. The koto with five or six strings strummed flat
+# out reaches about 1.0 at full gain (0.83 at its resting gain): all of its
+# strings are heard at once since its shared pickup was switched off as it
+# comes (see modulokoto.py), where before such a strum came out at a quarter
+# of that. And with the koto's brightness turned down its
 # pulses are narrow, and once the bank has taken the DC out of them they
 # peak up to 1.75 times as high for the same loudness: 0.93 at brightness
-# 0.3 and 1.02 at 0, for that same four-string strum. There the limiter
-# rounds the tips; the ceiling still holds, so this is a matter of tone, not
-# of loudness. A cut big enough to keep even that under the knee (3 dB)
-# would come off everything the koto plays, to guard one corner of one
-# setting; so it is left open for when the levels are set by ear.
+# 0.3 and 1.02 at 0, for that same four-string strum. In both cases the
+# limiter rounds the tips; the ceiling still holds, so this is a matter of
+# tone, not of loudness. A cut big enough to keep them under the knee (3 dB)
+# would come off everything the koto plays, its single notes too; so it is
+# left open for when the levels are set by ear.
 LIMIT_KNEE = 0.8        # -1.9 dBFS
 LIMIT_CEILING = 0.95    # -0.4 dBFS
 

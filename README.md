@@ -29,7 +29,7 @@ Three pillars:
 synthet-adc's code is **substantially AI-generated** — mostly-to-entirely, by design and
 out in the open; we'd rather say so than pretend otherwise. The author mostly worked with Claude models/GPT-5.6/Gemini/Cursor models.
 We stand behind it and test
-what matters (84 headless tests, bit-exact DSP equivalence checks, a human in the loop),
+what matters (85 headless tests, bit-exact DSP equivalence checks, a human in the loop),
 and we treat AI-written code as first-class — but it is provided **as-is, with no
 guarantees** (see [`LICENSE`](LICENSE) and [`SECURITY.md`](SECURITY.md)). Run it at your
 own risk, and if something's off, [open an issue](../../issues/new/choose). 
@@ -145,7 +145,7 @@ window uses it yet.)
 
 ```bash
 python examples/render_demo.py        # renders a ~30 s audio tour to a WAV
-python tests/test_core.py             # 71 headless self-tests (no pytest needed)
+python tests/test_core.py             # 72 headless self-tests (no pytest needed)
 python tests/test_gui.py              # 13 more: the whole window, built off-screen
 ```
 
@@ -156,8 +156,8 @@ have it: `pip install pytest && python -m pytest tests/`.)
 ### Troubleshooting
 
 - **The app runs, but I hear nothing** — to play, move the mouse up and down
-  across the strings (the horizontal lines in the top panel), or click one.
-  In the mode the app opens in, the keyboard only picks chords. Then look at
+  across the strings (the horizontal lines in the top panel), click one, or
+  press a number key from `1` to `6`. Then look at
   the small meter beside **Vol**: it shows what the app is sending to the
   sound card.
   - *The meter moves:* the sound is leaving the app. The meter, when you
@@ -201,7 +201,7 @@ direct cause of a chip-native sound:
 | The only friction is **truncation-toward-zero** at the bridge — a narrow gate touching 1 cell in K per pass (K = the sustain lane, a 2-bit register: 2/4/8/closed) | terraced, digit-dependent decay: two identical notes die slightly differently; longer strings ring longer; at sustain = 1 the gate closes and rounding **freezes the wave into an immortal drone** |
 | **The existence threshold**: motion under one quantum does not exist | notes never fade out — they gate off hard, like a chip channel |
 | Space is gridded and the world clock is slow: pitch = sr/(H·(L+0.5)), integer L; the pickup holds values between ticks (ZOH) | the exact NES period-register pitch grid (machine temperament up high); bends **zipper** in integer steps; alias shimmer on high notes |
-| One **multiplexed pickup** wire for six strings (~93 Hz slot scan above 4 ringing strings) | dense chords flicker into hardware arpeggios; single lines stay solid |
+| One **multiplexed pickup** wire for six strings (~93 Hz slot scan above 4 ringing strings). **Off as the instrument comes** (`synth.flicker = 1.0` switches it on): it changed the sound at the fifth ringing string however softly that note was played | dense chords flicker into hardware arpeggios; single lines stay solid |
 | **The lattice remembers**: cells beyond the current length are never erased | re-fretting longer pulls ghosts of old notes back into the loop |
 | **Quantum evaporation** (the choke gesture): strip one quantum per block | a terraced NES-style release staircase ending in the gate |
 
@@ -232,7 +232,7 @@ Two articulation **roles**, mapped onto **devices** by the current `Mode`:
 
 | Mode | Mouse / tablet (analog) | Keyboard (discrete) |
 | ---- | ----------------------- | ------------------- |
-| `MOUSE_STRUM` | **strum** — sweep the cursor across the strings (bare hover strums); a string plucks as the cursor crosses its line; speed = velocity, direction = up/down-stroke; a **click** on a string plucks it at a set strength | **pitch** — `a s d f g h j k` chord roots; `q w e r t y` quality |
+| `MOUSE_STRUM` | **strum** — sweep the cursor across the strings (bare hover strums); a string plucks as the cursor crosses its line; speed = velocity, direction = up/down-stroke; a **click** on a string, with either button, plucks it at a set strength | **pitch** — `a s d f g h j k` chord roots; `q w e r t y` quality; `1–6` pluck |
 | `MOUSE_PITCH` | **pitch** — drag left↔right to bend (koto: zipper steps; bitstring: smooth glide); **right-click resets** to 0 | **strum** — `1–6` pluck, `space` strums all |
 | `DUAL_ANALOG` | **tablet = pitch**, **mouse = strum** | **choke** — `space` damps all strings (koto: evaporation staircase) |
 
@@ -357,7 +357,7 @@ out of audio this run, and names the sound system in use and its delay.
 | `src/synthet/midi_io.py` / `storage.py` | optional MIDI; JSON sessions, checked when loaded |
 | `packaging/windows/` | the Windows download: PyInstaller spec, a launcher with a self-test, the Inno Setup installer |
 | `run.py` · `requirements.txt` · `pyproject.toml` | launch from source · deps · package/install config |
-| `tests/` | 84 headless tests, incl. **bit-exact** equivalence of both banks' chunk-vectorised loops against naive per-sample references, and the effects' block versions against per-sample ones |
+| `tests/` | 85 headless tests, incl. **bit-exact** equivalence of both banks' chunk-vectorised loops against naive per-sample references, and the effects' block versions against per-sample ones |
 | `examples/render_demo.py` | offline audio tour, no device needed |
 | `examples/defaults_from_session.py` | turns a saved session into built-in defaults for the synths |
 

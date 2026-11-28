@@ -688,7 +688,12 @@ def test_keymap_is_the_one_table_the_keyboard_plays_from():
     # typed characters and key names both find their action
     assert k.action(km.PITCH, "w") == "quality_min" == k.action(km.PITCH, "W")
     assert k.action(km.STRUM, " ") == "strum_all" and k.action(km.AUX, "Space") == "choke"
-    assert k.action(km.PITCH, "1") is None and k.action(km.STRUM, "") is None
+    assert k.action(km.PITCH, "9") is None and k.action(km.STRUM, "") is None
+    # The number keys pluck in both modes where the keyboard is not damping:
+    # as actions of their own, so each mode's can be given another key.
+    assert k.keys("pick_") == list("123456")
+    assert k.action(km.PITCH, "1") == "pick_1" and k.action(km.STRUM, "1") == "pluck_1"
+    assert k.action(km.AUX, "1") is None
 
     # Rebinding onto a key used in the same mode swaps the two.
     assert k.bind("root_1", "Z") is None and k.key("root_1") == "Z"
@@ -745,6 +750,19 @@ def test_keymap_is_the_one_table_the_keyboard_plays_from():
     assert not [c for c in fe.calls if c[0] == "chord"], "A no longer picks a chord"
     r.key_pressed("Up")
     assert [c for c in fe.calls if c[0] == "chord"]
+    # A number key plucks while the mouse strums, clean like any key, and
+    # follows its own binding there.
+    fe.calls.clear(); fe.bursts = []
+    r.key_pressed("4")
+    assert fe.calls == [("pluck", 3, 0.9)] and fe.bursts == [False]
+    keys.bind("pick_4", "M"); fe.calls.clear()
+    r.key_pressed("4"); r.key_pressed("m")
+    assert fe.calls == [("pluck", 3, 0.9)], "4 was given away and still plucks"
+    # A chord key moved onto a number takes it; the pluck that had it swaps.
+    assert keys.bind("root_2", "5") == "pick_5" and keys.key("pick_5") == "S"
+    saved = km.KeyMap({"root_3": "6"})          # as an older saved file may have it
+    assert saved.key("root_3") == "6" and saved.key("pick_6") == "", \
+        "a saved chord key on a number lost it to the new pluck"
     r.set_mode(Mode.MOUSE_PITCH); fe.calls.clear()
     keys.bind("pluck_6", "X")
     r.key_pressed("x"); r.key_pressed("6")
@@ -753,6 +771,51 @@ def test_keymap_is_the_one_table_the_keyboard_plays_from():
     keys.bind("choke", "C")
     r.key_pressed(" "); r.key_pressed("c")
     assert fe.calls == [("damp",)]
+
+
+def test_koto_fifth_note_sounds_like_the_first_four():
+    """How the koto sounds answers to how hard a string is plucked, not to
+    how many strings are ringing. Its shared pickup, which lets only one
+    string be heard at a time once a fifth is ringing, is off as the
+    instrument comes: with it on, the fifth soft note thinned the sound and
+    turned it harsh, whatever its force, until strings died away. It is
+    still there to be switched on."""
+    def six_soft_notes(flicker=None):
+        synth = ModuloKotoSynth(48000, n=6)
+        if flicker is not None:
+            synth.flicker = flicker
+        blocks, ringing = [], []
+        for string in range(6):
+            synth.pluck(string, 0.6, burst=False)     # as a click or a key plays it
+            for _ in range(40):                       # 0.2 s between notes
+                blocks.append(synth.render(256))
+            ringing.append(sum(v.active for v in synth.voices))
+        return np.concatenate(blocks), ringing
+
+    def loudness(x):
+        return float(np.sqrt(np.mean(x.astype(np.float64) ** 2)))
+
+    def share_above_2k(x):
+        spectrum = np.abs(np.fft.rfft(x * np.hanning(len(x)))) ** 2
+        hz = np.fft.rfftfreq(len(x), 1 / 48000)
+        return float(spectrum[hz > 2000].sum() / spectrum.sum())
+
+    assert ModuloKotoSynth(48000, n=6).flicker == 0.0, "the shared pickup is off as it comes"
+    plain, ringing = six_soft_notes()
+    assert ringing == [1, 2, 3, 4, 5, 6], "the notes were meant to overlap"
+    note = 40 * 256
+    fourth, fifth, sixth = (plain[k * note:(k + 1) * note] for k in (3, 4, 5))
+    # Each note more makes it louder, as on any instrument, and no harsher.
+    assert loudness(fifth) > loudness(fourth) and loudness(sixth) > loudness(fifth)
+    assert share_above_2k(fifth) < 2 * share_above_2k(fourth)
+    assert share_above_2k(sixth) < 2 * share_above_2k(fourth)
+    # Switched on, it is what it was: the fifth note is quieter than the
+    # fourth and many times harsher.
+    shared, _ = six_soft_notes(flicker=1.0)
+    assert np.array_equal(shared[:4 * note], plain[:4 * note]), "four strings never shared the wire"
+    fifth_shared = shared[4 * note:5 * note]
+    assert loudness(fifth_shared) < loudness(fourth)
+    assert share_above_2k(fifth_shared) > 5 * share_above_2k(fourth)
 
 
 def test_a_click_on_a_string_plucks_it():
@@ -2988,6 +3051,29 @@ def test_limiter_leaves_hard_playing_alone():
                     peak = max(peak, float(np.max(np.abs(out))))
                 assert 0 < peak < LIMIT_KNEE, \
                     f"{bank} at velocity {velocity}: peak {peak:.2f} reaches the limiter"
+        # One thing does reach it: the koto with five or six strings strummed
+        # flat out (about 1.0 before the limiter at full gain, 0.83 at its
+        # resting gain). All its strings are heard at once now that the
+        # shared pickup is off as it comes; with it on, such a strum came out
+        # at a quarter of that. The limiter rounds those peaks and the
+        # ceiling holds. A 3 dB cut to the koto would keep them under the
+        # knee and would come off everything else it plays, so it waits for
+        # the levels to be set by ear.
+        from synthet.levels import LIMIT_CEILING
+        for velocity in (1.0, 0.66):
+            eng = AudioEngine(48000, 256, 2, 6, synth="modulokoto")
+            eng.set_master(100)
+            eng.param_targets.update(gain=1.0, sustain=1.0)
+            out = np.zeros((256, 2), dtype=np.float32)
+            peak = 0.0
+            for i in range(190):
+                if i % 19 == 0 and i // 19 < 8:
+                    for s in range(6):
+                        eng.pluck(s, velocity)
+                eng._callback(out, 256, None, None)
+                peak = max(peak, float(np.max(np.abs(out))))
+            assert 0 < peak <= LIMIT_CEILING, \
+                f"a six-string koto strum at velocity {velocity} peaks at {peak:.2f}"
     finally:
         sd.OutputStream = orig
 

@@ -36,6 +36,10 @@ ACTIONS = tuple(
      for n, key in enumerate("ASDFGHJK", start=1)]
     + [(f"quality_{name}", f"{label} chords", PITCH, key)
        for (name, label), key in zip(QUALITIES, "QWERTY")]
+    # The number keys pluck while the mouse strums too, so the keyboard can
+    # always make a sound. A key belongs to one context, so these are actions
+    # of their own ("pick", not "pluck") and can be given other keys.
+    + [(f"pick_{n}", f"Pluck string {n}", PITCH, str(n)) for n in range(1, 7)]
     + [(f"pluck_{n}", f"Pluck string {n}", STRUM, str(n)) for n in range(1, 7)]
     + [("strum_all", "Strum all the strings", STRUM, "Space"),
        ("choke", "Choke the strings", AUX, "Space")]
@@ -60,13 +64,14 @@ RESERVED = ("Esc", "Escape", "F1", "Tab", "Backtab")
 POINTER = {
     PITCH: (("Move the cursor across a string", "Pluck it. Faster is louder. "
              "(Settings can make this need a held button.)"),
-            ("Click a string", "Pluck it, at a set strength"),
+            ("Click a string, with either button", "Pluck it, at a set strength"),
             ("The strips at the sides, when the window fills the screen",
              "Move without strumming")),
     STRUM: (("Drag left or right", "Bend the pitch of every string"),
             ("Right-click", "Put the bend back to zero")),
     AUX: (("Tablet pen, left or right", "Bend the pitch of every string"),
-          ("Move the mouse across a string, or click one", "Pluck it")),
+          ("Move the mouse across a string, or click one with either button",
+           "Pluck it")),
 }
 ENVELOPE_POINTER = (
     ("Left-drag", "Draw the selected lane"),
