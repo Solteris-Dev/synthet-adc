@@ -695,7 +695,7 @@ def test_app_constructs_and_wires():
                 QtCore.Qt.NoScrollPhase, False))
 
         ed.reset_lane("reverb")
-        assert auto.seconds == 8.0
+        auto.set_seconds(8.0)                        # whatever loop this synth comes with
         lane.set_points([(1.0, 0.2), (4.0, 0.5), (7.0, 0.9)])
         before = lane.points()
         wheel(+2)

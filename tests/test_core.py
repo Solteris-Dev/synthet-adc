@@ -1520,8 +1520,12 @@ def test_each_synth_keeps_its_own_envelopes():
         lanes["bits"].set_points(dip)
         eng.automation.set_seconds(4.0)
 
+        # The Bitstring comes with an envelope and a loop of its own.
+        swells = [tuple(p) for p in BitStringSynth.DEFAULT_CURVES["bits"]]
         switch(eng, "bitstring")
-        assert lanes["bits"].points() == [] and lanes["gain"].points() == []
+        assert lanes["bits"].points() == swells and lanes["gain"].points() == []
+        assert eng.automation.seconds == BitStringSynth.DEFAULT_LOOP == 1.5
+        assert eng.param_targets["gain"] == BitStringSynth.DEFAULTS["gain"]
         switch(eng, "strings")                           # back: as it was left
         assert lanes["gain"].points() == ramp and lanes["bits"].points() == []
         assert lanes["reverb"].default == 0.9 == eng.param_targets["reverb"]
@@ -1535,7 +1539,7 @@ def test_each_synth_keeps_its_own_envelopes():
         eng.set_synth("strings")
         eng.set_synth("bitstring")
         eng._callback(out, 256, None, None)
-        assert lanes["gain"].points() == [] and lanes["bits"].points() == []
+        assert lanes["gain"].points() == [] and lanes["bits"].points() == swells
         switch(eng, "strings")
         assert lanes["gain"].points() == ramp and eng.automation.seconds == 12.0
         switch(eng, "modulokoto")
@@ -1697,7 +1701,8 @@ def test_lane_edits_survive_quick_synth_switches():
             assert eng.all_lanes()["strings"]["lanes"]["gain"]["default"] == 0.23
             eng.set_synth("bitstring")               # away again, also not carried out
             run(eng)
-            assert lanes["brightness"].points() == [] and eng.automation.seconds == 8.0
+            assert lanes["brightness"].points() == []
+            assert eng.automation.seconds == BitStringSynth.DEFAULT_LOOP
             eng.set_synth("strings"); run(eng)
             assert lanes["gain"].default == 0.23 == eng.param_targets["gain"]
             assert lanes["brightness"].points() == ramp
