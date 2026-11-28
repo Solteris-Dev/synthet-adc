@@ -103,7 +103,10 @@ class Main(QtWidgets.QMainWindow):
         self.setWindowTitle("synthet-adc — computer instrument")
         self.prefs = prefs
 
-        self.engine = AudioEngine(n_strings=N_STRINGS, synth=DEFAULT_SYNTH)
+        # low_latency: on Windows the default stream is about a fifth of a
+        # second behind the hands; see AudioEngine._open_stream.
+        self.engine = AudioEngine(n_strings=N_STRINGS, synth=DEFAULT_SYNTH,
+                                  low_latency=True)
         self.router = InputRouter(self.engine, n_strings=N_STRINGS,
                                   keymap=self._saved_keymap())
 
@@ -168,6 +171,17 @@ class Main(QtWidgets.QMainWindow):
             self.controls.status.setText(f"MIDI: could not open {self.midi.error}")
         else:
             self.controls.status.setText("MIDI: none")
+
+        # The low-latency sound system is there but could not be used: there
+        # is sound, on the old stream, and it is late. Say so, with the
+        # number, so it is not mistaken for how the instrument is meant to
+        # feel. (Nothing is said where there is no such system to use.)
+        if self.engine.low_latency_refused and self.engine.stream is not None:
+            delay = self.engine.latency
+            late = f"by about {delay * 1000:.0f} ms" if delay else "more than it should be"
+            self.controls.status.setText(
+                f"Sound is delayed {late}: the low-latency output could not be "
+                f"used ({self.engine.low_latency_refused})")
 
         # No audio output: the app is still usable to look around, but there
         # is no sound and nothing drives the playhead, so say so plainly.

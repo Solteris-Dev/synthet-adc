@@ -1060,6 +1060,136 @@ def test_engine_starts_without_an_audio_device():
         restore()
 
 
+def test_low_latency_stream_is_tried_first_and_falls_back():
+    """Where the machine has a low-latency sound system (WASAPI on Windows)
+    the app's stream is opened on it first. If that will not open, or opens
+    and will not start, the system's default stream is used as before, and
+    the engine says which one it got and why."""
+    from synthet import audio_engine
+    from synthet.audio_engine import AudioEngine, sd
+
+    class Stream:
+        made = []
+        refuse = None                    # "open" or "start": what the low-latency one refuses
+        refuse_default = False
+        latency = 0.0353
+
+        def __init__(self, *a, **k):
+            self.kwargs, self.closed = k, 0
+            Stream.made.append(self)
+            low = "device" in k
+            if (low and Stream.refuse == "open") or (not low and Stream.refuse_default):
+                raise sd.PortAudioError("Invalid device" if low else "Error querying device -1")
+
+        def start(self):
+            if "device" in self.kwargs and Stream.refuse == "start":
+                raise sd.PortAudioError("Unanticipated host error")
+
+        def stop(self): pass
+        def close(self): self.closed += 1
+
+    def engine(low_latency, refuse=None, refuse_default=False):
+        Stream.made, Stream.refuse, Stream.refuse_default = [], refuse, refuse_default
+        return AudioEngine(48000, 256, 2, 6, low_latency=low_latency)
+
+    orig_stream, orig_seam = sd.OutputStream, audio_engine._low_latency_output
+    sd.OutputStream = Stream
+    try:
+        audio_engine._low_latency_output = lambda: (7, "Windows WASAPI", "shared, converted")
+        # Asked for and available: one stream, on that system, at the size asked.
+        eng = engine(True)
+        assert len(Stream.made) == 1 and eng.stream is Stream.made[0]
+        k = eng.stream.kwargs
+        assert k["device"] == 7 and k["extra_settings"] == "shared, converted"
+        assert k["latency"] == audio_engine.LOW_LATENCY_SECONDS
+        assert 0.01 <= audio_engine.LOW_LATENCY_SECONDS <= 0.06
+        assert k["samplerate"] == 48000 and k["blocksize"] == 256 and k["channels"] == 2
+        assert eng.audio_system == "Windows WASAPI" and eng.latency == 0.0353
+        assert eng.low_latency_refused == "" and eng.audio_error == ""
+
+        # It will not open: the default stream, as the app always had.
+        eng = engine(True, refuse="open")
+        assert len(Stream.made) == 2 and eng.stream is Stream.made[1]
+        assert not {"device", "latency", "extra_settings"} & set(eng.stream.kwargs)
+        assert "Invalid device" in eng.low_latency_refused
+        assert eng.audio_error == "", "a working fallback is not an error: there is sound"
+        assert eng.audio_system != "Windows WASAPI"
+
+        # It opens but will not start: closed, and the default stream used.
+        eng = engine(True, refuse="start")
+        assert len(Stream.made) == 2 and Stream.made[0].closed == 1
+        assert eng.stream is Stream.made[1] and eng.stream.closed == 0
+        assert "host error" in eng.low_latency_refused and eng.audio_error == ""
+
+        # Neither opens: no stream, and both reasons are kept.
+        eng = engine(True, refuse="open", refuse_default=True)
+        assert eng.stream is None and len(Stream.made) == 2
+        assert "Invalid device" in eng.low_latency_refused and "querying device" in eng.audio_error
+        out = np.zeros((256, 2), dtype=np.float32)
+        eng.pluck(0, 1.0); eng._callback(out, 256, None, None)      # still works off line
+        assert np.any(out)
+
+        # Not asked for: the low-latency system is not even looked for.
+        def must_not_be_called():
+            raise AssertionError("looked for a low-latency system without being asked")
+
+        audio_engine._low_latency_output = must_not_be_called
+        eng = engine(False)
+        assert len(Stream.made) == 1 and "device" not in eng.stream.kwargs
+        assert eng.low_latency_refused == "" and eng.audio_error == ""
+        assert AudioEngine(48000, 256, 2, 6).stream.kwargs.get("device") is None   # the default
+
+        # Asked for, but this machine has none: the default stream, no complaint.
+        audio_engine._low_latency_output = lambda: None
+        eng = engine(True)
+        assert len(Stream.made) == 1 and "device" not in eng.stream.kwargs
+        assert eng.low_latency_refused == "" and eng.audio_error == ""
+
+        # A stream that does not say what its latency is.
+        del Stream.latency
+        try:
+            assert engine(True).latency is None
+        finally:
+            Stream.latency = 0.0353
+
+        # Looking for the system must never be what stops the app: with no
+        # sound library at all it simply finds none.
+        audio_engine._low_latency_output = orig_seam
+        real_sd = audio_engine.sd
+        audio_engine.sd = object()
+        try:
+            assert audio_engine._low_latency_output() is None
+        finally:
+            audio_engine.sd = real_sd
+
+        class Apis:
+            PortAudioError = sd.PortAudioError
+            WasapiSettings = staticmethod(lambda **k: ("wasapi", k))
+
+            @staticmethod
+            def query_hostapis():
+                return [{"name": "MME", "default_output_device": 3},
+                        {"name": "Windows WASAPI", "default_output_device": 11},
+                        {"name": "Windows WDM-KS", "default_output_device": 15}]
+
+        audio_engine.sd = Apis
+        try:
+            device, name, extra = audio_engine._low_latency_output()
+            assert device == 11 and name == "Windows WASAPI"
+            assert extra == ("wasapi", {"auto_convert": True}), \
+                "shared mode with conversion: other programs keep their sound"
+            Apis.query_hostapis = staticmethod(
+                lambda: [{"name": "Windows WASAPI", "default_output_device": -1}])
+            assert audio_engine._low_latency_output() is None      # no output device on it
+            Apis.query_hostapis = staticmethod(lambda: [{"name": "ALSA", "default_output_device": 0}])
+            assert audio_engine._low_latency_output() is None
+        finally:
+            audio_engine.sd = real_sd
+    finally:
+        sd.OutputStream = orig_stream
+        audio_engine._low_latency_output = orig_seam
+
+
 def test_midi_is_optional_and_idles_quietly():
     """A MIDI port that is listed but will not open must not stop the app,
     and a port with nothing coming in must not keep a CPU core busy."""

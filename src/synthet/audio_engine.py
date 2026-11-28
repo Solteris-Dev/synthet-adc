@@ -86,6 +86,48 @@ except Exception:  # pragma: no cover - environment dependent
 FX_INPUT_LIMIT = 4.0
 
 
+# What is asked of the low-latency sound system, in seconds. It answers with
+# a little more: asked for 30 ms, WASAPI reported 35 ms on the machine this
+# was measured on, where the least it would give was 22 ms and the stream the
+# app used before (Windows' oldest sound system, PortAudio's default there)
+# reported about 190 ms: a pluck heard a fifth of a second late. 30 rather
+# than the least, for room: with the window redrawing beside it the audio
+# thread's slowest block took 12 ms and the sound card's calls came up to
+# 19 ms apart. To be tuned by ear, and by whether it crackles.
+LOW_LATENCY_SECONDS = 0.03
+
+
+def _low_latency_output():
+    """Where to open a low-latency stream, if this machine has such a thing:
+    (device, the sound system's name, extra settings for the stream), or None.
+
+    On Windows that is WASAPI, on its default output device. Shared mode, so
+    other programs keep their sound, and with conversion switched on so that
+    Windows fits our sample rate and two channels to whatever the device is
+    set to. Anywhere else there is no such system to find and the default
+    stream is what there is.
+
+    One function, and it never raises: looking must not be what stops the
+    app, and tests replace it so that they do not depend on the machine."""
+    try:
+        for api in sd.query_hostapis():
+            if "WASAPI" in api["name"] and api["default_output_device"] >= 0:
+                return (api["default_output_device"], api["name"],
+                        sd.WasapiSettings(auto_convert=True))
+    except Exception:
+        pass
+    return None
+
+
+def _default_system_name():
+    """The name of the sound system the default stream runs on, or ""."""
+    try:
+        device = sd.query_devices(kind="output")
+        return str(sd.query_hostapis(device["hostapi"])["name"])
+    except Exception:
+        return ""
+
+
 def _finite(value):
     """`value` as a float, or None if it is not a finite number. Everything
     that reaches the audio thread as a number goes through here first: a NaN
@@ -103,7 +145,12 @@ class AudioEngine:
               "modulokoto": ModuloKotoSynth}
 
     def __init__(self, samplerate=48000, blocksize=256, channels=2, n_strings=6,
-                 synth="strings"):
+                 synth="strings", low_latency=False):
+        """`low_latency=True` asks for the stream to be opened on the
+        machine's low-latency sound system if it has one (see
+        _low_latency_output), with the default stream as the fallback. The
+        app asks; left off, the default stream is opened and nothing else is
+        looked for."""
         self.sr = samplerate
         self.block = blocksize
         self.ch = channels
@@ -186,24 +233,53 @@ class AudioEngine:
 
         # No output device (or one that will not open) must not stop the app
         # from starting: the window still opens, with no sound, and
-        # `audio_error` says why. Opening and starting can each fail.
+        # `audio_error` says why.
         self.stream = None
-        self.audio_error = ""
-        stream = None
-        try:
-            stream = sd.OutputStream(
-                samplerate=self.sr, blocksize=self.block, channels=self.ch,
-                dtype="float32", callback=self._stream_callback,
-            )
-            stream.start()
+        self.audio_error = ""              # why there is no sound at all
+        self.audio_system = ""             # the sound system the stream is on
+        self.latency = None                # the output latency it reports, seconds
+        self.low_latency_refused = ""      # why the low-latency stream was not used
+        self._open_stream(low_latency)
+
+    def _open_stream(self, low_latency):
+        """Open and start the output stream: on the low-latency sound system
+        if that was asked for and there is one, else (or if that will not
+        open, or will not start) the system's default stream, which is what
+        the app always used. What was got is written down, so that a
+        fallback cannot pass for the real thing: `audio_system`, `latency`,
+        and `low_latency_refused` with the reason when the first choice was
+        there and could not be used. `audio_error` is only for no sound at
+        all."""
+        attempts = []
+        low = _low_latency_output() if low_latency else None
+        if low is not None:
+            device, name, extra = low
+            attempts.append((name, {"device": device, "latency": LOW_LATENCY_SECONDS,
+                                    "extra_settings": extra}))
+        attempts.append(("", {}))
+        for name, how in attempts:
+            stream = None
+            try:
+                stream = sd.OutputStream(
+                    samplerate=self.sr, blocksize=self.block, channels=self.ch,
+                    dtype="float32", callback=self._stream_callback, **how)
+                stream.start()
+            except Exception as exc:
+                why = str(exc) or type(exc).__name__
+                if stream is not None:     # it opened but would not start:
+                    try:                   # close it, nothing else will
+                        stream.close()
+                    except Exception:
+                        pass
+                if how:
+                    self.low_latency_refused = why
+                else:
+                    self.audio_error = why
+                continue
             self.stream = stream
-        except Exception as exc:
-            self.audio_error = str(exc) or type(exc).__name__
-            if stream is not None:         # it opened but would not start:
-                try:                       # close it, nothing else will
-                    stream.close()
-                except Exception:
-                    pass
+            self.audio_system = name or _default_system_name()
+            self.latency = _finite(getattr(stream, "latency", None))
+            return
 
     # -- command plumbing (called from the GUI thread) --------------------
     def _push(self, kind, payload=None):

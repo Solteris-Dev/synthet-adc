@@ -37,6 +37,26 @@ def _self_test(report_path):
         import sounddevice as sd
         return sd.get_portaudio_version()[1]
 
+    def sound():
+        # The stream the app itself would get, opened for real (the window
+        # check below uses a stand-in): which sound system, and how late.
+        # A machine with no sound card, like the one that builds this, has
+        # none, and that is not a failure. Nothing is played.
+        from synthet.audio_engine import AudioEngine
+        engine = AudioEngine(low_latency=True)
+        try:
+            engine.set_master(0)
+            if engine.stream is None:
+                return f"no output here ({engine.audio_error})"
+            delay = engine.latency
+            said = (engine.audio_system or "default stream") + (
+                f", latency {delay * 1000:.0f} ms" if delay else ", latency not reported")
+            if engine.low_latency_refused:
+                said += f"; low-latency output refused: {engine.low_latency_refused}"
+            return said
+        finally:
+            engine.close()
+
     def libsndfile():
         import tempfile
         import numpy as np
@@ -173,6 +193,7 @@ def _self_test(report_path):
     check("overdrive", overdrive)
     check("reverb", reverb)
     check("portaudio", portaudio)
+    check("sound", sound)
     check("libsndfile", libsndfile)
     check("midi", midi)
     check("window", window)

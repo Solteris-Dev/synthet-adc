@@ -9,7 +9,13 @@ import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import numpy as np  # noqa: E402
+from synthet import audio_engine  # noqa: E402
 from synthet.audio_engine import sd  # noqa: E402
+
+# The app asks for a low-latency sound system where there is one. Whether
+# there is depends on the machine running the tests, so here there is none,
+# except in the test that is about it.
+audio_engine._low_latency_output = lambda: None
 
 
 class DummyStream:
@@ -1502,6 +1508,61 @@ def test_saved_keys_are_checked_against_what_qt_calls_them():
         sd.OutputStream = orig
 
 
+def test_the_app_says_which_sound_it_got():
+    """The app asks for the low-latency stream. A fallback must not pass for
+    the real thing: when the low-latency system is there but could not be
+    used, the status line says so with the delay; and the FX panel always
+    shows which sound system is in use and its latency."""
+    orig, orig_seam = sd.OutputStream, audio_engine._low_latency_output
+
+    class Stream(DummyStream):
+        refuse = False
+
+        def __init__(self, *a, **k):
+            super().__init__(*a, **k)
+            self.low = "device" in k
+            self.latency = 0.0353 if self.low else 0.1872
+            if self.low and Stream.refuse:
+                raise sd.PortAudioError("Invalid device")
+
+    sd.OutputStream = Stream
+    try:
+        from PySide6 import QtWidgets
+        from synthet import app as app_module
+        QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        audio_engine._low_latency_output = lambda: (7, "Windows WASAPI", None)
+
+        win = app_module.Main()
+        assert win.engine.stream.low and win.engine.audio_system == "Windows WASAPI"
+        assert "delay" not in win.controls.status.full_text.lower()
+        win._on_fx()
+        foot = win.fx_panel.dropouts.text()
+        assert "Windows WASAPI" in foot and "35 ms" in foot, foot
+        win.close()
+
+        # Refused: there is sound, on the old stream, and the player is told.
+        Stream.refuse = True
+        win = app_module.Main()
+        assert win.engine.stream is not None and not win.engine.stream.low
+        said = win.controls.status.full_text
+        assert "187 ms" in said and "Invalid device" in said, said
+        assert win.fxbar.btnPlay.isEnabled() and win.controls.btnRec.isEnabled()
+        win._on_fx()
+        assert "187 ms" in win.fx_panel.dropouts.text()
+        win.close()
+
+        # No such sound system on this machine: nothing to say.
+        Stream.refuse = False
+        audio_engine._low_latency_output = lambda: None
+        win = app_module.Main()
+        assert "delay" not in win.controls.status.full_text.lower()
+        assert win.engine.low_latency_refused == ""
+        win.close()
+    finally:
+        sd.OutputStream = orig
+        audio_engine._low_latency_output = orig_seam
+
+
 def test_the_self_test_notices_a_bank_that_makes_no_sound():
     """The build's self-test plays a strum on every voice bank. A bank that
     renders silence must fail it, even right after a bank that rang."""
@@ -1525,9 +1586,14 @@ def test_the_self_test_notices_a_bank_that_makes_no_sound():
         return text[text.index("window"):].splitlines()[0], text
 
     try:
+        # The self-test also opens the stream the app would get, to report
+        # which sound system and latency the built exe ends up with. Here
+        # that must not touch a real sound card.
+        sd.OutputStream = DummyStream
         report = os.path.join(tempfile.mkdtemp(), "report.txt")
         line, text = window_line(report)
         assert "[OK]   window" in text, f"the self-test fails on a healthy app:\n{text}"
+        assert "[OK]   sound:" in text, f"the self-test does not say which sound it got:\n{text}"
         for bank in (ModuloKotoSynth, StringSynth):       # the second and the third it plays
             real = bank.render
             bank.render = lambda self, frames: np.zeros(frames)
@@ -1620,5 +1686,7 @@ if __name__ == "__main__":
     print("test_strings_are_plucked_on_the_way_in_and_drags_end_where_they_end: OK")
     test_saved_keys_are_checked_against_what_qt_calls_them()
     print("test_saved_keys_are_checked_against_what_qt_calls_them: OK")
+    test_the_app_says_which_sound_it_got()
+    print("test_the_app_says_which_sound_it_got: OK")
     test_the_self_test_notices_a_bank_that_makes_no_sound()
     print("test_the_self_test_notices_a_bank_that_makes_no_sound: OK")
