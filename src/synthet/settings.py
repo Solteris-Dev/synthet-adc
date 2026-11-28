@@ -11,9 +11,12 @@ from .about import AboutDialog
 
 
 class SettingsDialog(QtWidgets.QDialog):
-    def __init__(self, router, parent=None, on_controls=None):
+    def __init__(self, router, parent=None, on_controls=None, surface=None,
+                 envelope=None, on_change=None):
         """`on_controls`, if given, is called by a "Controls…" button: the
-        app passes what opens the list of controls."""
+        app passes what opens the list of controls. `surface` and `envelope`
+        are the two panels whose on-screen text can be switched off here;
+        `on_change` is called after any such switch, so the app can save it."""
         super().__init__(parent)
         self.router = router
         self.setWindowTitle("synthet-adc · Settings")
@@ -40,6 +43,33 @@ class SettingsDialog(QtWidgets.QDialog):
                              "width of the surface (also sets the marker grid).")
         self.bend.valueChanged.connect(lambda v: setattr(self.router, "pitch_range", float(v)))
         form.addRow("Pitch bend range", self.bend)
+
+        # --- What is written on the panels --------------------------------
+        self.view = {}                   # name -> its checkbox
+
+        def view_row(name, target, attribute, text, tip):
+            box = QtWidgets.QCheckBox(text)
+            box.setToolTip(tip)
+            box.setChecked(bool(getattr(target, attribute)))
+
+            def switch(on):
+                setattr(target, attribute, bool(on))
+                target.update()
+                if on_change is not None:
+                    on_change()
+
+            box.toggled.connect(switch)
+            form.addRow("On screen" if not self.view else "", box)
+            self.view[name] = box
+
+        if surface is not None:
+            view_row("readout", surface, "show_readout", "Mode and pitch readout",
+                     "The mode's name and the current chord or bend, above the strings")
+            view_row("hints", surface, "show_hints", "How-to-play line",
+                     "The line under the strings naming the keys for this mode")
+        if envelope is not None:
+            view_row("envelope_help", envelope, "show_help", "Envelope help line",
+                     "The line in the envelope editor on how to draw, move and undo")
 
         note = QtWidgets.QLabel("Changes apply live.")
         note.setStyleSheet("color:#8a8a96; font-style:italic;")

@@ -51,6 +51,10 @@ def _new_take_path():
 
 VOLUME_KEY = "audio/master_percent"
 KEYS_KEY = "controls/keys"
+# (setting, the panel it belongs to, the panel's attribute)
+VIEW_KEYS = (("view/readout", "surface", "show_readout"),
+             ("view/hints", "surface", "show_hints"),
+             ("view/envelope_help", "envelope", "show_help"))
 
 
 class Main(QtWidgets.QMainWindow):
@@ -133,6 +137,8 @@ class Main(QtWidgets.QMainWindow):
             for button in (self.fxbar.btnPlay, self.controls.btnRec):
                 button.setEnabled(False)
                 button.setToolTip(why)
+
+        self._load_view()
 
         # The engine starts at the low default volume; a level the player
         # chose on an earlier run replaces it.
@@ -217,7 +223,24 @@ class Main(QtWidgets.QMainWindow):
         self.controls.status.setText(f"Redo: {lane} envelope" if lane else "Nothing to redo")
 
     def _on_settings(self):
-        SettingsDialog(self.router, self, on_controls=self._on_controls).exec()
+        SettingsDialog(self.router, self, on_controls=self._on_controls,
+                       surface=self.surface, envelope=self.envelope,
+                       on_change=self._save_view).exec()
+
+    def _save_view(self):
+        """Remember which on-screen text is switched on."""
+        if self.prefs is not None:
+            for key, panel, attribute in VIEW_KEYS:
+                self.prefs.setValue(key, bool(getattr(getattr(self, panel), attribute)))
+
+    def _load_view(self):
+        if self.prefs is None:
+            return
+        for key, panel, attribute in VIEW_KEYS:
+            saved = self.prefs.value(key)
+            if saved is not None:           # stored as text on some systems
+                on = saved if isinstance(saved, bool) else str(saved).lower() == "true"
+                setattr(getattr(self, panel), attribute, on)
 
     # -- controls ---------------------------------------------------------
     def _saved_keymap(self):

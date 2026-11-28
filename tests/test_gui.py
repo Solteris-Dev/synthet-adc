@@ -514,6 +514,40 @@ def test_app_constructs_and_wires():
         sdlg.btnControls.click()
         assert opened == [1] and SettingsDialog(win.router).btnControls is None
 
+        # --- on-screen text: optional, and never written across a string ---
+        s, panel_ed = win.surface, win.envelope
+        assert s.show_readout and s.show_hints and panel_ed.show_help
+        assert SettingsDialog(win.router).view == {}          # still usable on its own
+        saved_views = []
+        vdlg = SettingsDialog(win.router, surface=s, envelope=panel_ed,
+                              on_change=lambda: saved_views.append(1))
+        assert set(vdlg.view) == {"readout", "hints", "envelope_help"}
+        metrics = s.fontMetrics()
+        for height in (180, 217, 300, 620):
+            s.resize(s.width(), height)
+            first = win.router.string_y(0) * height
+            last = win.router.string_y(s.n - 1) * height
+            readout_y, hint_y = s._text_lines(metrics, metrics)
+            # A line that cannot fit its gap is left out; one that is drawn
+            # never touches a string. With room, both are there.
+            if readout_y is not None:
+                assert readout_y + metrics.descent() <= first, \
+                    f"at {height} px the readout would sit on the first string"
+            if hint_y is not None:
+                assert hint_y - metrics.ascent() >= last, \
+                    f"at {height} px the hint would sit on the last string"
+                assert hint_y + metrics.descent() <= height + 1
+            if height >= 300:
+                assert readout_y is not None and hint_y is not None
+        for name in ("readout", "hints", "envelope_help"):
+            vdlg.view[name].setChecked(False)
+        assert not s.show_readout and not s.show_hints and not panel_ed.show_help
+        assert len(saved_views) == 3 and s._text_lines(metrics, metrics) == (None, None)
+        assert not s.grab().isNull() and not panel_ed.grab().isNull()   # paints bare
+        for box in vdlg.view.values():
+            box.setChecked(True)
+        assert s.show_readout and s.show_hints and panel_ed.show_help
+
         # --- envelope editing: draw, move, reset, undo and redo -----------
         ed = win.envelope
         win.fxbar.lanes["reverb"].click()

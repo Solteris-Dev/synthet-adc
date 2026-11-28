@@ -76,6 +76,9 @@ class PerformanceSurface(QtWidgets.QWidget):
         # Rest strips: None = only when the window is maximized or full
         # screen; True / False force them on or off.
         self.rest_strips = None
+        # What is written on the surface; both can be switched off in Settings.
+        self.show_readout = True                 # the mode, and the pitch or chord
+        self.show_hints = True                   # the line on how to play
 
         router.on_strum = self._on_strum
         router.on_pitch = self._on_pitch
@@ -236,9 +239,12 @@ class PerformanceSurface(QtWidgets.QWidget):
         p = QtGui.QPainter(self)
         r = self.rect()
         p.fillRect(r, QtGui.QColor(16, 16, 20))
+        f = p.font(); f.setPointSize(10); p.setFont(f)
+        small = QtGui.QFont(f); small.setPointSize(9)
+        readout_y, hint_y = self._text_lines(p.fontMetrics(), QtGui.QFontMetrics(small))
 
         if self.router.role_of("mouse") is Role.PITCH:
-            self._paint_pitch_guides(p, r)
+            self._paint_pitch_guides(p, r, readout_y)
 
         # With rest strips the strings stop at the strips' edges, so what is
         # drawn is exactly what plucks; without them there is a small inset.
@@ -263,22 +269,48 @@ class PerformanceSurface(QtWidgets.QWidget):
                 p.drawLine(left - 12, y, left - 3, y)
                 p.drawLine(right + 3, y, right + 12, y)
 
-        # Mode + pitch readout.
+        # Mode and pitch readout, on one line above the first string.
         text_x = left + 4 if rest else r.left() + 12
-        p.setPen(QtGui.QColor(150, 210, 255))
-        f = p.font(); f.setPointSize(10); p.setFont(f)
-        p.drawText(text_x, r.top() + 20, f"Mode: {self.router.mode.name}")
-        if self._pitch_label:
-            p.setPen(QtGui.QColor(255, 220, 150))
-            p.drawText(text_x, r.top() + 40, f"Pitch: {self._pitch_label}")
+        if readout_y is not None:
+            mode = f"Mode: {self.router.mode.name}"
+            p.setPen(QtGui.QColor(150, 210, 255))
+            p.drawText(text_x, readout_y, mode)
+            if self._pitch_label:
+                p.setPen(QtGui.QColor(255, 220, 150))
+                p.drawText(text_x + p.fontMetrics().horizontalAdvance(mode) + 18,
+                           readout_y, f"Pitch: {self._pitch_label}")
 
-        hint = _mode_hint(self.router.mode, self.router.keymap)
-        if rest:
-            hint += " · the side strips let you move without strumming"
-        p.setPen(QtGui.QColor(110, 110, 125))
-        p.drawText(text_x, r.bottom() - 12, hint)
+        # How to play, on one line below the last string.
+        if hint_y is not None:
+            hint = _mode_hint(self.router.mode, self.router.keymap)
+            if rest:
+                hint += " · the side strips let you move without strumming"
+            p.setPen(QtGui.QColor(110, 110, 125))
+            p.setFont(small)
+            p.drawText(text_x, hint_y, hint)
+            p.setFont(f)
 
-    def _paint_pitch_guides(self, p, r):
+    def _text_lines(self, readout_metrics, hint_metrics):
+        """Baselines (y) for the readout and the hint line. They go in the
+        gaps above the first string and below the last, wherever the strings
+        are, so text is never written across a string. A line is None when it
+        is switched off, or when the surface is so short that its gap cannot
+        hold it (F1 still lists every control)."""
+        h = self.height()
+        first = int(self.router.string_y(0) * h)
+        last = int(self.router.string_y(self.n - 1) * h)
+        readout = hint = None
+        if self.show_readout:
+            readout = min(20, first - readout_metrics.descent() - 1)
+            if readout - readout_metrics.ascent() < -2:      # would be cut off at the top
+                readout = None
+        if self.show_hints:
+            hint = max(h - 12, last + hint_metrics.ascent() + 1)
+            if hint + hint_metrics.descent() > h + 1:        # cut off at the bottom
+                hint = None
+        return readout, hint
+
+    def _paint_pitch_guides(self, p, r, readout_y=20):
         """Vertical semitone grid + a live marker to coordinate bends.
 
         Centre (x = 0.5) is bend 0; each in-tune semitone gets a tick, brighter
@@ -306,9 +338,10 @@ class PerformanceSurface(QtWidgets.QWidget):
                             QtCore.Qt.SolidLine if self.router.snap
                             else QtCore.Qt.DashLine))
         p.drawLine(mx, r.top(), mx, r.bottom())
-        tag = "SNAP" if self.router.snap else "free"
-        p.setPen(QtGui.QColor(255, 210, 130))
-        p.drawText(r.right() - 120, r.top() + 20, f"{semis:+.1f} st · {tag}")
+        if readout_y is not None:
+            tag = "SNAP" if self.router.snap else "free"
+            p.setPen(QtGui.QColor(255, 210, 130))
+            p.drawText(r.right() - 120, readout_y, f"{semis:+.1f} st · {tag}")
 
 
 class EnvelopeEditor(QtWidgets.QWidget):
@@ -332,6 +365,7 @@ class EnvelopeEditor(QtWidgets.QWidget):
         self._stroke_t = None            # last painted time within the drag
         self._grab = None                # a right-press in progress, see mousePressEvent
         self.hidden_lanes = set()        # lanes the current synth does not use
+        self.show_help = True            # the line of help; off in Settings
         self._undo, self._redo = [], []  # lane states: (name, points, default)
         self.setMinimumHeight(100)
         self.setMouseTracking(True)
@@ -511,9 +545,11 @@ class EnvelopeEditor(QtWidgets.QWidget):
 
         p.setPen(LANE_COLORS.get(self.active_lane, QtGui.QColor(220, 220, 220)))
         f = p.font(); f.setPointSize(9); p.setFont(f)
-        label = (f"editing: {self.active_lane}  (L-drag draw · R-click reset · "
-                 f"R-drag move · Ctrl+Z undo)   loop {self.automation.seconds:g} s "
-                 "(wheel)")
+        label = ""
+        if self.show_help:
+            label = (f"editing: {self.active_lane}  (L-drag draw · R-click reset · "
+                     f"R-drag move · Ctrl+Z undo)   loop {self.automation.seconds:g} s "
+                     "(wheel)")
         # Optional per-synth readout of the value under the playhead (e.g. the
         # Bitstring shows the current bit depth on its `bits` lane).
         readout = getattr(self.engine.synth, "lane_readout", None)
@@ -521,8 +557,9 @@ class EnvelopeEditor(QtWidgets.QWidget):
             val = self.automation.lane(self.active_lane).sample(self.automation.playhead)
             tag = readout(self.active_lane, val)
             if tag:
-                label += f"   →  {tag}"
-        p.drawText(r.left() + 8, r.top() + 16, label)
+                label += f"   →  {tag}" if label else tag
+        if label:
+            p.drawText(r.left() + 8, r.top() + 16, label)
 
 
 class WrapLayout(QtWidgets.QLayout):
