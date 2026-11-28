@@ -20,12 +20,18 @@ import numpy as np
 # Cut applied to a bank that is much louder than the others, in dB. Measured
 # worst-case RMS at full gain: strings -13 dBFS, modulokoto -14, bitstring -7.
 # Only cuts, no boosts: a boost could push an unmeasured case past the others.
+# (The koto's figure is from before its pluck was changed. A flat-out strum
+# there used to wrap and come out about 5 dB under a medium-hard one; now it
+# is as loud as the koto gets. So the koto is the loudest of the three at
+# full tilt, and a candidate for a small cut when the levels are set by ear.)
 BANK_TRIM_DB = {"bitstring": -6.0}
 
 # Soft limiter: untouched below the knee, eased towards the ceiling above it.
-# The knee sits above the loudest measured playing (0.72: a repeated hard
-# four-string strum on the koto at full gain), so ordinary playing is never
-# reshaped; the limiter is only for what goes past that.
+# The knee sits above the loudest measured playing (0.78: a repeated hard
+# four-string strum on the koto at full gain; the strings reach 0.52 and the
+# Bitstring 0.47), so ordinary playing is never reshaped; the limiter is only
+# for what goes past that. The koto's margin is thin: tests/test_core.py
+# fails if any bank's hard playing reaches the knee.
 LIMIT_KNEE = 0.8        # -1.9 dBFS
 LIMIT_CEILING = 0.95    # -0.4 dBFS
 

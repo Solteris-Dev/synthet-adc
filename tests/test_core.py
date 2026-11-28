@@ -337,9 +337,34 @@ def test_koto_bursts_only_when_struck_hard():
     for stop in ("pluck", "damp"):
         v = voice()
         pluck(v, 0.5); run(v, 28); pluck(v, 1.0)
-        assert v._burst_left > 0
+        assert v._burst_left > 0 and v._burst_alive
         pluck(v, 0.4) if stop == "pluck" else v.damp()
-        assert v._burst_left == 0
+        assert v._burst_left == 0 and not v._burst_alive
+
+    # A run of forceful plucks. What bursts is, sample for sample, what the
+    # old law made of the same plucks (folds upon folds, different each
+    # time), heard for its capped time; then the clean note, every time.
+    for velocity, gap_blocks in ((1.0, 19), (0.85, 37), (0.7, 56), (1.0, 75)):
+        new, old, clean = voice(), voice(), voice()
+        pluck(new, velocity)                         # from silence: a clean note is heard...
+        old.excite(velocity, duty, M)                # (the old law, for comparison)
+        pluck(clean, velocity, burst=False)
+        assert new._burst_left == 0 and new._burst_alive
+        assert np.array_equal(window(new), window(clean))
+        assert np.array_equal(window(new._burst), window(old))   # ...and the old law runs beneath
+        differed = 0
+        for _ in range(5):
+            xn, xo, xc = run(new, gap_blocks), run(old, gap_blocks), run(clean, gap_blocks)
+            assert np.array_equal(window(new._burst), window(old))
+            pluck(new, velocity); old.excite(velocity, duty, M); pluck(clean, velocity, burst=False)
+            left = new._burst_left
+            assert left > 0
+            n = min(left, 4 * 256)
+            xn, xo, xc = run(new, 4), run(old, 4), run(clean, 4)
+            assert np.array_equal(xn[:n], xo[:n]), "the burst is not what the old law plays"
+            assert np.array_equal(xn[left:], xc[left:]), "after the burst it is not the clean note"
+            differed += not np.array_equal(xo[:n], xc[:n])
+        assert differed == 5, "a burst in a run was no different from the clean note"
 
     # Through the bank: only a pluck that is allowed to burst does, and the
     # bank's own settings are the ones used.

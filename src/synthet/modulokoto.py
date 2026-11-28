@@ -17,11 +17,12 @@ native to chip hardware):
   on the old one and wraps the sum, and for a moment the note is a snarl of
   folded polarity flips. The moment is short and grows with the force (30 ms
   just over the threshold, 150 ms flat out); then the string is the clean
-  note. Softer plucks are clean: the new note takes the old one's place, at a
-  height that follows the velocity. (Before, every pluck piled up, so the
-  wrap fired from medium strums and left the level jumping about; and a hard
-  pluck on a silent string, having nothing to fold against, only came out
-  quieter.)
+  note. Across a run of forceful plucks the folds pile on one another as
+  they always did, so no two bursts are alike. Softer plucks are clean: the
+  new note takes the old one's place, at a height that follows the velocity,
+  and the run is over. (Before, every pluck piled up, so the wrap fired from
+  medium strums and left the level jumping about; and a hard pluck on a
+  silent string, having nothing to fold against, only came out quieter.)
 * **Arithmetic friction only** — the string is thermodynamically lossless; the
   sole decay mechanism is truncation-toward-zero at the bridge, and the bridge
   is a *narrow gate*: each pass it truncates only one cell in K (K set by
@@ -107,11 +108,13 @@ class KotoVoice:
         self.evaporating = False    # commanded quantum evaporation (mute)
         self._patience = 0          # existence-threshold gate counter
         self._gatephase = 0         # rotating friction-gate phase (see _ticks)
-        # The burst: a second lattice that is heard in place of this one for
-        # `_burst_left` samples after a forceful pluck (see pluck).
+        # The burst (see pluck): a second lattice that lives under the old
+        # piling-up law from the first forceful pluck until the next clean
+        # one (`_burst_alive`), and is heard in place of this one for
+        # `_burst_left` samples after each forceful pluck.
         self._burst = None
+        self._burst_alive = False
         self._burst_left = 0
-        self._burst_hold = np.float32(0.0)   # its ZOH carry, like hold_val
 
     # -- pitch: the integer grid -------------------------------------------
     def set_f0(self, hz: float, glide: float = 0.0, block: int = 256):
@@ -175,16 +178,22 @@ class KotoVoice:
         stops just under the ceiling. So the same pluck always gives the same
         note, and a harder one is louder until it cannot be.
 
-        The burst: a pluck at `forceful_from` or above, on a string that is
-        still ringing, also bursts. A second lattice is given what the old
-        law would have written (the new wave piled on what was sounding,
-        wrapped at the ceiling) and is heard in this string's place for a
-        time that grows with the force, from burst_seconds[0] just over the
-        threshold to burst_seconds[1] flat out. Meanwhile this string, the
-        clean note, runs on unheard; when the time is up it is what sounds.
-        A silent string has nothing to fold against, so a forceful pluck
-        there is simply the loudest clean note. `forceful_from=None` means
-        this pluck never bursts (a key press carries no force)."""
+        The burst: a pluck at `forceful_from` or above also goes into a
+        second lattice under the old law: its wave is piled on what that
+        lattice holds and the sum wrapped at the ceiling. That lattice starts
+        as a copy of this string and then lives on, so across a run of
+        forceful plucks it is, cell for cell, the string the old law made:
+        folds upon folds, different every time. It is heard in this string's
+        place for a time that grows with the force, from burst_seconds[0]
+        just over the threshold to burst_seconds[1] flat out. Meanwhile this
+        string, the clean note, runs on unheard; when the time is up it is
+        what sounds. The next clean pluck ends the run and the second lattice
+        with it.
+
+        A forceful pluck on a silent string has nothing to fold against, so
+        it is heard as the loudest clean note (the second lattice starts
+        all the same, for the plucks that follow). `forceful_from=None`
+        means this pluck never bursts (a key press carries no force)."""
         velocity = float(np.clip(velocity, 0.0, 1.0))
         height = float(min(round(velocity * 1.5 * M), M - 1))
         if height < 1.0:
@@ -195,36 +204,38 @@ class KotoVoice:
         L = self.L
         wave = self._pick_wave(L, duty, material, noise_offset)
         idx = (self.w - L + np.arange(L)) & _MASK
-        sounding = None
-        if ringing and forceful_from is not None and velocity >= forceful_from:
-            heard = self._burst if self._burst_left > 0 else self
-            sounding = heard.buf[idx].copy()
+        forceful = forceful_from is not None and velocity >= forceful_from
+        self._burst_left = 0
+        if not forceful:
+            self._burst_alive = False
+        else:
+            if self._burst is None:
+                self._burst = KotoVoice(self.sr)
+            burst = self._burst
+            if not (ringing and self._burst_alive):
+                burst.buf[:] = self.buf   # this string as it is (silent, or a clean note)
+                burst.hold_val = self.hold_val
+            burst.w, burst.L = self.w, L
+            piled = np.float32(round(velocity * 1.5 * M)) * wave
+            burst.buf[idx] = _wrap(burst.buf[idx] + piled, M)
+            self._burst_alive = True
+            if ringing:
+                shortest, longest = burst_seconds
+                force = (velocity - forceful_from) / max(1e-9, 1.0 - forceful_from)
+                self._burst_left = int(round(
+                    (shortest + (longest - shortest) * force) * self.sr))
 
         self.buf[idx] = np.float32(height) * wave
         self.active = True
         self.evaporating = False
         self._patience = 0
-        self._burst_left = 0
-        if sounding is None:
-            return
-
-        if self._burst is None:
-            self._burst = KotoVoice(self.sr)
-        burst = self._burst
-        burst.buf[:] = self.buf       # the same ghosts beyond the string's end
-        burst.w, burst.L = self.w, L
-        piled = np.float32(round(velocity * 1.5 * M)) * wave
-        burst.buf[idx] = _wrap(sounding + piled, M)
-        shortest, longest = burst_seconds
-        force = (velocity - forceful_from) / max(1e-9, 1.0 - forceful_from)
-        self._burst_left = int(round((shortest + (longest - shortest) * force) * self.sr))
-        self._burst_hold = self.hold_val
 
     def damp(self):
         """Commanded quantum evaporation: strip one quantum per block — a
         terraced NES-style release staircase ending in the existence gate.
-        A burst in progress ends: what is choked is the note."""
+        A burst ends, and its lattice with it: what is choked is the note."""
         self.evaporating = True
+        self._burst_alive = False
         self._burst_left = 0
 
     # -- the world-clock loop -----------------------------------------------
@@ -278,13 +289,14 @@ class KotoVoice:
             self.buf[idx] = np.sign(vals) * np.maximum(np.abs(vals) - 1.0, 0.0)
 
         H = self.H
-        bursting = self._burst_left > 0
+        alive = self._burst_alive            # the second lattice ticks along
+        bursting = alive and self._burst_left > 0      # ...and is what is heard
         parts, burst_parts = [], []
         consumed = min(self.hold_left, frames)
         if consumed:
             parts.append(np.full(consumed, self.hold_val, dtype=np.float32))
-            if bursting:
-                burst_parts.append(np.full(consumed, self._burst_hold, dtype=np.float32))
+            if alive:
+                burst_parts.append(np.full(consumed, self._burst.hold_val, dtype=np.float32))
             self.hold_left -= consumed
         need = frames - consumed
         tv = None
@@ -300,7 +312,7 @@ class KotoVoice:
             if extra > 0:
                 self.hold_val = tv[-1]
                 self.hold_left = extra
-            if bursting:
+            if alive:
                 # The burst lattice takes the same ticks, under the same laws,
                 # at the same length: only what it holds is different.
                 burst = self._burst
@@ -309,7 +321,7 @@ class KotoVoice:
                 brep = np.repeat(btv, H) if H > 1 else btv
                 burst_parts.append(brep[:need])
                 if extra > 0:
-                    self._burst_hold = btv[-1]
+                    burst.hold_val = btv[-1]
         out = parts[0] if len(parts) == 1 else np.concatenate(parts)
         if bursting:
             # The burst is heard in the note's place until its time is up,
@@ -335,6 +347,7 @@ class KotoVoice:
                     self.active = False        # ghosts beyond L survive
                     self.evaporating = False
                     self.hold_left = 0
+                    self._burst_alive = False
                     self._burst_left = 0
             else:
                 self._patience = 0
