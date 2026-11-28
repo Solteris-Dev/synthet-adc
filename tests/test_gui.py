@@ -1355,6 +1355,15 @@ def test_keys_always_reach_the_instrument():
         # Alt, held: a chord key bends the ringing strings into the chord.
         # Without it they ring out and change when next plucked.
         assert any("Alt" in key for key, _what in keys_table.FIXED_KEYS)
+        # The list of controls has to fit its window, and its descriptions
+        # are not wrapped: one of a hundred characters made the list scroll
+        # sideways. (Counted in characters, since fonts differ by machine;
+        # with the app's own font the longest of these is 362 px in a list
+        # 557 px wide.)
+        for _key, what in keys_table.FIXED_KEYS:
+            assert len(what) <= 60, f"too long for the Controls window: {what!r}"
+        for _action, label, _context, _default in keys_table.ACTIONS:
+            assert len(label) <= 48, f"too long for the Controls window: {label!r}"
         fretted = []
         win.engine.set_chord = lambda root, quality="maj", ring_out=False: fretted.append(ring_out)
         win.router.set_mode("MOUSE_STRUM")

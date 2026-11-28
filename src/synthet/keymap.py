@@ -37,7 +37,7 @@ QUALITIES = (("maj", "Major"), ("min", "Minor"), ("7", "Dominant 7th"),
 # The controls for every mode come first: when saved keys clash, the earlier
 # control in this table keeps the key.
 ACTIONS = tuple(
-    [("choke", "Choke the strings. Held for a moment: mute, as Esc does", ALL, "Space"),
+    [("choke", "Choke the strings (hold: mute)", ALL, "Space"),
      ("snarl", "Snarl for as long as it is held (Modulo Koto)", ALL, "`"),
      ("strum_all", "Strum all the strings", ALL, "7")]
     + [(f"root_{n}", f"Chord on note {n} of the scale", PITCH, key)
@@ -58,9 +58,8 @@ DEFAULT_KEYS = {action: key for action, _label, _context, key in ACTIONS}
 # that it shows everything, and their keys cannot be given to anything else.
 FIXED_KEYS = (
     ("Esc", "Mute or unmute. Muting kills every sound at once."),
-    ("Shift, held", "Only the snarl key snarls, however hard you strum (Modulo Koto)"),
-    ("Alt, held", "A chord key bends the ringing strings into the new chord; "
-                  "without it they ring out and change when next plucked"),
+    ("Shift, held", "Only the snarl key snarls (Modulo Koto)"),
+    ("Alt, held", "Chord keys bend the ringing strings into the chord"),
     ("Ctrl+Z", "Undo the last envelope edit"),
     ("Ctrl+Shift+Z or Ctrl+Y", "Redo it"),
     ("F1", "Open the list of controls"),
