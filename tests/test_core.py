@@ -324,11 +324,13 @@ def test_koto_bursts_only_when_struck_hard():
         assert np.array_equal(window(a._burst), piled)
         # The string itself is the clean note either way.
         assert np.array_equal(window(a), window(b))
-        left = a._burst_left
-        blocks = -(-left // 256) + 4
+        left, period = a._burst_left, a.L * a.H
+        blocks = -(-(left + period) // 256) + 4
         xa, xb = run(a, blocks), run(b, blocks)
         assert not np.array_equal(xa[:left], xb[:left]), "the burst was not heard"
-        assert np.array_equal(xa[left:], xb[left:]), "after the burst the note is not the clean one"
+        # It ends within one period of its time being up (see below).
+        assert np.array_equal(xa[left + period:], xb[left + period:]), \
+            "after the burst the note is not the clean one"
         assert a._burst_left == 0
     assert lasted == sorted(lasted) and lasted[0] < lasted[-1]
     assert abs(lasted[-1] - longest) < 1e-4, "flat out, the burst lasts the full cap"
@@ -362,9 +364,33 @@ def test_koto_bursts_only_when_struck_hard():
             n = min(left, 4 * 256)
             xn, xo, xc = run(new, 4), run(old, 4), run(clean, 4)
             assert np.array_equal(xn[:n], xo[:n]), "the burst is not what the old law plays"
-            assert np.array_equal(xn[left:], xc[left:]), "after the burst it is not the clean note"
+            assert np.array_equal(xn[left + new.L * new.H:], xc[left + new.L * new.H:]), \
+                "after the burst it is not the clean note"
             differed += not np.array_equal(xo[:n], xc[:n])
         assert differed == 5, "a burst in a run was no different from the clean note"
+
+    # Where a burst ends, the cut from the burst to the clean note is not an
+    # edge of its own. Both waves are flat most of the time, so cutting at a
+    # fixed sample can put a full-height step where neither wave has one (the
+    # reviewer's case: two hard plucks 1,280 samples apart on a 146.83 Hz
+    # string). The cut waits for a sample where the two agree in sign, for up
+    # to one period; two waves that never agree are cut when that runs out.
+    for gap_blocks in (5, 9, 14, 23, 31):
+        a, b = voice(), voice()
+        for v in (a, b):
+            v.set_f0(146.83)
+            v.L = v.L_target
+        pluck(a, 1.0); pluck(b, 1.0, burst=False)
+        run(a, gap_blocks); run(b, gap_blocks)
+        pluck(a, 1.0); pluck(b, 1.0, burst=False)
+        left, period = a._burst_left, a.L * a.H
+        blocks = -(-(left + period) // 256) + 2
+        xa, xb = run(a, blocks), run(b, blocks)
+        cut = next(i for i in range(left, len(xa) + 1) if np.array_equal(xa[i:], xb[i:]))
+        assert cut <= left + period, f"the burst ran {cut - left} samples over its time"
+        if cut < left + period and cut > 0:
+            assert xa[cut - 1] * xb[cut] > 0 or xa[cut - 1] == xb[cut], \
+                f"gap {gap_blocks}: the cut is a step from {xa[cut - 1]:.0f} to {xb[cut]:.0f}"
 
     # Through the bank: only a pluck that is allowed to burst does, and the
     # bank's own settings are the ones used.
@@ -2249,15 +2275,19 @@ def test_the_switch_hold_is_exact_and_cannot_stick():
         # The switch is asked for after the audio thread has looked at the
         # count but before it reads the lanes (the reviewer's timing).
         eng = quiet_strings()
-        real_sample = eng.automation.sample_all
+        gain_lane = eng.automation.lanes["gain"]
+        real_sample = gain_lane.sample
+        switched = []
 
-        def switch_then_sample():
-            eng.automation.sample_all = real_sample
+        def switch_then_sample(t):
+            gain_lane.sample = real_sample
             eng.set_synth("modulokoto")              # the GUI thread gets in here
-            return real_sample()
+            switched.append(True)
+            return real_sample(t)
 
-        eng.automation.sample_all = switch_then_sample
+        gain_lane.sample = switch_then_sample
         eng._callback(out, 256, None, None)
+        assert switched == [True], "the switch was never slipped in: this checks nothing"
         assert type(eng.synth).__name__ == "StringSynth"
         assert abs(eng.param_targets["gain"] - 0.12) < 1e-9, \
             f"the strings played a block at the koto's gain ({eng.param_targets['gain']})"
@@ -2279,6 +2309,16 @@ def test_the_switch_hold_is_exact_and_cannot_stick():
         eng.set_synth("modulokoto")
         eng._stream_callback(out, 256, None, None)
         assert eng.faults == 1
+        # The switch itself is still made, whole: the bank, its level and its
+        # envelopes move together. (Counting it without making it left the
+        # strings playing with the koto's envelopes.)
+        assert isinstance(eng.synth, ModuloKotoSynth), \
+            "the old bank was left playing with the new synth's envelopes"
+        # That block was lost (silence), so no envelope value yet: the koto's
+        # resting gain. The next block follows the koto's own envelope.
+        assert eng.param_targets["gain"] == ModuloKotoSynth.DEFAULTS["gain"]
+        eng._stream_callback(out, 256, None, None)
+        assert abs(eng.param_targets["gain"] - 0.91) < 1e-9 and eng.faults == 1
         eng.automation.lanes["gain"].set_points([(0.0, 0.03), (8.0, 0.03)])
         for _ in range(3):
             eng._stream_callback(out, 256, None, None)
@@ -2289,6 +2329,41 @@ def test_the_switch_hold_is_exact_and_cannot_stick():
         eng.set_synth("bitstring")
         eng._stream_callback(out, 256, None, None)
         assert isinstance(eng.synth, BitStringSynth) and eng.faults == 1
+
+        # The same for the mute, which hands over to a silent copy: if that
+        # goes wrong the ringing bank must still be gone, or its notes would
+        # be back when the mute is lifted.
+        eng = AudioEngine(48000, 256, 2, 6, synth="modulokoto")
+        eng.pluck(0, 0.6)
+        eng._stream_callback(out, 256, None, None)
+        ringing = eng.synth
+        eng._hand_over = fails_once
+        eng.set_mute(True)
+        eng._stream_callback(out, 256, None, None)
+        assert eng.faults == 1 and eng.synth is not ringing
+        assert not any(v.active for v in eng.synth.voices)
+
+        # A switch to a synth with a short loop, overtaken by another switch
+        # before it ever sounded, must not have moved the playhead: the loop
+        # it would have wrapped in was never played.
+        eng = quiet_strings()                        # an 8 s loop
+        eng.automation.playhead = 5.6
+        real_push = eng._push
+
+        def a_block_first(kind, payload=None):
+            if kind == "synth":
+                eng._push = real_push
+                eng._callback(out, 256, None, None)  # a block lands before the switch is queued
+            real_push(kind, payload)
+
+        eng._push = a_block_first
+        eng.set_synth("bitstring")                   # its loop is 1.5 s
+        assert eng.automation.seconds == 1.5
+        eng.set_synth("modulokoto")                  # 8 s again
+        eng._callback(out, 256, None, None)
+        assert isinstance(eng.synth, ModuloKotoSynth)
+        assert 5.6 <= eng.automation.playhead < 5.7, \
+            f"the playhead went to {eng.automation.playhead:.3f} s through a loop that never played"
     finally:
         restore()
 
@@ -2379,6 +2454,19 @@ def test_a_pluck_just_after_play_stops_uses_resting_values():
         koto.play(False); koto.pluck(0, 0.5)
         koto._callback(out, 256, None, None)
         assert struck_with == [64], f"the koto was struck at ceiling {struck_with} after Stop"
+
+        # A resting value changed after a pluck does not reach back to it:
+        # stop, pluck, change the rest, pluck, all before the next block.
+        eng = AudioEngine(48000, 256, 2, 6)
+        eng.set_lane_rest("brightness", 0.72)
+        eng.automation.lanes["brightness"].set_points([(0.0, 0.05), (8.0, 0.05)])
+        eng.play(True); eng._callback(out, 256, None, None)
+        eng.play(False); eng.pluck(0, 1.0)
+        eng.set_lane_rest("brightness", 0.31); eng.pluck(1, 1.0)
+        eng._callback(out, 256, None, None)
+        assert eng.synth.voices[0].brightness == 0.72, \
+            f"the first note got {eng.synth.voices[0].brightness}: the rest set after it"
+        assert eng.synth.voices[1].brightness == 0.31
 
         # Play that goes off while a synth switch is on its way: the values
         # are the new synth's resting ones once the switch has landed.
@@ -2709,19 +2797,26 @@ def test_limiter_leaves_hard_playing_alone():
         cases = (("strings", 6, {"sustain": 1.0}),
                  ("bitstring", 6, {"bits": 0.0, "sustain": 1.0}),
                  ("modulokoto", 4, {"sustain": 1.0}))
+        # Two ways of playing hard: flat out, and at the velocity where a
+        # koto pluck is as tall as it gets without bursting (0.66), which is
+        # the louder of the two there. Brightness is each bank's own resting
+        # value. (Turned right down, the koto's narrow pulses peak higher and
+        # do reach the limiter: about 1.0 at brightness 0. See levels.py.)
         for bank, n, lanes in cases:
-            eng = AudioEngine(48000, 256, 2, 6, synth=bank)
-            eng.set_master(100)
-            eng.param_targets.update(gain=1.0, **lanes)
-            out = np.zeros((256, 2), dtype=np.float32)
-            peak = 0.0
-            for i in range(190):                     # ~1 s, a hard strum every ~100 ms
-                if i % 19 == 0 and i // 19 < 8:
-                    for s in range(n):
-                        eng.pluck(s, 1.0)
-                eng._callback(out, 256, None, None)
-                peak = max(peak, float(np.max(np.abs(out))))
-            assert 0 < peak < LIMIT_KNEE, f"{bank}: peak {peak:.2f} reaches the limiter"
+            for velocity in (1.0, 0.66):
+                eng = AudioEngine(48000, 256, 2, 6, synth=bank)
+                eng.set_master(100)
+                eng.param_targets.update(gain=1.0, **lanes)
+                out = np.zeros((256, 2), dtype=np.float32)
+                peak = 0.0
+                for i in range(190):                 # ~1 s, a hard strum every ~100 ms
+                    if i % 19 == 0 and i // 19 < 8:
+                        for s in range(n):
+                            eng.pluck(s, velocity)
+                    eng._callback(out, 256, None, None)
+                    peak = max(peak, float(np.max(np.abs(out))))
+                assert 0 < peak < LIMIT_KNEE, \
+                    f"{bank} at velocity {velocity}: peak {peak:.2f} reaches the limiter"
     finally:
         sd.OutputStream = orig
 

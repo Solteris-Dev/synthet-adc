@@ -76,11 +76,13 @@ class PerformanceSurface(QtWidgets.QWidget):
         self._last = {"mouse": None, "tablet": None}   # (x, y, t) per device
         # Whether a device's next position on the strings is an arrival from
         # somewhere else: it was last seen in a rest strip, or (the pen, which
-        # has no enter event of its own) it has not been seen since something
-        # last came onto the surface. A string it arrives on is plucked. A
-        # position that only restarts a gesture where the pointer already was
-        # (after a click, or the pen lifting) is not an arrival.
+        # has no enter event of its own) it has not been seen yet, or was the
+        # last thing moving when the pointer left the surface. A string it
+        # arrives on is plucked. A position that only restarts a gesture where
+        # the pointer already was (after a click, or the pen lifting) is not
+        # an arrival, and neither is the other device coming or going.
         self._arriving = {"mouse": False, "tablet": True}
+        self._last_device = None                 # which of the two moved last
         # Rest strips: None = only when the window is maximized or full
         # screen; True / False force them on or off.
         self.rest_strips = None
@@ -239,6 +241,7 @@ class PerformanceSurface(QtWidgets.QWidget):
             self._arriving[device] = True
 
     def mouseMoveEvent(self, ev):
+        self._last_device = "mouse"
         self._cursor_nx = ev.position().x() / max(1, self.width())
         # Strumming can respond to a bare hover (running the cursor across the
         # strings plucks them) — toggleable in Settings. When hover-strum is
@@ -255,15 +258,20 @@ class PerformanceSurface(QtWidgets.QWidget):
         # one phantom stroke. A deliberate fast sweep from within still fires.
         self._last["mouse"] = None
         self.router.pointer_released("mouse")
-        # The pen has no enter event of its own: wherever it is seen next, it
-        # has come from outside.
-        self._arriving["tablet"] = True
         # A hover strum starts where the cursor came in, so a sweep from
         # outside the surface plucks the first string it meets too, and one
         # that comes in exactly on a string plucks that string.
         if self.router.role_of("mouse") is Role.STRUM and self.router.hover_strum \
                 and hasattr(ev, "position"):
             self._pointer("mouse", ev.position(), arrived=True)
+
+    def leaveEvent(self, ev):
+        # The pen has no enter event of its own, so its going is what is
+        # noted: if it was the pen that took the pointer off the surface,
+        # wherever it is seen next it has come from outside.
+        if self._last_device == "tablet":
+            self._arriving["tablet"] = True
+        super().leaveEvent(ev)
 
     def mousePressEvent(self, ev):
         self.setFocus()
@@ -282,6 +290,7 @@ class PerformanceSurface(QtWidgets.QWidget):
     def tabletEvent(self, ev):
         # A pen/Wacom is a *second* analog device — this is what enables the
         # DUAL_ANALOG mode (tablet=pitch while the mouse strums).
+        self._last_device = "tablet"
         pos = ev.position()
         pressure = float(ev.pressure())
         if ev.type() == QtCore.QEvent.TabletRelease:

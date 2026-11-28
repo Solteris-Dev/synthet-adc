@@ -1394,6 +1394,25 @@ def test_strings_are_plucked_on_the_way_in_and_drags_end_where_they_end():
         pen.tabletEvent(Pen(3, rows[4], QtCore.QEvent.TabletRelease))
         pen.tabletEvent(Pen(4, rows[4]))                  # pressed, lifted, nudged along it
         assert plucked == [4, 4], "pressing and lifting the pen on a string plucked it again"
+        # The mouse coming onto the surface says nothing about the pen: a pen
+        # resting on a string has not arrived again because of it.
+        at = QtCore.QPointF(300, rows[1] + 15)
+        pen.enterEvent(QtGui.QEnterEvent(at, at, at))
+        pen.tabletEvent(Pen(4, rows[4], QtCore.QEvent.TabletRelease))
+        pen.tabletEvent(Pen(5, rows[4]))
+        assert plucked == [4, 4], "the mouse coming in made the resting pen arrive again"
+        # The pen going off the surface and coming back is arriving.
+        pen.leaveEvent(QtCore.QEvent(QtCore.QEvent.Leave))
+        pen.tabletEvent(Pen(0, rows[2]))
+        assert plucked == [4, 4, 2], "a pen that left and came back on string 2 did not pluck it"
+        # ...and the mouse leaving does not arm the pen.
+        pen.tabletEvent(Pen(0, rows[2], QtCore.QEvent.TabletRelease))
+        move_at = QtCore.QPointF(300, rows[1] + 15)
+        pen.mouseMoveEvent(QtGui.QMouseEvent(
+            QtCore.QEvent.MouseMove, move_at, none, none, QtCore.Qt.NoModifier))
+        pen.leaveEvent(QtCore.QEvent(QtCore.QEvent.Leave))
+        pen.tabletEvent(Pen(1, rows[2]))
+        assert plucked == [4, 4, 2]
         pen.timer.stop()
 
         # The envelope editor: press, then a release far away with no move.

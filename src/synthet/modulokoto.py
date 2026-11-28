@@ -115,6 +115,13 @@ class KotoVoice:
         self._burst = None
         self._burst_alive = False
         self._burst_left = 0
+        # When a burst's time is up it is cut at the first sample where the
+        # burst and the clean note agree in sign, so the cut is not a step
+        # of its own. `_burst_grace` is how many samples it may run over
+        # looking for one (a period); `_burst_was` the last burst sample
+        # played.
+        self._burst_grace = 0
+        self._burst_was = np.float32(0.0)
 
     # -- pitch: the integer grid -------------------------------------------
     def set_f0(self, hz: float, glide: float = 0.0, block: int = 256):
@@ -206,6 +213,7 @@ class KotoVoice:
         idx = (self.w - L + np.arange(L)) & _MASK
         forceful = forceful_from is not None and velocity >= forceful_from
         self._burst_left = 0
+        self._burst_grace = 0
         if not forceful:
             self._burst_alive = False
         else:
@@ -224,6 +232,7 @@ class KotoVoice:
                 force = (velocity - forceful_from) / max(1e-9, 1.0 - forceful_from)
                 self._burst_left = int(round(
                     (shortest + (longest - shortest) * force) * self.sr))
+                self._burst_grace = L * self.H        # one period
 
         self.buf[idx] = np.float32(height) * wave
         self.active = True
@@ -237,6 +246,7 @@ class KotoVoice:
         self.evaporating = True
         self._burst_alive = False
         self._burst_left = 0
+        self._burst_grace = 0
 
     # -- the world-clock loop -----------------------------------------------
     def _ticks(self, n: int, K: int, M: int, phase: int = 0) -> np.ndarray:
@@ -290,7 +300,7 @@ class KotoVoice:
 
         H = self.H
         alive = self._burst_alive            # the second lattice ticks along
-        bursting = alive and self._burst_left > 0      # ...and is what is heard
+        bursting = alive and (self._burst_left > 0 or self._burst_grace > 0)   # ...and is heard
         parts, burst_parts = [], []
         consumed = min(self.hold_left, frames)
         if consumed:
@@ -324,14 +334,34 @@ class KotoVoice:
                     burst.hold_val = btv[-1]
         out = parts[0] if len(parts) == 1 else np.concatenate(parts)
         if bursting:
-            # The burst is heard in the note's place until its time is up,
-            # to the sample; the cut to the clean note is a hard one, like
-            # every other edge in this instrument.
+            # The burst is heard in the note's place until its time is up.
             heard = burst_parts[0] if len(burst_parts) == 1 else np.concatenate(burst_parts)
             n = min(frames, self._burst_left)
-            out = out.copy()          # `out` may be a view of tv, read below
-            out[:n] = heard[:n]
             self._burst_left -= n
+            if n < frames:
+                # Time is up within this block. Both waves are flat most of
+                # the time, so cutting at a fixed sample could put a full-
+                # height step where neither has one: a click. Cut instead at
+                # the first sample whose clean value has the sign of the
+                # burst sample before it. If a period goes by without one
+                # (two waves exactly opposed), cut anyway.
+                room = min(frames - n, self._burst_grace)
+                if room > 0:
+                    before = np.empty(room, dtype=np.float32)
+                    before[0] = heard[n - 1] if n else self._burst_was
+                    before[1:] = heard[n:n + room - 1]
+                    after = out[n:n + room]
+                    agree = np.flatnonzero((before * after > 0) | (before == after))
+                    if agree.size:
+                        n += int(agree[0])
+                        self._burst_grace = 0
+                    else:
+                        n += room
+                        self._burst_grace -= room
+            if n:
+                out = out.copy()      # `out` may be a view of tv, read below
+                out[:n] = heard[:n]
+                self._burst_was = heard[n - 1]
 
         # The existence threshold: sub-quantum motion is nonexistence. A block
         # sees at most frames/H of the string, so a long string needs enough
@@ -349,6 +379,7 @@ class KotoVoice:
                     self.hold_left = 0
                     self._burst_alive = False
                     self._burst_left = 0
+                    self._burst_grace = 0
             else:
                 self._patience = 0
         return out

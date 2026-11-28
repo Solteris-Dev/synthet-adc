@@ -398,9 +398,17 @@ class AudioEngine:
         """Start or stop the playhead. The flag on `automation` is there for
         the GUI to read at once. The audio thread is told through the queue,
         so that a stop and a pluck made one after the other are carried out
-        in that order, whenever in a block they arrive."""
-        self.automation.playing = bool(on)
-        self._push("play", bool(on))
+        in that order, whenever in a block they arrive.
+
+        A stop takes the resting values with it, as they are at this moment:
+        they are what every parameter goes back to. (Left for the audio
+        thread to look up when it gets to the stop, a resting value changed
+        after a later pluck would reach back to an earlier one.)"""
+        on = bool(on)
+        self.automation.playing = on
+        rests = None if on else {name: lane.default
+                                 for name, lane in self.automation.lanes.items()}
+        self._push("play", (on, rests))
 
     @property
     def recording(self):
@@ -531,6 +539,10 @@ class AudioEngine:
         still hold a tuning or a chord from before the switch was asked for;
         by now those have been carried out on the old bank."""
         old = self.synth
+        # In place first: whatever goes wrong in what follows, the new bank
+        # is the one that plays. (No block is made between here and the end
+        # of this command, so it is never heard half set up.)
+        self.synth = bank
         if self._last_chord is not None:
             # Only so the bank knows major from minor (its warble plays the
             # chord's arpeggio); the notes themselves are set just below.
@@ -539,7 +551,6 @@ class AudioEngine:
         bank.set_bend(old.bend, glide=0.0)
         if hasattr(bank, "set_warble"):
             bank.set_warble(self._warble_live)
-        self.synth = bank
 
     def _lanes_are_this_banks(self):
         """Audio thread: whether the lanes belong to the bank that is
@@ -552,17 +563,6 @@ class AudioEngine:
         what was read is this bank's. Asked first, a switch could slip in
         between the question and the reading."""
         return self._switches_done == self._switches_asked
-
-    def _rest(self):
-        """Audio thread: every parameter back to its lane's resting value
-        (Play has gone off). Nothing is done while a synth switch is on its
-        way: the switch brings the new synth's resting values with it."""
-        rests = [(name, lane.default) for name, lane in self.automation.lanes.items()]
-        if not self._lanes_are_this_banks():
-            return
-        for name, value in rests:
-            if name in self.param_targets:
-                self.param_targets[name] = value
 
     def _tell_bank(self):
         """Audio thread: give the bank the values it plays with all the time
@@ -585,10 +585,19 @@ class AudioEngine:
         values it has."""
         if not self._play_live:
             return
-        self.automation.advance(frames / self.sr)
-        values = self.automation.sample_all()
-        if not self._lanes_are_this_banks():    # asked after reading: see there
+        # Worked out to one side first, and only kept if the lanes were this
+        # bank's all along (asked after reading: see there). The playhead is
+        # held too: moved on while a switch is on its way, it would wrap in
+        # the next synth's loop, which may never come to play.
+        auto = self.automation
+        head = auto.playhead + frames / self.sr
+        seconds = auto.seconds
+        if head >= seconds:
+            head %= seconds        # modulo: the loop may just have been shortened
+        values = {name: curve.sample(head) for name, curve in auto.lanes.items()}
+        if not self._lanes_are_this_banks():
             return
+        auto.playhead = head
         for name, val in values.items():
             if name in self.param_targets:
                 self.param_targets[name] = val
@@ -605,17 +614,29 @@ class AudioEngine:
                     self.synth.pluck(i, vel, brightness=self.param_targets["brightness"],
                                      burst=burst)
                 elif kind == "play":
-                    if self._play_live and not payload:
-                        self._rest()       # the lanes stop driving the sound
-                    self._play_live = bool(payload)
+                    on, rests = payload
+                    if self._play_live and not on:
+                        # The lanes stop driving the sound: back to the
+                        # resting values, as they were when the stop was made.
+                        for name, value in rests.items():
+                            if name in self.param_targets:
+                                self.param_targets[name] = value
+                    self._play_live = on
                 elif kind == "kill":
                     # A silent bank of the same kind takes over.
-                    if type(payload) is type(self.synth):
-                        self._hand_over(payload)
-                    elif hasattr(self.synth, "damp_all"):   # the bank changed meanwhile
-                        self.synth.damp_all()
-                    self.overdrive.reset()
-                    self.reverb.reset()
+                    same = type(payload) is type(self.synth)
+                    try:
+                        if same:
+                            self._hand_over(payload)
+                        elif hasattr(self.synth, "damp_all"):   # the bank changed meanwhile
+                            self.synth.damp_all()
+                    finally:
+                        # Whatever went wrong above, what was ringing is gone:
+                        # it must not be there when the mute is lifted.
+                        if same:
+                            self.synth = payload
+                        self.overdrive.reset()
+                        self.reverb.reset()
                 elif kind == "chord":
                     self.synth.set_chord(*payload)
                     self._last_chord = payload
@@ -630,6 +651,14 @@ class AudioEngine:
                     bank, trim, drive_live, rests, number = payload
                     try:
                         self._hand_over(bank)
+                    finally:
+                        # The switch is made whole, whatever went wrong in
+                        # carrying over how the old bank was being played:
+                        # the bank, its level, its resting values and the
+                        # count move together. Any one of them left behind
+                        # would have one synth playing with another's
+                        # settings, or the envelopes frozen for good.
+                        self.synth = bank
                         self._trim, self._drive_live = trim, drive_live
                         self.overdrive.reset()
                         # This synth's own resting values. A playing envelope
@@ -637,10 +666,6 @@ class AudioEngine:
                         for name, value in rests.items():
                             if name in self.param_targets:
                                 self.param_targets[name] = value
-                    finally:
-                        # Counted whatever happened above. Left uncounted,
-                        # the lanes would never be read again and the
-                        # envelopes would stay frozen for the rest of the run.
                         self._switches_done = number
                 elif kind == "rest":
                     name, value = payload

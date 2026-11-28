@@ -27,11 +27,21 @@ import numpy as np
 BANK_TRIM_DB = {"bitstring": -6.0}
 
 # Soft limiter: untouched below the knee, eased towards the ceiling above it.
-# The knee sits above the loudest measured playing (0.78: a repeated hard
-# four-string strum on the koto at full gain; the strings reach 0.52 and the
-# Bitstring 0.47), so ordinary playing is never reshaped; the limiter is only
-# for what goes past that. The koto's margin is thin: tests/test_core.py
-# fails if any bank's hard playing reaches the knee.
+# The knee sits above the loudest measured playing at each synth's own
+# resting brightness (0.78: a repeated four-string strum on the koto at full
+# gain, at the velocity where its plucks are tallest; the strings reach 0.52
+# and the Bitstring 0.47), so ordinary playing is not reshaped; the limiter
+# is for what goes past that. The koto's margin is thin, and
+# tests/test_core.py fails if any bank's hard playing reaches the knee.
+#
+# One thing does go past it. With the koto's brightness turned down its
+# pulses are narrow, and once the bank has taken the DC out of them they
+# peak up to 1.75 times as high for the same loudness: 0.93 at brightness
+# 0.3 and 1.02 at 0, for that same four-string strum. There the limiter
+# rounds the tips. A cut big enough to keep even that under the knee (3 dB)
+# would make the koto's ordinary six-string strum, already the quietest of
+# the three synths, quieter still; so it is left for when the levels are set
+# by ear.
 LIMIT_KNEE = 0.8        # -1.9 dBFS
 LIMIT_CEILING = 0.95    # -0.4 dBFS
 
