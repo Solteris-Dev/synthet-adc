@@ -8,9 +8,11 @@ app with nothing on screen. This wrapper shows it in a message box instead.
 
 The self-test is what the build workflow runs against the finished exe: it
 loads the bundled PortAudio and libsndfile DLLs, builds the main window
-off-screen with a stub audio stream and plays a strum on every voice bank
-through the engine, so it passes on a machine with no sound card. Exit code 0
-means every check passed.
+off-screen with a stand-in audio stream and plays a strum on every voice bank
+through the engine, so it passes on a machine with no sound card. One check,
+"sound", does open the real stream (silently) to report which sound system
+and latency the built app gets; having no sound card is not a failure there.
+Exit code 0 means every check passed.
 """
 import os
 import sys

@@ -83,6 +83,13 @@ def _drop_if_empty(path):
 
 
 VOLUME_KEY = "audio/master_percent"
+
+# Whether the app asks for the machine's low-latency sound system (WASAPI on
+# Windows; see AudioEngine._open_stream). On Windows the default stream is
+# about a fifth of a second behind the hands. Here, and not only in the call
+# below, so that the tests can switch it off for the whole app: what a
+# machine has would otherwise decide which path they take.
+LOW_LATENCY = True
 KEYS_KEY = "controls/keys"
 # (setting, the panel it belongs to, the panel's attribute)
 VIEW_KEYS = (("view/readout", "surface", "show_readout"),
@@ -103,10 +110,8 @@ class Main(QtWidgets.QMainWindow):
         self.setWindowTitle("synthet-adc — computer instrument")
         self.prefs = prefs
 
-        # low_latency: on Windows the default stream is about a fifth of a
-        # second behind the hands; see AudioEngine._open_stream.
         self.engine = AudioEngine(n_strings=N_STRINGS, synth=DEFAULT_SYNTH,
-                                  low_latency=True)
+                                  low_latency=LOW_LATENCY)
         self.router = InputRouter(self.engine, n_strings=N_STRINGS,
                                   keymap=self._saved_keymap())
 

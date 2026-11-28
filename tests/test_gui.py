@@ -9,13 +9,16 @@ import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import numpy as np  # noqa: E402
+from synthet import app as _app  # noqa: E402
 from synthet import audio_engine  # noqa: E402
 from synthet.audio_engine import sd  # noqa: E402
 
 # The app asks for a low-latency sound system where there is one. Whether
-# there is depends on the machine running the tests, so here there is none,
-# except in the test that is about it.
-audio_engine._low_latency_output = lambda: None
+# there is depends on the machine running the tests, so here the app does not
+# ask, except in the test that is about it. (Switched off in the app, not in
+# the engine: this file may share a process with tests/test_core.py, whose
+# engine tests must find the engine as it is.)
+_app.LOW_LATENCY = False
 
 
 class DummyStream:
@@ -1530,6 +1533,7 @@ def test_the_app_says_which_sound_it_got():
         from PySide6 import QtWidgets
         from synthet import app as app_module
         QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        app_module.LOW_LATENCY = True                      # as the app ships
         audio_engine._low_latency_output = lambda: (7, "Windows WASAPI", None)
 
         win = app_module.Main()
@@ -1558,9 +1562,20 @@ def test_the_app_says_which_sound_it_got():
         assert "delay" not in win.controls.status.full_text.lower()
         assert win.engine.low_latency_refused == ""
         win.close()
+
+        # Switched off in the app: it does not ask at all.
+        def must_not_be_called():
+            raise AssertionError("the app looked for a low-latency system while switched off")
+
+        audio_engine._low_latency_output = must_not_be_called
+        app_module.LOW_LATENCY = False
+        win = app_module.Main()
+        assert win.engine.stream is not None and not win.engine.stream.low
+        win.close()
     finally:
         sd.OutputStream = orig
         audio_engine._low_latency_output = orig_seam
+        _app.LOW_LATENCY = False
 
 
 def test_the_self_test_notices_a_bank_that_makes_no_sound():
