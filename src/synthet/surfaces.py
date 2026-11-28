@@ -74,6 +74,13 @@ class PerformanceSurface(QtWidgets.QWidget):
         self._pitch_label = ""
         self._cursor_nx = 0.5                     # last mouse x (for the pitch marker)
         self._last = {"mouse": None, "tablet": None}   # (x, y, t) per device
+        # Whether a device's next position on the strings is an arrival from
+        # somewhere else: it was last seen in a rest strip, or (the pen, which
+        # has no enter event of its own) it has not been seen since something
+        # last came onto the surface. A string it arrives on is plucked. A
+        # position that only restarts a gesture where the pointer already was
+        # (after a click, or the pen lifting) is not an arrival.
+        self._arriving = {"mouse": False, "tablet": True}
         # Rest strips: None = only when the window is maximized or full
         # screen; True / False force them on or off.
         self.rest_strips = None
@@ -173,19 +180,25 @@ class PerformanceSurface(QtWidgets.QWidget):
         self.router.pointer_entered(device, x / max(1, self.width()),
                                     self._router_y(y), speed)
 
-    def _pointer(self, device, pos, extra_speed=0.0):
+    def _pointer(self, device, pos, extra_speed=0.0, arrived=False):
         """A move of the mouse or the pen. While the rest strips are showing
         they are strips for whichever device is strumming; a device that
-        bends the pitch has the whole width."""
-        if self.rest_width() > 0 and self.router.role_of(device) is Role.STRUM:
-            self._strum_move(device, pos, extra_speed)
+        bends the pitch has the whole width. `arrived` says this position is
+        the device coming onto the surface from outside."""
+        strumming = self.router.role_of(device) is Role.STRUM
+        if strumming and self.rest_width() > 0:
+            self._strum_move(device, pos, extra_speed, arrived)
+        elif strumming and (arrived or self._arriving[device]):
+            self._arriving[device] = False
+            self._enter(device, pos.x(), pos.y(), self._speed(device, pos, extra_speed))
         else:
+            self._arriving[device] = False
             self._emit_pointer(device, pos, extra_speed)
 
     def _mouse_pointer(self, pos):
         self._pointer("mouse", pos)
 
-    def _strum_move(self, device, pos, extra_speed=0.0):
+    def _strum_move(self, device, pos, extra_speed=0.0, arrived=False):
         """A strumming move while the rest strips are showing. Only the part
         of the move that lies over the strings strums: a stroke starts where
         the path comes in over a strip's edge and ends where it goes back out,
@@ -197,20 +210,33 @@ class PerformanceSurface(QtWidgets.QWidget):
         x1, y1 = pos.x(), pos.y()
         x0, y0 = (prev[0], prev[1]) if prev is not None else (x1, y1)
         started_over = prev is not None and lo <= x0 <= hi
+        # Coming out of a strip is arriving; so is whatever the caller or an
+        # earlier move marked as such. Starting again where the pointer
+        # already was (no earlier position: a click, the pen lifting) is not.
+        arrived = (arrived or self._arriving[device]
+                   or (prev is not None and not started_over))
         # The stretch a..b of this move (as fractions of it) over the strings.
         if x0 == x1:
             a, b = (0.0, 1.0) if lo <= x1 <= hi else (1.0, 0.0)
         else:
             ta, tb = (lo - x0) / (x1 - x0), (hi - x0) / (x1 - x0)
             a, b = max(0.0, min(ta, tb)), min(1.0, max(ta, tb))
-        if a > b:                               # stayed in a strip
+        if a > b:                               # in a strip
             self.router.pointer_released(device)
+            self._arriving[device] = True       # wherever it goes next, it comes from here
             return
-        if not started_over:                    # coming in: the stroke starts here
-            self._enter(device, x0 + (x1 - x0) * a, y0 + (y1 - y0) * a, speed)
+        self._arriving[device] = False
+        if not started_over:                    # the stroke starts here
+            sx, sy = x0 + (x1 - x0) * a, y0 + (y1 - y0) * a
+            if arrived:
+                self._enter(device, sx, sy, speed)
+            else:
+                self.router.pointer_released(device)
+                self._send(device, sx, sy, 0.0)
         self._send(device, x0 + (x1 - x0) * b, y0 + (y1 - y0) * b, speed)
         if b < 1.0:                             # went out into a strip
             self.router.pointer_released(device)
+            self._arriving[device] = True
 
     def mouseMoveEvent(self, ev):
         self._cursor_nx = ev.position().x() / max(1, self.width())
@@ -229,16 +255,15 @@ class PerformanceSurface(QtWidgets.QWidget):
         # one phantom stroke. A deliberate fast sweep from within still fires.
         self._last["mouse"] = None
         self.router.pointer_released("mouse")
+        # The pen has no enter event of its own: wherever it is seen next, it
+        # has come from outside.
+        self._arriving["tablet"] = True
         # A hover strum starts where the cursor came in, so a sweep from
         # outside the surface plucks the first string it meets too, and one
         # that comes in exactly on a string plucks that string.
         if self.router.role_of("mouse") is Role.STRUM and self.router.hover_strum \
                 and hasattr(ev, "position"):
-            pos = ev.position()
-            if self.rest_width() > 0:           # over a strip, or straight onto the strings
-                self._strum_move("mouse", pos)
-            else:
-                self._enter("mouse", pos.x(), pos.y(), self._speed("mouse", pos))
+            self._pointer("mouse", ev.position(), arrived=True)
 
     def mousePressEvent(self, ev):
         self.setFocus()

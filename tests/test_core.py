@@ -1755,10 +1755,9 @@ def test_play_off_returns_to_the_resting_values():
         # Without an audio stream the same holds, through run_pending.
         silent = AudioEngine(48000, 256, 2, 6)
         silent.stream = None
-        silent.set_lane_rest("reverb", 0.6); silent.run_pending()
+        silent.set_lane_rest("reverb", 0.6); silent.play(True); silent.run_pending()
         silent.param_targets["reverb"] = 0.2           # as a playing lane would leave it
-        silent._was_playing = True
-        silent.run_pending()
+        silent.play(False); silent.run_pending()
         assert silent.param_targets["reverb"] == 0.6
     finally:
         restore()
@@ -2087,6 +2086,104 @@ def test_a_switch_on_its_way_does_not_reach_the_sounding_bank():
         restore()
 
 
+def test_the_switch_hold_is_exact_and_cannot_stick():
+    """The audio thread leaves the lanes alone while a synth switch is on its
+    way. That has to hold when the switch is asked for in the middle of a
+    block, and it must end even if carrying the switch out goes wrong."""
+    restore = _quiet_stream()
+    try:
+        from synthet.audio_engine import AudioEngine
+        out = np.zeros((256, 2), dtype=np.float32)
+
+        def quiet_strings():
+            eng = AudioEngine(48000, 256, 2, 6)
+            eng.automation.lanes["gain"].set_points([(0.0, 0.12), (8.0, 0.12)])
+            loud = eng.factory_lanes("modulokoto")
+            loud["lanes"]["gain"]["points"] = [(0.0, 0.91), (8.0, 0.91)]
+            eng._lane_memory["modulokoto"] = loud
+            eng.play(True)
+            eng._callback(out, 256, None, None)
+            assert abs(eng.param_targets["gain"] - 0.12) < 1e-9
+            return eng
+
+        # The switch is asked for after the audio thread has looked at the
+        # count but before it reads the lanes (the reviewer's timing).
+        eng = quiet_strings()
+        real_sample = eng.automation.sample_all
+
+        def switch_then_sample():
+            eng.automation.sample_all = real_sample
+            eng.set_synth("modulokoto")              # the GUI thread gets in here
+            return real_sample()
+
+        eng.automation.sample_all = switch_then_sample
+        eng._callback(out, 256, None, None)
+        assert type(eng.synth).__name__ == "StringSynth"
+        assert abs(eng.param_targets["gain"] - 0.12) < 1e-9, \
+            f"the strings played a block at the koto's gain ({eng.param_targets['gain']})"
+        eng._callback(out, 256, None, None)
+        assert isinstance(eng.synth, ModuloKotoSynth)
+        assert abs(eng.param_targets["gain"] - 0.91) < 1e-9
+
+        # Carrying the switch out fails once (the sound card's entry point
+        # turns that into one silent block). The envelopes must not stay
+        # frozen for the rest of the run.
+        eng = quiet_strings()
+        real_hand_over = eng._hand_over
+
+        def fails_once(bank):
+            eng._hand_over = real_hand_over
+            raise RuntimeError("the handover went wrong")
+
+        eng._hand_over = fails_once
+        eng.set_synth("modulokoto")
+        eng._stream_callback(out, 256, None, None)
+        assert eng.faults == 1
+        eng.automation.lanes["gain"].set_points([(0.0, 0.03), (8.0, 0.03)])
+        for _ in range(3):
+            eng._stream_callback(out, 256, None, None)
+        assert eng.faults == 1
+        assert abs(eng.param_targets["gain"] - 0.03) < 1e-9, \
+            f"the envelopes froze after a failed switch (gain {eng.param_targets['gain']})"
+        # The next switch still works.
+        eng.set_synth("bitstring")
+        eng._stream_callback(out, 256, None, None)
+        assert isinstance(eng.synth, BitStringSynth) and eng.faults == 1
+    finally:
+        restore()
+
+
+def test_starting_a_take_again_starts_it_clean():
+    """Rec pressed while already recording (the engine allows it) begins a
+    new take. A block of the old one that was still being written must not
+    turn up at the front of it."""
+    restore = _quiet_stream()
+    try:
+        from synthet.audio_engine import AudioEngine
+        out = np.zeros((256, 2), dtype=np.float32)
+        eng = AudioEngine(48000, 256, 2, 6)
+        eng.start_record()
+        eng._callback(out, 256, None, None)
+        real_put = eng.q_rec.put_nowait
+
+        def late(item):
+            eng.q_rec.put_nowait = real_put
+            eng.start_record()                       # restarted before this block is queued
+            real_put(item)
+
+        eng.q_rec.put_nowait = late
+        eng._callback(out, 256, None, None)          # the old take's block arrives late
+        assert eng.recording
+        eng._collect_take()
+        assert len(eng._take) == 0, "the new take begins with a block of the old one"
+        eng._callback(out, 256, None, None)
+        eng.stop_record()
+        eng._collect_take()
+        assert len(eng._take) == 1
+    finally:
+        restore()
+
+
 def test_a_pluck_just_after_play_stops_uses_resting_values():
     """Play goes off and a string is plucked before the audio thread has made
     its next block: the note is made with the resting brightness, not with
@@ -2110,6 +2207,49 @@ def test_a_pluck_just_after_play_stops_uses_resting_values():
         eng.play(False); eng.set_lane_rest("brightness", 0.33); eng.pluck(2, 1.0)
         eng._callback(out, 256, None, None)
         assert eng.synth.voices[2].brightness == 0.33
+
+        # The same when Stop and the pluck arrive while the audio thread is
+        # already part-way into its block: what was asked for first is done
+        # first, whenever it arrives.
+        eng.play(True); eng._callback(out, 256, None, None)
+        assert abs(eng.param_targets["brightness"] - 0.05) < 1e-9
+        real_commands = eng._apply_commands
+
+        def stop_arrives_late(muted=False):
+            eng._apply_commands = real_commands
+            eng.play(False); eng.pluck(3, 1.0)      # the GUI thread gets in here
+            return real_commands(muted)
+
+        eng._apply_commands = stop_arrives_late
+        eng._callback(out, 256, None, None)
+        assert eng.synth.voices[3].brightness == 0.33, \
+            f"a note plucked after Stop got brightness {eng.synth.voices[3].brightness}"
+
+        # Everything a pluck is made from is the resting value by then, not
+        # only the brightness: on the koto the bit depth sets how the string
+        # is struck (its ceiling), and that must not be the envelope's last.
+        koto = AudioEngine(48000, 256, 2, 6, synth="modulokoto")
+        koto.automation.lanes["bits"].set_points([(0.0, 0.0), (8.0, 0.0)])   # 3 bits: ceiling 4
+        koto.play(True); koto._callback(out, 256, None, None)
+        assert koto.synth._M == 4
+        struck_with = []
+        real_excite = koto.synth.voices[0].excite
+        koto.synth.voices[0].excite = lambda velocity, duty, M, *a, **k: (
+            struck_with.append(M), real_excite(velocity, duty, M, *a, **k))[1]
+        koto.play(False); koto.pluck(0, 0.5)
+        koto._callback(out, 256, None, None)
+        assert struck_with == [64], f"the koto was struck at ceiling {struck_with} after Stop"
+
+        # Play that goes off while a synth switch is on its way: the values
+        # are the new synth's resting ones once the switch has landed.
+        eng = AudioEngine(48000, 256, 2, 6)
+        eng.automation.lanes["gain"].set_points([(0.0, 0.2), (8.0, 0.2)])
+        eng.play(True); eng._callback(out, 256, None, None)
+        eng.set_synth("modulokoto"); eng.play(False)
+        eng._callback(out, 256, None, None)
+        assert eng.param_targets["gain"] == ModuloKotoSynth.DEFAULTS["gain"]
+        eng._callback(out, 256, None, None)
+        assert eng.param_targets["gain"] == ModuloKotoSynth.DEFAULTS["gain"]
     finally:
         restore()
 

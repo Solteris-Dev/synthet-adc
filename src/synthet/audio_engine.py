@@ -127,7 +127,7 @@ class AudioEngine:
         # new bank can carry on from the old one (see _hand_over).
         self._last_chord = None            # (root, quality) of the last chord fretted
         self._warble_live = False
-        self._was_playing = False          # Play, as of the last block
+        self._play_live = False            # Play, as the audio thread has been told
         # Synth switches asked for (counted by the GUI thread) and carried
         # out (by the audio thread). While the two differ, the lanes are
         # already the next synth's but the bank is not, and the audio thread
@@ -385,7 +385,12 @@ class AudioEngine:
 
     # -- transport --------------------------------------------------------
     def play(self, on: bool):
+        """Start or stop the playhead. The flag on `automation` is there for
+        the GUI to read at once. The audio thread is told through the queue,
+        so that a stop and a pluck made one after the other are carried out
+        in that order, whenever in a block they arrive."""
         self.automation.playing = bool(on)
+        self._push("play", bool(on))
 
     @property
     def recording(self):
@@ -397,7 +402,9 @@ class AudioEngine:
         a new number: a block the audio thread was still writing when the
         last take was stopped carries the old number and is thrown away
         when it arrives."""
-        self.discard_take()             # ...which also moves on to a new number
+        self._collect_take()
+        self._take = []
+        self._take_id += 1              # always: also when a recording was running
         self._rec_take = self._take_id
 
     def stop_record(self):
@@ -524,40 +531,57 @@ class AudioEngine:
             bank.set_warble(self._warble_live)
         self.synth = bank
 
-    def _rest_after_play(self):
-        """Audio thread: when Play has just gone off, every parameter returns
-        to its resting value. Done before a block's commands as well as after
-        them, so that a string plucked in the same block as the stop is made
-        with the resting brightness, not with the envelope's last value (a
-        note keeps the brightness it was plucked with for as long as it
-        rings)."""
-        if not self._was_playing or self.automation.playing \
-                or self._switches_done != self._switches_asked:
+    def _lanes_are_this_banks(self):
+        """Audio thread: whether the lanes belong to the bank that is
+        sounding. They do not while a synth switch is on its way: the GUI
+        thread counts a switch before it touches a lane, and the two counts
+        differ until the bank has been handed over.
+
+        Always read the lanes first and ask this afterwards. If the answer is
+        still yes then, no switch had begun while they were being read, so
+        what was read is this bank's. Asked first, a switch could slip in
+        between the question and the reading."""
+        return self._switches_done == self._switches_asked
+
+    def _rest(self):
+        """Audio thread: every parameter back to its lane's resting value
+        (Play has gone off). Nothing is done while a synth switch is on its
+        way: the switch brings the new synth's resting values with it."""
+        rests = [(name, lane.default) for name, lane in self.automation.lanes.items()]
+        if not self._lanes_are_this_banks():
             return
-        for name, lane in self.automation.lanes.items():
+        for name, value in rests:
             if name in self.param_targets:
-                self.param_targets[name] = lane.default
-        self._was_playing = False
+                self.param_targets[name] = value
+
+    def _tell_bank(self):
+        """Audio thread: give the bank the values it plays with all the time
+        (the Bitstring's and the koto's lattice depth, tone and sustain are
+        live, not fixed at the pluck). Done every block, and before each
+        pluck, so a note is always struck with the values of that moment."""
+        pt = self.param_targets
+        if hasattr(self.synth, "set_params"):
+            self.synth.set_params(brightness=pt["brightness"], bits=pt["bits"],
+                                  sustain=pt["sustain"])
 
     def _follow_play(self, frames):
-        """Audio thread: move the playhead on and let drawn envelopes drive
-        the parameters. A lane overrides its resting value while Play is on,
-        and only then: when Play goes off, everything returns to rest.
+        """Audio thread: while Play is on, move the playhead on and let the
+        drawn envelopes drive the parameters. A lane overrides its resting
+        value while Play is on, and only then (the "play" command puts
+        everything back to rest when it goes off).
 
-        While a synth switch is on its way the lanes are not read at all:
-        they are already the next synth's, and this bank must go on playing
-        with the values it has."""
-        playing = self.automation.playing
-        self.automation.advance(frames / self.sr)
-        if self._switches_done != self._switches_asked:
+        While a synth switch is on its way the lanes are not used: they are
+        already the next synth's, and this bank goes on playing with the
+        values it has."""
+        if not self._play_live:
             return
-        if playing:
-            for name, val in self.automation.sample_all().items():
-                if name in self.param_targets:
-                    self.param_targets[name] = val
-            self._was_playing = True
-        else:
-            self._rest_after_play()
+        self.automation.advance(frames / self.sr)
+        values = self.automation.sample_all()
+        if not self._lanes_are_this_banks():    # asked after reading: see there
+            return
+        for name, val in values.items():
+            if name in self.param_targets:
+                self.param_targets[name] = val
 
     def _apply_commands(self, muted=False):
         try:
@@ -567,7 +591,12 @@ class AudioEngine:
                     if muted:
                         continue           # the kill switch is down: not played
                     i, vel = payload
+                    self._tell_bank()      # struck with the values of this moment
                     self.synth.pluck(i, vel, brightness=self.param_targets["brightness"])
+                elif kind == "play":
+                    if self._play_live and not payload:
+                        self._rest()       # the lanes stop driving the sound
+                    self._play_live = bool(payload)
                 elif kind == "kill":
                     # A silent bank of the same kind takes over.
                     if type(payload) is type(self.synth):
@@ -587,15 +616,21 @@ class AudioEngine:
                     name, value = payload
                     self.param_targets[name] = float(np.clip(value, 0.0, 1.0))
                 elif kind == "synth":
-                    bank, self._trim, self._drive_live, rests, number = payload
-                    self._hand_over(bank)
-                    self.overdrive.reset()
-                    # This synth's own resting values. A playing envelope
-                    # writes over them later in this same block, as usual.
-                    for name, value in rests.items():
-                        if name in self.param_targets:
-                            self.param_targets[name] = value
-                    self._switches_done = number   # the lanes are this bank's again
+                    bank, trim, drive_live, rests, number = payload
+                    try:
+                        self._hand_over(bank)
+                        self._trim, self._drive_live = trim, drive_live
+                        self.overdrive.reset()
+                        # This synth's own resting values. A playing envelope
+                        # writes over them later in this same block, as usual.
+                        for name, value in rests.items():
+                            if name in self.param_targets:
+                                self.param_targets[name] = value
+                    finally:
+                        # Counted whatever happened above. Left uncounted,
+                        # the lanes would never be read again and the
+                        # envelopes would stay frozen for the rest of the run.
+                        self._switches_done = number
                 elif kind == "rest":
                     name, value = payload
                     if name in self.param_targets:
@@ -653,7 +688,6 @@ class AudioEngine:
         if status is not None and getattr(status, "output_underflow", False):
             self.underruns += 1
         muted = self.muted                 # one read, the same for the whole block
-        self._rest_after_play()            # before any pluck in this block: see there
         self._apply_commands(muted)
 
         self._follow_play(frames)
@@ -661,9 +695,7 @@ class AudioEngine:
         # Continuous timbre params flow to the voice bank every block (the
         # Bitstring's lattice depth / tone / sustain are live, not pluck-time).
         pt = self.param_targets
-        if hasattr(self.synth, "set_params"):
-            self.synth.set_params(brightness=pt["brightness"], bits=pt["bits"],
-                                  sustain=pt["sustain"])
+        self._tell_bank()
 
         mono = self.synth.render(frames)
 

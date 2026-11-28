@@ -1349,7 +1349,52 @@ def test_strings_are_plucked_on_the_way_in_and_drags_end_where_they_end():
         s.tabletEvent(Pen(lo, rows[2] + 10))
         s.tabletEvent(Pen(lo, rows[2] + 10, QtCore.QEvent.TabletRelease))
         assert plucked == [2], f"a pen arriving on string 2's end plucked {plucked}"
+
+        # Arriving is coming from somewhere else. A pointer that is already
+        # on a string and is clicked, or lifted and nudged along the string,
+        # has not arrived again.
+        left = QtCore.Qt.LeftButton
+
+        def click(x, y):
+            for kind, held in ((QtCore.QEvent.MouseButtonPress, left),
+                               (QtCore.QEvent.MouseButtonRelease, none)):
+                handler = (s.mousePressEvent if kind == QtCore.QEvent.MouseButtonPress
+                           else s.mouseReleaseEvent)
+                handler(QtGui.QMouseEvent(kind, QtCore.QPointF(x, y), left, held,
+                                          QtCore.Qt.NoModifier))
+
+        for strips in (True, False):
+            s.rest_strips = strips
+            x = (lo + 30) if strips else 30
+            enter(x, rows[1] - 9)
+            move(x, rows[1])                              # down onto string 1
+            assert plucked == [1]
+            click(x, rows[1])
+            move(x + 1, rows[1]); move(x + 2, rows[1])
+            assert plucked == [1], \
+                f"one arrival on string 1, a click and a nudge gave {len(plucked)} plucks (strips {strips})"
         s.timer.stop()
+
+        # A pen has no way to say it has come onto the surface: the first
+        # place it is seen is where it came in. Without rest strips too.
+        pen = PerformanceSurface(router, n_strings=6)
+        pen.resize(700, 251)
+        pen.rest_strips = False
+        plucked.clear()
+        pen.tabletEvent(Pen(0, rows[4]))                  # first seen on string 4, at the edge
+        pen.tabletEvent(Pen(0, rows[4] - 12))
+        assert plucked == [4], f"a pen first seen on string 4 plucked {plucked}"
+        pen.tabletEvent(Pen(0, rows[4] - 12, QtCore.QEvent.TabletRelease))
+        pen.tabletEvent(Pen(3, rows[4] - 12))             # lifted and put down between strings
+        pen.tabletEvent(Pen(3, rows[4] - 5))
+        assert plucked == [4]
+        pen.tabletEvent(Pen(3, rows[4]))                  # and moved back onto it: that is arriving
+        assert plucked == [4, 4]
+        pen.tabletEvent(Pen(3, rows[4], QtCore.QEvent.TabletPress))
+        pen.tabletEvent(Pen(3, rows[4], QtCore.QEvent.TabletRelease))
+        pen.tabletEvent(Pen(4, rows[4]))                  # pressed, lifted, nudged along it
+        assert plucked == [4, 4], "pressing and lifting the pen on a string plucked it again"
+        pen.timer.stop()
 
         # The envelope editor: press, then a release far away with no move.
         ed = EnvelopeEditor(engine)
