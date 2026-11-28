@@ -516,6 +516,71 @@ def test_input_matrix():
     assert seen == set(Mode)
 
 
+def test_keymap_is_the_one_table_the_keyboard_plays_from():
+    from synthet import keymap as km
+    k = km.KeyMap()
+    assert k.is_default()
+    # the keys the instrument has always had
+    assert k.keys("root_") == list("ASDFGHJK") and k.keys("quality_") == list("QWERTY")
+    assert k.keys("pluck_") == list("123456")
+    assert k.key("strum_all") == "Space" == k.key("choke")
+    # typed characters and key names both find their action
+    assert k.action(km.PITCH, "w") == "quality_min" == k.action(km.PITCH, "W")
+    assert k.action(km.STRUM, " ") == "strum_all" and k.action(km.AUX, "Space") == "choke"
+    assert k.action(km.PITCH, "1") is None and k.action(km.STRUM, "") is None
+
+    # Rebinding onto a key used in the same mode swaps the two.
+    assert k.bind("root_1", "Z") is None and k.key("root_1") == "Z"
+    assert k.action(km.PITCH, "a") is None
+    assert k.bind("root_2", "z") == "root_1"
+    assert k.key("root_2") == "Z" and k.key("root_1") == "S"
+    assert k.bind("root_2", "Z") is None                  # already there: nothing moves
+    # The same key in another mode is no clash.
+    assert k.bind("pluck_1", "Z") is None
+    assert k.action(km.STRUM, "Z") == "pluck_1" and k.action(km.PITCH, "Z") == "root_2"
+    # Keys of other kinds work too; the fixed controls' keys are refused.
+    assert k.bind("strum_all", "Up") is None and k.action(km.STRUM, "Up") == "strum_all"
+    for reserved in ("Esc", "F1", "", "Ctrl+Z"):
+        try:
+            k.bind("choke", reserved)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"{reserved!r} must not be bindable")
+    assert k.key("choke") == "Space"
+
+    # Saved keys load back; junk in the saved file is ignored, key by key.
+    again = km.KeyMap(k.to_dict())
+    assert again.to_dict() == k.to_dict() and not again.is_default()
+    odd = km.KeyMap({"root_1": "P", "no_such": "X", "root_3": "Esc", "root_4": "P", "choke": 7})
+    assert odd.key("root_1") == "P"
+    assert odd.key("root_3") == "D" and odd.key("root_4") == "F"   # refused, and a clash
+    assert odd.key("choke") == "7"
+    k.reset()
+    assert k.is_default()
+    # every action belongs to a context that has a description
+    assert {c for _a, _l, c, _k in km.ACTIONS} == set(km.CONTEXTS)
+
+    # The router plays from it.
+    fe = FakeEngine()
+    keys = km.KeyMap()
+    r = InputRouter(fe, n_strings=6, keymap=keys)
+    r.set_mode(Mode.MOUSE_STRUM)
+    keys.bind("root_1", "Up")
+    r.key_pressed("a")
+    assert not [c for c in fe.calls if c[0] == "chord"], "A no longer picks a chord"
+    r.key_pressed("Up")
+    assert [c for c in fe.calls if c[0] == "chord"]
+    r.set_mode(Mode.MOUSE_PITCH); fe.calls.clear()
+    keys.bind("pluck_6", "X")
+    r.key_pressed("x"); r.key_pressed("6")
+    assert [c for c in fe.calls if c[0] == "pluck"] == [("pluck", 5, 0.9)]
+    r.set_mode(Mode.DUAL_ANALOG); fe.calls.clear()
+    keys.bind("choke", "C")
+    r.key_pressed(" "); r.key_pressed("c")
+    assert fe.calls == [("damp",)]
+
+
 def test_strum_no_phantom_sweep_on_reentry():
     """Re-entering the surface at the far string must not sweep every string;
     only a continuous in-surface motion strums the lanes it crosses."""

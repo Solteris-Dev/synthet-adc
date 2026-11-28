@@ -19,6 +19,7 @@ surface and calls the audio engine. It holds no Qt types.
 """
 from enum import Enum
 
+from . import keymap as km
 from .synth import MAJOR_SCALE
 
 _NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
@@ -40,16 +41,15 @@ class Role(Enum):
     AUX = "aux"
 
 
-# Keyboard layouts.
-PITCH_KEYS = "asdfghjk"           # diatonic scale degrees -> chord roots
-STRUM_KEYS = "123456"             # pluck an individual string
-CHORD_QUALITY_KEYS = {"q": "maj", "w": "min", "e": "7", "r": "maj7",
-                      "t": "sus4", "y": "5"}
+# Which part of the key map (keymap.py) the keyboard plays from, by its role.
+_CONTEXT = {Role.PITCH: km.PITCH, Role.STRUM: km.STRUM, Role.AUX: km.AUX}
 
 
 class InputRouter:
-    def __init__(self, engine, n_strings=6, pitch_range=24.0, root_octave=48):
+    def __init__(self, engine, n_strings=6, pitch_range=24.0, root_octave=48,
+                 keymap=None):
         self.engine = engine
+        self.keymap = keymap or km.KeyMap()   # which key does what; see keymap.py
         self.n = n_strings
         self.pitch_range = pitch_range     # semitones swept across the surface (mouse-pitch)
         self.root = root_octave            # MIDI root for the keyboard pitch row (C3)
@@ -164,43 +164,37 @@ class InputRouter:
 
     # -- keyboard (discrete) events --------------------------------------
     def key_pressed(self, key: str):
-        key = (key or "").lower()
-        role = self.role_of("keyboard")
-        if role is Role.PITCH:
-            self._pitch_key(key)
-        elif role is Role.STRUM:
-            self._strum_key(key)
-        else:
-            self._aux_key(key)
+        """A key went down. `key` is its name ("A", "Space", "Up") or the
+        plain character typed ("a", " "). What it does comes from the key
+        map, in the part that belongs to the keyboard's current role."""
+        action = self.keymap.action(_CONTEXT[self.role_of("keyboard")], key)
+        if action is not None:
+            self.do(action)
 
     def key_released(self, key: str):
         pass  # notes ring out and decay naturally; nothing to release yet
 
-    def _pitch_key(self, key):
-        if key in CHORD_QUALITY_KEYS:
-            self.quality = CHORD_QUALITY_KEYS[key]
-            return
-        if key in PITCH_KEYS:
-            degree = PITCH_KEYS.index(key)
+    def do(self, action):
+        """Carry out one keyboard action from the key map."""
+        kind, _, arg = action.partition("_")
+        if kind == "quality":                  # which chords the root keys play
+            self.quality = arg
+        elif kind == "root":                   # a chord on a note of the scale
+            degree = int(arg) - 1
             root = self.root + MAJOR_SCALE[degree % len(MAJOR_SCALE)]
             self.engine.set_bend(0.0)          # keyboard pitch is discrete, not bent
             self.engine.set_chord(root, self.quality)
             if self.on_pitch:
                 self.on_pitch(f"{_note_name(root)} {self.quality}")
-
-    def _strum_key(self, key):
-        # "less analog" strumming: number keys pluck strings, space strums all.
-        if key in STRUM_KEYS:
-            self._fire_strum(STRUM_KEYS.index(key), 0.9)
-        elif key == " ":
+        elif kind == "pluck":                  # "less analog" strumming
+            string = int(arg) - 1
+            if string < self.n:
+                self._fire_strum(string, 0.9)
+        elif action == "strum_all":
             for s in range(self.n):
                 self._fire_strum(s, 0.85)
-
-    def _aux_key(self, key):
-        # --- DUAL_ANALOG keyboard role: choke / palm-mute ----------------
-        # With both hands on analog devices (tablet=pitch, mouse=strum), the
-        # keyboard becomes the damping hand: space chokes every ringing
-        # string (on the Modulo Koto this is quantum evaporation — a terraced
-        # staircase release). Still open to a richer design; see README.
-        if key == " ":
+        elif action == "choke":
+            # DUAL_ANALOG: with both hands on analog devices the keyboard is
+            # the damping hand. On the Modulo Koto this is quantum
+            # evaporation, a terraced staircase release.
             self.engine.damp_all()

@@ -9,6 +9,7 @@ Wires the pieces together:
 The input mode can be flipped from the ControlBar *or* from MIDI (a separate IO
 device) — see `_on_midi`.
 """
+import json
 import os
 import sys
 import time
@@ -22,6 +23,8 @@ from .surfaces import (PerformanceSurface, EnvelopeEditor, ControlBar, FxBar,
 from .settings import SettingsDialog
 from .tuning import TuningDialog
 from .fx_panel import FxPanel
+from .controls import ControlsDialog
+from .keymap import KeyMap
 from .midi_io import MidiIn
 from . import storage
 
@@ -46,6 +49,7 @@ def _new_take_path():
 
 
 VOLUME_KEY = "audio/master_percent"
+KEYS_KEY = "controls/keys"
 
 
 class Main(QtWidgets.QMainWindow):
@@ -58,7 +62,8 @@ class Main(QtWidgets.QMainWindow):
         self.prefs = prefs
 
         self.engine = AudioEngine(n_strings=N_STRINGS, synth=DEFAULT_SYNTH)
-        self.router = InputRouter(self.engine, n_strings=N_STRINGS)
+        self.router = InputRouter(self.engine, n_strings=N_STRINGS,
+                                  keymap=self._saved_keymap())
 
         self.surface = PerformanceSurface(self.router, n_strings=N_STRINGS)
         self.envelope = EnvelopeEditor(self.engine)
@@ -91,9 +96,10 @@ class Main(QtWidgets.QMainWindow):
         panic = QtGui.QShortcut(QtGui.QKeySequence(QtCore.Qt.Key_Escape), self)
         panic.activated.connect(self.controls.btnMute.toggle)
 
-        # Undo and redo for envelope edits, from anywhere in the window.
+        # Undo and redo for envelope edits, and the list of controls, from
+        # anywhere in the window. (These are the fixed keys in keymap.py.)
         for keys, action in (("Ctrl+Z", self._on_undo), ("Ctrl+Shift+Z", self._on_redo),
-                             ("Ctrl+Y", self._on_redo)):
+                             ("Ctrl+Y", self._on_redo), ("F1", self._on_controls)):
             QtGui.QShortcut(QtGui.QKeySequence(keys), self).activated.connect(action)
 
         central = QtWidgets.QWidget()
@@ -210,7 +216,29 @@ class Main(QtWidgets.QMainWindow):
         self.controls.status.setText(f"Redo: {lane} envelope" if lane else "Nothing to redo")
 
     def _on_settings(self):
-        SettingsDialog(self.router, self).exec()
+        SettingsDialog(self.router, self, on_controls=self._on_controls).exec()
+
+    # -- controls ---------------------------------------------------------
+    def _saved_keymap(self):
+        """The key map, with the player's own keys if any were saved."""
+        saved = None
+        if self.prefs is not None:
+            try:
+                saved = json.loads(self.prefs.value(KEYS_KEY) or "null")
+            except (TypeError, ValueError):
+                saved = None
+        return KeyMap(saved if isinstance(saved, dict) else None)
+
+    def _on_controls(self):
+        """Open the list of every control, where the keys can be changed."""
+        dialog = ControlsDialog(self.router.keymap, self)
+        dialog.changed.connect(self._on_keys_changed)
+        dialog.exec()
+
+    def _on_keys_changed(self):
+        self.surface.update()               # its hint line names the keys
+        if self.prefs is not None:
+            self.prefs.setValue(KEYS_KEY, json.dumps(self.router.keymap.to_dict()))
 
     def _on_tuning(self):
         TuningDialog(self.engine, self).exec()

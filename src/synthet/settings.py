@@ -11,7 +11,9 @@ from .about import AboutDialog
 
 
 class SettingsDialog(QtWidgets.QDialog):
-    def __init__(self, router, parent=None):
+    def __init__(self, router, parent=None, on_controls=None):
+        """`on_controls`, if given, is called by a "Controls…" button: the
+        app passes what opens the list of controls."""
         super().__init__(parent)
         self.router = router
         self.setWindowTitle("synthet-adc · Settings")
@@ -44,6 +46,12 @@ class SettingsDialog(QtWidgets.QDialog):
         form.addRow("", note)
 
         btns = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Close)
+        self.btnControls = None
+        if on_controls is not None:
+            self.btnControls = btns.addButton(
+                "Controls…", QtWidgets.QDialogButtonBox.ActionRole)
+            self.btnControls.setToolTip("Every control, and where to change the keys (F1)")
+            self.btnControls.clicked.connect(on_controls)
         self.btnAbout = btns.addButton("About…", QtWidgets.QDialogButtonBox.HelpRole)
         self.btnAbout.clicked.connect(lambda: AboutDialog(self).exec())
         btns.accepted.connect(self.accept)

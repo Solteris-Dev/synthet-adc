@@ -224,12 +224,12 @@ class PerformanceSurface(QtWidgets.QWidget):
     def keyPressEvent(self, ev):
         if ev.isAutoRepeat():
             return
-        self.router.key_pressed(ev.text() or _key_name(ev.key()))
+        self.router.key_pressed(key_name(ev))
 
     def keyReleaseEvent(self, ev):
         if ev.isAutoRepeat():
             return
-        self.router.key_released(ev.text() or _key_name(ev.key()))
+        self.router.key_released(key_name(ev))
 
     # -- painting ---------------------------------------------------------
     def paintEvent(self, ev):
@@ -272,7 +272,7 @@ class PerformanceSurface(QtWidgets.QWidget):
             p.setPen(QtGui.QColor(255, 220, 150))
             p.drawText(text_x, r.top() + 40, f"Pitch: {self._pitch_label}")
 
-        hint = _mode_hint(self.router.mode)
+        hint = _mode_hint(self.router.mode, self.router.keymap)
         if rest:
             hint += " · the side strips let you move without strumming"
         p.setPen(QtGui.QColor(110, 110, 125))
@@ -742,8 +742,8 @@ class ControlBar(QtWidgets.QWidget):
 
         # Emergency kill switch. Red when engaged; also bound to Esc in app.py.
         self.btnMute = QtWidgets.QPushButton("🔇 Mute"); self.btnMute.setCheckable(True)
-        self.btnMute.setToolTip("Kill the audio instantly (Esc) — silences output "
-                                "and chokes every ringing string")
+        self.btnMute.setToolTip("Kill every sound at once (Esc). Nothing that was "
+                                "ringing comes back when you unmute.")
         self.btnMute.setStyleSheet("QPushButton:checked{background:#a03040;color:white;}")
         self.btnMute.toggled.connect(self.muteToggled.emit)
 
@@ -761,6 +761,12 @@ class ControlBar(QtWidgets.QWidget):
         self.mode = QtWidgets.QComboBox()
         for m in Mode:
             self.mode.addItem(m.name, m.name)
+        self.mode.setToolTip(
+            "What the mouse and the keyboard each do.\n"
+            "MOUSE_STRUM: the mouse strums, the keyboard picks the chord.\n"
+            "MOUSE_PITCH: the mouse bends the pitch, the keyboard plucks.\n"
+            "DUAL_ANALOG: a tablet pen bends, the mouse strums, the keyboard damps.\n"
+            "F1 lists every control.")
         self.mode.currentIndexChanged.connect(
             lambda _i: self.modeChanged.emit(self.mode.currentData()))
 
@@ -791,17 +797,20 @@ class ControlBar(QtWidgets.QWidget):
         self.btnTuning.clicked.connect(self.tuningRequested.emit)
 
         self.snap = QtWidgets.QCheckBox("Snap")
-        self.snap.setToolTip("MOUSE_PITCH: snap bends to in-tune semitones "
-                             "(off = continuous / microtonal)")
+        self.snap.setToolTip("MOUSE_PITCH and DUAL_ANALOG: bends land on in-tune "
+                             "semitones (off = continuous, microtonal)")
         self.snap.toggled.connect(self.snapToggled.emit)
 
         self.btnSettings = QtWidgets.QPushButton("⚙")
-        self.btnSettings.setToolTip("Settings")
+        self.btnSettings.setToolTip("Settings, the list of controls (F1) and About")
         self.btnSettings.setFixedWidth(34)
         self.btnSettings.clicked.connect(self.settingsRequested.emit)
 
         self.btnSave = QtWidgets.QPushButton("Save…")
         self.btnLoad = QtWidgets.QPushButton("Load…")
+        self.btnSave.setToolTip("Save a session: mode, synth, tuning, envelopes "
+                                "and FX settings")
+        self.btnLoad.setToolTip("Load a saved session")
         self.btnSave.clicked.connect(self.saveRequested.emit)
         self.btnLoad.clicked.connect(self.loadRequested.emit)
 
@@ -874,15 +883,39 @@ class ControlBar(QtWidgets.QWidget):
         self.snap.blockSignals(False)
 
 
-def _mode_hint(mode: Mode) -> str:
+def _mode_hint(mode: Mode, keymap) -> str:
+    """One line on how to play in this mode, written from the key map so it
+    always shows the keys as they are bound now."""
+    def keys(prefix):
+        return " ".join(keymap.keys(prefix)) or "(no key)"
+
     if mode is Mode.MOUSE_STRUM:
-        return "Sweep the cursor across strings to strum · keys a-k pick chord root, q/w/e/r/t/y set quality"
-    if mode is Mode.MOUSE_PITCH:
-        return "Drag left↔right to bend · right-click resets · Snap = in-tune · keys 1-6 pluck, space strums"
-    return "Tablet frets pitch · mouse strums · space chokes the strings"
+        hint = (f"Sweep the cursor across strings to strum · chords: {keys('root_')} · "
+                f"chord type: {keys('quality_')}")
+    elif mode is Mode.MOUSE_PITCH:
+        hint = (f"Drag left↔right to bend · right-click resets · pluck: {keys('pluck_')} · "
+                f"strum all: {keys('strum_all')}")
+    else:
+        hint = f"Tablet frets pitch · mouse strums · {keys('choke')} chokes the strings"
+    return hint + " · F1: all controls"
 
 
-def _key_name(qt_key: int) -> str:
-    if qt_key == QtCore.Qt.Key_Space:
-        return " "
-    return ""
+_NOT_A_KEY = (QtCore.Qt.Key_Shift, QtCore.Qt.Key_Control, QtCore.Qt.Key_Alt,
+              QtCore.Qt.Key_AltGr, QtCore.Qt.Key_Meta, QtCore.Qt.Key_CapsLock,
+              QtCore.Qt.Key_NumLock, QtCore.Qt.Key_ScrollLock, QtCore.Qt.Key_unknown)
+
+
+def key_name(ev) -> str:
+    """The name of the key in a key event, as the key map stores it and the
+    Controls window shows it: "A", "3", "Space", "Up", "F5". A key that types
+    a character is named by that character, so a binding follows the
+    keyboard layout; other keys take Qt's name. "" for a bare modifier."""
+    key = ev.key()
+    if key in _NOT_A_KEY or key == 0:
+        return ""
+    if key == QtCore.Qt.Key_Space:
+        return "Space"
+    text = ev.text()
+    if len(text) == 1 and text.isprintable() and not text.isspace():
+        return text.upper()
+    return QtGui.QKeySequence(key).toString()

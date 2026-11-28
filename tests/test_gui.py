@@ -410,6 +410,88 @@ def test_app_constructs_and_wires():
         assert win.engine.tuning[0] == PRESETS["Drop D (DADGBE)"][0] + 1
         assert tdlg.preset.currentText() == "Custom"  # no longer a named preset
 
+        # --- the Controls window: every control listed, keys changeable ---
+        from PySide6.QtTest import QTest
+        from synthet import keymap as km
+        from synthet.controls import ControlsDialog
+        from synthet.surfaces import _mode_hint
+        keys = win.router.keymap
+        assert keys.is_default()
+        changes = []
+        cd = ControlsDialog(keys, win)
+        cd.changed.connect(lambda: changes.append(1))
+        assert set(cd.buttons) == {a for a, _l, _c, _k in km.ACTIONS}
+        assert cd.buttons["root_1"].text() == "A" and cd.buttons["choke"].text() == "Space"
+        assert all(b.focusPolicy() == QtCore.Qt.NoFocus for b in cd.buttons.values())
+        shown = " ".join(w.text() for w in cd.findChildren(QtWidgets.QLabel))
+        for expected in ("MOUSE_STRUM", "MOUSE_PITCH", "DUAL_ANALOG", "Ctrl+Z", "F1",
+                         "Right-drag", "Mouse wheel", "Esc"):
+            assert expected in shown, f"the Controls window should mention {expected}"
+
+        # Keys go straight to the dialog here. Sent through the application
+        # they would also meet the main window's shortcuts (F1 opens a second,
+        # modal, Controls window), which a real modal dialog is shielded from.
+        def key(code, text=""):
+            cd.keyPressEvent(QtGui.QKeyEvent(
+                QtCore.QEvent.KeyPress, code, QtCore.Qt.NoModifier, text))
+
+        # Click a key's button, press the new key: it is bound, and the key
+        # that was displaced takes the old one.
+        cd.buttons["pluck_1"].click()
+        assert cd.buttons["pluck_1"].text() == "press a key…"
+        key(QtCore.Qt.Key_6, "6")
+        assert keys.key("pluck_1") == "6" and keys.key("pluck_6") == "1"
+        assert cd.buttons["pluck_1"].text() == "6" and cd.buttons["pluck_6"].text() == "1"
+        assert changes == [1] and "Pluck string 6" in cd.note.text()
+        # Space and an arrow key can be bound; Esc cancels; a fixed key is refused.
+        cd.buttons["root_1"].click()
+        key(QtCore.Qt.Key_Space, " ")
+        assert keys.key("root_1") == "Space"
+        cd.buttons["root_2"].click()
+        key(QtCore.Qt.Key_Up)
+        assert keys.key("root_2") == "Up"
+        cd.buttons["root_3"].click()
+        key(QtCore.Qt.Key_Escape)
+        assert keys.key("root_3") == "D" and cd._listening is None
+        cd.buttons["root_3"].click()
+        key(QtCore.Qt.Key_F1)
+        assert keys.key("root_3") == "D" and cd._listening == "root_3"
+        assert "F1" in cd.note.text()
+        key(QtCore.Qt.Key_Shift)                      # a bare modifier: still waiting
+        assert cd._listening == "root_3"
+        key(QtCore.Qt.Key_Escape)
+        assert cd._listening is None
+
+        # The instrument plays with the new keys straight away, and the hint
+        # line on the surface names them.
+        win.router.set_mode("MOUSE_STRUM")
+        hint = _mode_hint(win.router.mode, keys)
+        assert "Space Up D" in hint and "F1" in hint
+        win.surface.setFocus()
+        played = []
+        real_chord = win.engine.set_chord
+        win.engine.set_chord = lambda root, quality="maj": played.append(root)
+        try:
+            QTest.keyClick(win.surface, QtCore.Qt.Key_A)        # no longer bound
+            assert played == []
+            QTest.keyClick(win.surface, QtCore.Qt.Key_Up)       # a key with no character
+            QTest.keyClick(win.surface, QtCore.Qt.Key_Space)
+            assert len(played) == 2 and played[0] != played[1]
+        finally:
+            win.engine.set_chord = real_chord
+
+        # Default keys puts everything back.
+        cd.btnDefaults.click()
+        assert keys.is_default() and cd.buttons["root_1"].text() == "A"
+        assert "A S D F G H J K" in _mode_hint(win.router.mode, keys)
+        assert len(changes) == 4
+        cd.close()
+        # Settings has the way in.
+        opened = []
+        sdlg = SettingsDialog(win.router, on_controls=lambda: opened.append(1))
+        sdlg.btnControls.click()
+        assert opened == [1] and SettingsDialog(win.router).btnControls is None
+
         # --- envelope editing: draw, move, reset, undo and redo -----------
         ed = win.envelope
         win.fxbar.lanes["reverb"].click()
