@@ -134,6 +134,8 @@ class Main(QtWidgets.QMainWindow):
         self.controls.synthChanged.connect(self._on_synth)
         self.controls.warbleToggled.connect(self.engine.set_warble)
         self.controls.muteToggled.connect(self._on_mute)
+        # The choke key held down does what Esc does at once.
+        self.surface.muteHeld.connect(self.controls.btnMute.toggle)
         self.controls.volumeChanged.connect(self._on_volume)
         self.controls.snapToggled.connect(self.router.set_snap)
         self.controls.settingsRequested.connect(self._on_settings)

@@ -34,13 +34,13 @@ BLOCK = 256
 # a test failing. Whether it is loud enough is for ears to decide, and when
 # the opening levels are raised these floors should be raised after them.
 # (Measured: the koto -23 for a slow sweep, -28 for a click and for a number
-# key, -14 for Space, which plucks all six strings at once; a slow sweep on
+# key, -14 for the 7 key, which plucks all six strings at once; a slow sweep on
 # the strings -43 and on the Bitstring -55.)
 FLOORS = {
     ("slow sweep", "modulokoto"): -27.0,
     ("click on a string", "modulokoto"): -32.0,
     ("the 4 key", "modulokoto"): -32.0,
-    ("Space, keyboard strumming", "modulokoto"): -18.0,
+    ("7, keyboard strumming", "modulokoto"): -18.0,
     ("slow sweep", "strings"): -48.0,
     ("slow sweep", "bitstring"): -59.0,
 }
@@ -125,11 +125,11 @@ def _number_key(win, clock, peak):
         QtCore.QEvent.KeyPress, QtCore.Qt.Key_4, QtCore.Qt.NoModifier, "4"))
 
 
-def _space(win, clock, peak):
-    """Space, with the keyboard strumming (the MOUSE_PITCH mode)."""
+def _strum_all_key(win, clock, peak):
+    """The 7 key, with the keyboard strumming (the MOUSE_PITCH mode): all six strings."""
     win.router.set_mode(Mode.MOUSE_PITCH)
     win.surface.keyPressEvent(QtGui.QKeyEvent(
-        QtCore.QEvent.KeyPress, QtCore.Qt.Key_Space, QtCore.Qt.NoModifier, " "))
+        QtCore.QEvent.KeyPress, QtCore.Qt.Key_7, QtCore.Qt.NoModifier, "7"))
 
 
 def measure(win):
@@ -169,7 +169,7 @@ def measure(win):
         heard.append(take("slow sweep", _slow_sweep))
         heard.append(take("click on a string", _click))
         heard.append(take("the 4 key", _number_key))
-        heard.append(take("Space, keyboard strumming", _space))
+        heard.append(take("7, keyboard strumming", _strum_all_key))
         router.set_mode(opening_mode)
         for synth in win.controls.synths:
             if synth != opening_synth:
@@ -191,7 +191,7 @@ def problems(heard, n_strings=6):
     expected = {"slow sweep": tuple(range(n_strings)),
                 "click on a string": (n_strings // 2,),
                 "the 4 key": (3,),
-                "Space, keyboard strumming": tuple(range(n_strings))}
+                "7, keyboard strumming": tuple(range(n_strings))}
     wrong = []
     for h in heard:
         what = f"{h.move} on {h.synth}"

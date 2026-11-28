@@ -56,6 +56,7 @@ class Role(Enum):
 
 
 # Which part of the key map (keymap.py) the keyboard plays from, by its role.
+# (The controls that are the same in every mode are found from any of them.)
 _CONTEXT = {Role.PITCH: km.PITCH, Role.STRUM: km.STRUM, Role.AUX: km.AUX}
 
 
@@ -80,6 +81,7 @@ class InputRouter:
         # Last vertical position (0..1) of each analog device, to detect a
         # string's line being crossed. None = no gesture in progress.
         self._last_y = {"mouse": None, "tablet": None}
+        self._snarling = False             # the snarl key is down
 
     # -- pitch options ----------------------------------------------------
     def set_snap(self, on: bool):
@@ -223,9 +225,24 @@ class InputRouter:
         action = self.keymap.action(_CONTEXT[self.role_of("keyboard")], key)
         if action is not None:
             self.do(action)
+        return action
 
     def key_released(self, key: str):
-        pass  # notes ring out and decay naturally; nothing to release yet
+        """A key came up. Notes ring out and die away by themselves, so only
+        a key that does something for as long as it is held (the snarl key)
+        has anything to end. Returns what the key is for, or None."""
+        action = self.keymap.action(_CONTEXT[self.role_of("keyboard")], key)
+        if action == "snarl":
+            self.release_held()
+        return action
+
+    def release_held(self):
+        """End whatever a held key was doing. Called when the key comes up,
+        and by the surface when it can no longer know that it has (the
+        window lost the keyboard while the key was down)."""
+        if self._snarling:
+            self._snarling = False
+            self.engine.snarl(False)
 
     def do(self, action):
         """Carry out one keyboard action from the key map."""
@@ -249,7 +266,13 @@ class InputRouter:
             for s in range(self.n):
                 self._fire_strum(s, 0.85, burst=False)
         elif action == "choke":
-            # DUAL_ANALOG: with both hands on analog devices the keyboard is
-            # the damping hand. On the Modulo Koto this is quantum
-            # evaporation, a terraced staircase release.
+            # The damping hand, in every mode. On the Modulo Koto this is
+            # quantum evaporation, a terraced staircase release. (Held, the
+            # same key mutes: the surface times that, see muteHeld there.)
             self.engine.damp_all()
+        elif action == "snarl":
+            # The koto snarls for as long as this key is held; key_released
+            # ends it.
+            if not self._snarling:
+                self._snarling = True
+                self.engine.snarl(True)

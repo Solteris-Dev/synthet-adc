@@ -35,7 +35,7 @@ BANK_TRIM_DB = {"bitstring": -6.0}
 # tests/test_core.py fails if any bank's hard playing reaches the knee.
 #
 # Two things do go past it. Five or six koto strings struck together from
-# the keys (Space strums all six) reach about 1.0 at full gain, 0.83 at the
+# the keys (7 strums all six in MOUSE_PITCH) reach about 1.0 at full gain, 0.83 at the
 # koto's resting gain: nothing thins them. (The same strum from the mouse
 # carries force, so it snarls, see modulokoto.py, and in a snarl one string
 # is heard at a time: a quarter of that. Before the snarl answered to force,

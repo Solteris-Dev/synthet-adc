@@ -200,7 +200,8 @@ class AudioEngine:
         # new bank can carry on from the old one (see _hand_over).
         self._last_chord = None            # (root, quality) of the last chord fretted
         self._warble_live = False
-        self._play_live = False            # Play, as the audio thread has been told
+        self._snarl_live = False           # the snarl key, as the audio thread knows it
+        self._play_live = False           # Play, as the audio thread has been told
         # Synth switches asked for (counted by the GUI thread) and carried
         # out (by the audio thread). While the two differ, the lanes are
         # already the next synth's but the bank is not, and the audio thread
@@ -496,6 +497,12 @@ class AudioEngine:
         instant for strings/bitstring, quantum evaporation for the koto)."""
         self._push("damp", None)
 
+    def snarl(self, on: bool):
+        """The snarl key went down (True) or came up. On the Modulo Koto the
+        strings snarl for as long as it is held (see hold_snarl there); the
+        other banks have no snarl and take no notice."""
+        self._push("snarl", bool(on))
+
     # -- transport --------------------------------------------------------
     def play(self, on: bool):
         """Start or stop the playhead. The flag on `automation` is there for
@@ -654,6 +661,8 @@ class AudioEngine:
         bank.set_bend(old.bend, glide=0.0)
         if hasattr(bank, "set_warble"):
             bank.set_warble(self._warble_live)
+        if hasattr(bank, "hold_snarl"):
+            bank.hold_snarl(self._snarl_live)      # the key may still be down
 
     def _lanes_are_this_banks(self):
         """Audio thread: whether the lanes belong to the bank that is
@@ -789,6 +798,10 @@ class AudioEngine:
                 elif kind == "damp":
                     if hasattr(self.synth, "damp_all"):
                         self.synth.damp_all()
+                elif kind == "snarl":
+                    self._snarl_live = bool(payload)
+                    if hasattr(self.synth, "hold_snarl"):
+                        self.synth.hold_snarl(payload)
         except queue.Empty:
             pass
 

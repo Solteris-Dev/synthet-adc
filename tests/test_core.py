@@ -640,6 +640,7 @@ class FakeEngine:
     def set_tuning(self, t): self.calls.append(("tuning", tuple(t)))
     def set_param(self, n, v): self.calls.append(("param", n, round(v, 2)))
     def damp_all(self): self.calls.append(("damp",))
+    def snarl(self, on): self.calls.append(("snarl", on))
 
 
 def test_input_matrix():
@@ -684,10 +685,14 @@ def test_keymap_is_the_one_table_the_keyboard_plays_from():
     # the keys the instrument has always had
     assert k.keys("root_") == list("ASDFGHJK") and k.keys("quality_") == list("QWERTY")
     assert k.keys("pluck_") == list("123456")
-    assert k.key("strum_all") == "Space" == k.key("choke")
+    assert k.key("strum_all") == "7" and k.key("choke") == "Space" and k.key("snarl") == "`"
     # typed characters and key names both find their action
     assert k.action(km.PITCH, "w") == "quality_min" == k.action(km.PITCH, "W")
-    assert k.action(km.STRUM, " ") == "strum_all" and k.action(km.AUX, "Space") == "choke"
+    assert k.action(km.STRUM, "7") == "strum_all" and k.action(km.PITCH, "7") is None
+    # The choke and the snarl key are the same in every mode.
+    for context in (km.PITCH, km.STRUM, km.AUX):
+        assert k.action(context, " ") == "choke" == k.action(context, "Space")
+        assert k.action(context, "`") == "snarl"
     assert k.action(km.PITCH, "9") is None and k.action(km.STRUM, "") is None
     # The number keys pluck in both modes where the keyboard is not damping:
     # as actions of their own, so each mode's can be given another key.
@@ -738,7 +743,37 @@ def test_keymap_is_the_one_table_the_keyboard_plays_from():
     k.reset()
     assert k.is_default()
     # every action belongs to a context that has a description
-    assert {c for _a, _l, c, _k in km.ACTIONS} == set(km.CONTEXTS)
+    assert {c for _a, _l, c, _k in km.ACTIONS} <= set(km.CONTEXTS)
+    assert set(km.POINTER) == set(km.CONTEXTS)
+
+    # A key for every mode is that control's in every mode. Given to a
+    # control of one mode, the two swap, if the key it gets back is free
+    # wherever it is used...
+    assert k.bind("root_1", "Space") == "choke"
+    assert k.key("choke") == "A" and k.action(km.STRUM, "a") == "choke"
+    assert k.action(km.PITCH, " ") == "root_1" and k.action(km.STRUM, " ") is None
+    k.reset()
+    # ...and if it is not, nothing changes and the reason is given.
+    try:
+        k.bind("pluck_1", "Space")          # the choke would get 1, which plucks elsewhere
+    except ValueError as exc:
+        assert "Space" in str(exc) and "1" in str(exc)
+    else:
+        raise AssertionError("a swap that leaves 1 with two jobs in MOUSE_STRUM went through")
+    assert k.is_default()
+    # Given a key that a control has in each mode, it displaces them all,
+    # and they take its old key.
+    assert k.bind("choke", "1") == "pick_1"
+    assert k.key("pick_1") == "Space" == k.key("pluck_1") and k.key("choke") == "1"
+    assert k.action(km.PITCH, "1") == "choke" == k.action(km.STRUM, "1")
+    k.reset()
+    # Keys saved before Space was the choke everywhere: the strum that had
+    # Space in one mode goes to its new key, and nothing else moves.
+    older = dict(km.DEFAULT_KEYS, strum_all="Space")
+    del older["snarl"]
+    assert km.KeyMap(older).is_default()
+    # A saved key that is now a control's in every mode loses it.
+    assert km.KeyMap({"root_1": "`"}).key("root_1") == "A"
 
     # The router plays from it.
     fe = FakeEngine()
@@ -771,6 +806,25 @@ def test_keymap_is_the_one_table_the_keyboard_plays_from():
     keys.bind("choke", "C")
     r.key_pressed(" "); r.key_pressed("c")
     assert fe.calls == [("damp",)]
+    # The choke and the snarl key work in every mode. The snarl lasts while
+    # its key is down: once on, once off, however the key repeats.
+    for mode in Mode:
+        r.set_mode(mode); fe.calls.clear()
+        assert r.key_pressed("c") == "choke" and r.key_released("c") == "choke"
+        assert r.key_pressed("`") == "snarl"
+        r.key_pressed("`")
+        assert r.key_released("`") == "snarl"
+        r.key_released("`")
+        assert fe.calls == [("damp",), ("snarl", True), ("snarl", False)], (mode, fe.calls)
+    r.key_pressed("`"); fe.calls.clear()
+    r.release_held(); r.release_held()           # the keyboard went elsewhere
+    assert fe.calls == [("snarl", False)]
+    # 7 strums all the strings while the keyboard plucks, and only then.
+    r.set_mode(Mode.MOUSE_PITCH); fe.calls.clear()
+    assert r.key_pressed("7") == "strum_all"
+    assert [c[1] for c in fe.calls if c[0] == "pluck"] == [0, 1, 2, 3, 4, 5]
+    r.set_mode(Mode.MOUSE_STRUM); fe.calls.clear()
+    assert r.key_pressed("7") is None and fe.calls == []
 
 
 def test_the_koto_snarls_for_a_forceful_pluck_and_for_nothing_else():
@@ -857,6 +911,93 @@ def test_the_koto_snarls_for_a_forceful_pluck_and_for_nothing_else():
     assert synth._shared_left == int(round(longest * sr))
     synth.pluck(3, 0.3)                                  # a soft note in a hard strum
     assert synth._shared_left == int(round(longest * sr)), "a soft pluck cut the snarl short"
+    # But never past its limit: one snarl lasts at most the longest time,
+    # counted from its start, however hard the playing goes on.
+    a_second = sr // block
+    for _ in range(a_second):
+        synth.render(block)
+    left = synth._shared_left
+    assert left == int(round(longest * sr)) - a_second * block
+    synth.pluck(4, 1.0)
+    assert synth._shared_left == left, "playing on hard kept the snarl going"
+    for b in range(int(longest * sr / block) + 2):       # hard plucks all the way
+        if synth._shared_left == 0:
+            break
+        if b % 10 == 0:
+            synth.pluck(b // 10 % 6, 1.0)
+        synth.render(block)
+    assert synth._shared_left == 0 and b * block <= left + block, \
+        "the snarl outlived its limit"
+    # Once it is over, the next forceful pluck starts a new one, whole.
+    synth.pluck(0, 1.0)
+    assert synth._shared_left == int(round(longest * sr))
+    # A short snarl that a harder pluck lengthens ends at the limit too.
+    synth = Koto(sr, n=6)
+    synth.pluck(0, Koto.SNARL_FROM)
+    for _ in range(20):                                  # 0.1 s into it
+        synth.render(block)
+    synth.pluck(1, 1.0)
+    assert synth._shared_left == int(round(longest * sr)) - 20 * block
+
+    # The snarl key: soft notes snarl for as long as it is held, with no
+    # limit, and open back into the chord when it is let go.
+    soft = [(k * 4, k, 0.6, False) for k in range(6)]
+    plain, _ = play(soft, 3.5, depth=0.0)
+    synth = Koto(sr, n=6)
+    out = []
+    for b in range(int(3.5 * sr / block)):
+        for when, string, velocity, burst in soft:
+            if when == b:
+                synth.pluck(string, velocity, burst=burst)
+        if b == 40:
+            synth.hold_snarl(True)
+        if b == 40 + int(2.5 * sr / block):              # held well past the limit
+            synth.hold_snarl(False)
+        out.append(synth.render(block))
+    held = np.concatenate(out)
+    assert np.array_equal(held[:40 * block], plain[:40 * block]), "it snarled before the key"
+    during = slice(41 * block, (40 + int(2.4 * sr / block)) * block)
+    assert loudness(held[during]) < 0.7 * loudness(plain[during])
+    assert share_above_2k(held[during]) > 5 * share_above_2k(plain[during])
+    late = slice(during.stop - sr // 4, during.stop)     # still snarling after 2 s
+    assert share_above_2k(held[late]) > 5 * share_above_2k(plain[late]), \
+        "the key's snarl ran out while the key was down"
+    assert synth._held_depth == 0.0 and not synth._snarl_held
+    after = slice(int(3.3 * sr), None)
+    assert np.allclose(held[after], plain[after], atol=2e-3), "the chord did not come back"
+
+    # Through the engine: the key reaches the bank, a bank swapped in while
+    # it is down (the mute puts in a silent copy) is told so, and a bank
+    # with no snarl takes no notice.
+    from synthet.audio_engine import AudioEngine, sd
+    orig = sd.OutputStream
+
+    class DummyStream:
+        def __init__(self, *a, **k): pass
+        def start(self): pass
+        def stop(self): pass
+        def close(self): pass
+
+    sd.OutputStream = DummyStream
+    try:
+        eng = AudioEngine(sr, block, 2, 6, synth="modulokoto")
+        out = np.zeros((block, 2), dtype=np.float32)
+        eng.snarl(True)
+        eng._callback(out, block, None, None)
+        assert eng.synth._snarl_held
+        first = eng.synth
+        eng.set_mute(True); eng.set_mute(False)
+        eng._callback(out, block, None, None)
+        assert eng.synth is not first and eng.synth._snarl_held, "the new bank lost the held key"
+        eng.snarl(False)
+        eng._callback(out, block, None, None)
+        assert not eng.synth._snarl_held
+        eng.set_synth("strings")
+        eng.snarl(True); eng.snarl(False)
+        eng._callback(out, block, None, None)                # nothing to do, and no error
+        assert eng.faults == 0
+    finally:
+        sd.OutputStream = orig
     # One string alone has no one to take turns with.
     alone, _ = play([(0, 2, 1.0, True)], 0.3)
     alone_plain, _ = play([(0, 2, 1.0, True)], 0.3, depth=0.0)
@@ -3116,7 +3257,7 @@ def test_limiter_leaves_hard_playing_alone():
                         f"{bank} at velocity {velocity} (force {force}): " \
                         f"peak {peak:.2f} reaches the limiter"
         # One thing does reach it: five or six koto strings struck together
-        # from the keys, as Space does (about 1.0 before the limiter at full
+        # from the keys, as 7 does (about 1.0 before the limiter at full
         # gain, 0.83 at the koto's resting gain). The limiter rounds those
         # peaks and the ceiling holds. A 3 dB cut to the koto would keep
         # them under the knee and would come off everything else it plays,

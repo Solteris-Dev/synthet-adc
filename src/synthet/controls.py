@@ -132,7 +132,11 @@ class ControlsDialog(QtWidgets.QDialog):
         if not km.can_bind(name):
             return self._refresh(f"{name} is kept for the app itself. Press another key "
                                  f"for: {km.LABEL_OF[action]}. Esc cancels.")
-        other = self.keymap.bind(action, name)
+        try:
+            other = self.keymap.bind(action, name)
+        except ValueError as exc:           # the swap is not possible: says why
+            return self._refresh(f"{exc} Or press another key for: "
+                                 f"{km.LABEL_OF[action]}. Esc cancels.")
         message = f"{km.LABEL_OF[action]}: {name}."
         if other is not None:
             message += (f" {km.LABEL_OF[other]} had that key and now has "

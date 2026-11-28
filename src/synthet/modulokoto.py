@@ -41,8 +41,9 @@ native to chip hardware):
 * **Single-wire pickup** — all six strings share one output wire, and a
   forceful pluck makes them take turns on it, 32 samples each: the **snarl**.
   The chord thins into a harsh hardware arpeggio and then opens out again.
-  It answers to the force of a pluck, lasts longer the harder the pluck, and
-  never starts from soft playing, keys or clicks (see `SNARL_FROM`).
+  It answers to the force of a pluck, lasts longer the harder the pluck up
+  to a limit, and never starts from soft playing, keys or clicks; the snarl
+  key holds it on by hand (see `SNARL_FROM`).
 * **The lattice remembers** (ghost memory) — cells beyond the current length
   are never erased; re-fretting longer pulls ghosts of old notes into the loop.
 
@@ -413,20 +414,29 @@ class ModuloKotoSynth:
     # The snarl: the strings share one pickup wire, and a forceful pluck
     # makes them take turns on it, so that only one string is heard at a
     # time. The sound thins and turns harsh, and then opens back into the
-    # chord. It answers to the force of a pluck and to nothing else: a pluck
-    # at SNARL_FROM or above starts it (or keeps it going), for a time that
-    # grows with the force from SNARL_SECONDS[0] at the threshold to
-    # SNARL_SECONDS[1] flat out, and it opens out over the last SNARL_FADE
-    # seconds. Softer plucks, and keys and clicks at any strength, never
-    # start it. (It used to start whenever a fifth string was ringing,
-    # however softly the notes were played, and last until strings died.)
+    # chord. Two things start it, and nothing else does:
+    #
+    # * The force of a pluck. A pluck at SNARL_FROM or above starts one, for
+    #   a time that grows with the force from SNARL_SECONDS[0] at the
+    #   threshold to SNARL_SECONDS[1] flat out. That longest time is also
+    #   the most any one snarl lasts, counted from its start: a harder pluck
+    #   while it runs can lengthen it up to there and no further, so playing
+    #   on hard does not keep it going. Once it is over, the next forceful
+    #   pluck starts a new one. Softer plucks, and keys and clicks at any
+    #   strength, never start one.
+    # * The snarl key (see hold_snarl): it snarls for as long as the key is
+    #   held, with no limit, whatever is being played.
+    #
+    # Either way it opens out over SNARL_FADE seconds at its end. (It used to
+    # start whenever a fifth string was ringing, however softly the notes
+    # were played, and last until strings died.)
     #
     # From the mouse, velocity is the strum's speed: all six strings crossed
     # in a tenth of a second is 0.45 and in 0.15 s it is 0.30; anything
-    # slower than about 0.18 s sits at the floor, 0.25. All three numbers
-    # are first guesses, to be set by ear.
+    # slower than about 0.18 s sits at the floor, 0.25. The numbers are first
+    # guesses, to be set by ear.
     SNARL_FROM = 0.4
-    SNARL_SECONDS = (0.3, 2.0)
+    SNARL_SECONDS = (0.3, 1.75)
     SNARL_FADE = 0.15
 
     def __init__(self, samplerate=48000, n=6, tuning=None):
@@ -446,9 +456,15 @@ class ModuloKotoSynth:
                                    #   s ≥ 0.995 closes the gate (immortal)
         # The snarl (see SNARL_FROM above). `flicker` is how deep it goes:
         # at 1 only the string whose turn it is is heard, at 0 there is no
-        # snarl at all. `_shared_left` is how many samples of it are left.
+        # snarl at all. `_shared_left` is how many samples are left of one
+        # that a pluck started, and `_shared_cap` how many until that one
+        # must be over. `_snarl_held` is the snarl key, and `_held_depth`
+        # its part of the depth, which falls away after the key is let go.
         self.flicker = 1.0
         self._shared_left = 0
+        self._shared_cap = 0
+        self._snarl_held = False
+        self._held_depth = 0.0
         self.pick_material = "square"    # or "noise" (the LFSR pick)
 
         # Warble (grafted from bitstring): chord-quality arpeggio flicker.
@@ -550,17 +566,29 @@ class ModuloKotoSynth:
             forceful_from=self.BURST_FROM if burst else None,
             burst_seconds=self.BURST_SECONDS)
         self._noise_off += 4097
-        # The snarl: this pluck's own force starts it or keeps it going.
+        # The snarl: this pluck's own force starts one, or lengthens the one
+        # under way as far as that one may still run.
         velocity = float(np.clip(velocity, 0.0, 1.0))
         if burst and velocity >= self.SNARL_FROM:
             shortest, longest = self.SNARL_SECONDS
             force = (velocity - self.SNARL_FROM) / max(1e-9, 1.0 - self.SNARL_FROM)
-            self._shared_left = max(self._shared_left, int(round(
-                (shortest + (longest - shortest) * force) * self.sr)))
+            wanted = int(round((shortest + (longest - shortest) * force) * self.sr))
+            if self._shared_left <= 0:                 # a new snarl
+                self._shared_cap = int(round(longest * self.sr))
+            self._shared_left = min(self._shared_cap, max(self._shared_left, wanted))
+
+    def hold_snarl(self, on: bool):
+        """The snarl key went down or came up. While it is down the strings
+        snarl, for as long as it is held and whatever is being played; when
+        it comes up the snarl opens out over SNARL_FADE seconds (unless one
+        that a pluck started is still running its time)."""
+        self._snarl_held = bool(on)
+        if self._snarl_held:
+            self._held_depth = 1.0
 
     def damp_all(self):
         """Choke: commanded evaporation on every ringing string. A snarl
-        ends with it: what is choked is the notes."""
+        that a pluck started ends with it: what is choked is the notes."""
         self._shared_left = 0
         for v in self.voices:
             if v.active:
@@ -577,22 +605,32 @@ class ModuloKotoSynth:
                 outs.append(o * np.float32(1.0 / M))
                 idxs.append(i)
         mix = np.zeros(frames, dtype=np.float32)
-        shared, self._shared_left = self._shared_left, max(0, self._shared_left - frames)
+        # Time passes for the snarl whether or not anything is ringing.
+        fade = max(1, int(self.SNARL_FADE * self.sr))
+        shared, held = self._shared_left, self._held_depth
+        self._shared_left = max(0, shared - frames)
+        self._shared_cap = max(0, self._shared_cap - frames)
+        if not self._snarl_held:
+            self._held_depth = max(0.0, held - frames / fade)
         if not outs:
             return mix
 
         # The snarl: while it lasts the ringing strings take turns on the
         # single pickup wire, a slot of 32 samples each, and the others are
-        # dimmed (to nothing at full depth). Over its last SNARL_FADE
-        # seconds the dimming eases off, so it opens into the chord instead
-        # of jumping back to it. One string alone has no one to share with.
-        if shared > 0 and len(outs) > 1 and self.flicker > 0.0:
-            fade = max(1, int(self.SNARL_FADE * self.sr))
+        # dimmed (to nothing at full depth). At its end the dimming eases
+        # off over SNARL_FADE seconds, so it opens into the chord instead of
+        # jumping back to it. One string alone has no one to share with.
+        if (shared > 0 or held > 0.0) and len(outs) > 1 and self.flicker > 0.0:
             for s in range(frames // _SLOT):
                 left = shared - s * _SLOT
-                if left <= 0:
-                    break
-                dim = np.float32(1.0 - self.flicker * min(1.0, left / fade))
+                depth = min(1.0, left / fade) if left > 0 else 0.0
+                if self._snarl_held:
+                    depth = 1.0
+                else:
+                    depth = max(depth, held - s * _SLOT / fade)
+                if depth <= 0.0:
+                    break                       # it only falls from here on
+                dim = np.float32(1.0 - self.flicker * depth)
                 owner = idxs[(self._slot0 + s) % len(idxs)]
                 a, b = s * _SLOT, (s + 1) * _SLOT
                 for i, o in zip(idxs, outs):

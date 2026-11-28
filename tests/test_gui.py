@@ -1145,10 +1145,57 @@ def test_keys_always_reach_the_instrument():
         combo.setFocusPolicy(QtCore.Qt.NoFocus)
         win.surface.setFocus()
         assert win.router.mode.name == "MOUSE_PITCH"
-        # Space strums; it does not press the button that was clicked last.
+        # 7 strums all the strings here.
         plucked.clear()
-        QTest.keyClick(win.focusWidget(), QtCore.Qt.Key_Space)
+        QTest.keyClick(win.focusWidget(), QtCore.Qt.Key_7)
         assert plucked == [0, 1, 2, 3, 4, 5] and not win.engine.muted
+        # Space chokes, in every mode. It does not press the button that was
+        # clicked last (Mute, above), and a tap of it does not mute.
+        from synthet.surfaces import MUTE_HOLD_SECONDS
+        s, hold = win.surface, win.surface._mute_hold
+        choked, snarled = [], []
+        win.engine.damp_all = lambda: choked.append(win.router.mode.name)
+        win.engine.snarl = lambda on: snarled.append(on)
+        for name in ("MOUSE_PITCH", "MOUSE_STRUM", "DUAL_ANALOG"):
+            win.router.set_mode(name)
+            plucked.clear()
+            QTest.keyClick(s, QtCore.Qt.Key_Space)
+            assert plucked == [], f"Space plucked in {name}"
+        assert choked == ["MOUSE_PITCH", "MOUSE_STRUM", "DUAL_ANALOG"]
+        assert not hold.isActive() and not win.engine.muted
+        # Held down, it mutes as Esc does at once: the choke first, then,
+        # with the key still down when the time is up, the kill switch.
+        assert abs(hold.interval() - MUTE_HOLD_SECONDS * 1000) < 1 and hold.isSingleShot()
+        QTest.keyPress(s, QtCore.Qt.Key_Space)
+        assert len(choked) == 4 and hold.isActive() and not win.engine.muted
+        hold.timeout.emit()                              # the time is up
+        assert win.engine.muted and win.controls.btnMute.isChecked()
+        QTest.keyRelease(s, QtCore.Qt.Key_Space)
+        assert win.engine.muted and not hold.isActive(), "letting go lifted the mute"
+        win.controls.btnMute.toggle()                    # as Esc or the button would
+        assert not win.engine.muted
+        # Let go in time, or with the keyboard gone elsewhere, it does not.
+        QTest.keyPress(s, QtCore.Qt.Key_Space)
+        s.focusOutEvent(QtGui.QFocusEvent(QtCore.QEvent.FocusOut))
+        assert not hold.isActive() and not win.engine.muted
+        QTest.keyRelease(s, QtCore.Qt.Key_Space)
+        # The snarl key snarls for as long as it is down, in every mode, and
+        # is let go of if the keyboard goes elsewhere while it is down.
+        for name in ("DUAL_ANALOG", "MOUSE_STRUM", "MOUSE_PITCH"):
+            win.router.set_mode(name)
+            del snarled[:]
+            QTest.keyPress(s, QtCore.Qt.Key_QuoteLeft)
+            assert snarled == [True], (name, snarled)
+            QTest.keyRelease(s, QtCore.Qt.Key_QuoteLeft)
+            assert snarled == [True, False], (name, snarled)
+        QTest.keyPress(s, QtCore.Qt.Key_QuoteLeft)
+        s.focusOutEvent(QtGui.QFocusEvent(QtCore.QEvent.FocusOut))
+        assert snarled == [True, False, True, False]
+        QTest.keyRelease(s, QtCore.Qt.Key_QuoteLeft)
+        assert snarled == [True, False, True, False], "let go of twice"
+        del win.engine.damp_all, win.engine.snarl
+        plucked.clear()
+        assert win.router.mode.name == "MOUSE_PITCH"
         # Tab is not a key to play with, and does not move the keyboard away.
         assert not km.can_bind("Tab") and not km.can_bind("Backtab")
         QTest.keyClick(win.surface, QtCore.Qt.Key_Tab)
@@ -1688,7 +1735,7 @@ def test_a_newcomers_first_moves_are_heard():
         heard = firstsound.measure(win)
         assert not firstsound.problems(heard), firstsound.problems(heard)
         assert [h.move for h in heard if h.synth == win.engine.synth_name] == [
-            "slow sweep", "click on a string", "the 4 key", "Space, keyboard strumming"]
+            "slow sweep", "click on a string", "the 4 key", "7, keyboard strumming"]
         assert {h.synth for h in heard} == set(win.engine.SYNTHS), "every synth is played"
         assert all((h.move, h.synth) in firstsound.FLOORS for h in heard), \
             "a move is measured and held to nothing"

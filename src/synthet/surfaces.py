@@ -55,15 +55,28 @@ SYNTH_COLOR = QtGui.QColor(214, 214, 228)
 # play surface sideways, so there is no way to hover from one string to a
 # distant one without strumming those in between. A strip at each side is
 # then kept free of strings: moving through it plucks nothing.
+# How long the choke key has to stay down before it mutes as Esc does. Long
+# enough that a choke played in time never mutes by accident.
+MUTE_HOLD_SECONDS = 0.6
+
 REST_FRACTION = 0.08            # of the surface's width, each side
 REST_MIN, REST_MAX = 56, 160    # pixels
 
 
 class PerformanceSurface(QtWidgets.QWidget):
+    # The choke key has been held down for MUTE_HOLD_SECONDS: the app mutes,
+    # as it does for Esc. (The choke itself was done when the key went down.)
+    muteHeld = QtCore.Signal()
+
     def __init__(self, router, n_strings=6, parent=None):
         super().__init__(parent)
         self.router = router
         self.n = n_strings
+        self._mute_hold = QtCore.QTimer(self)
+        self._mute_hold.setSingleShot(True)
+        self._mute_hold.setInterval(int(MUTE_HOLD_SECONDS * 1000))
+        self._mute_hold.timeout.connect(self.muteHeld.emit)
+        self._snarl_scan = 0            # the physical key that is snarling, if known
         # Small enough to fit a half- or quarter-screen tile; below its
         # minimum a window's panels are drawn over one another.
         self.setMinimumSize(480, 180)
@@ -327,12 +340,33 @@ class PerformanceSurface(QtWidgets.QWidget):
     def keyPressEvent(self, ev):
         if ev.isAutoRepeat():
             return
-        self.router.key_pressed(key_name(ev))
+        action = self.router.key_pressed(key_name(ev))
+        if action == "choke":
+            self._mute_hold.start()         # still down when it runs out: mute
+        elif action == "snarl":
+            self._snarl_scan = ev.nativeScanCode()
 
     def keyReleaseEvent(self, ev):
         if ev.isAutoRepeat():
             return
-        self.router.key_released(key_name(ev))
+        action = self.router.key_released(key_name(ev))
+        if action == "choke":
+            self._mute_hold.stop()
+        elif action == "snarl":
+            self._snarl_scan = 0
+        elif self._snarl_scan and ev.nativeScanCode() == self._snarl_scan:
+            # The same key, though it no longer types the same character
+            # (Shift went down meanwhile, and ` became ~): it has come up.
+            self.router.release_held()
+            self._snarl_scan = 0
+
+    def focusOutEvent(self, ev):
+        # A key that is down when the keyboard goes elsewhere is never seen
+        # coming up: let go of it here.
+        self._mute_hold.stop()
+        self.router.release_held()
+        self._snarl_scan = 0
+        super().focusOutEvent(ev)
 
     # -- painting ---------------------------------------------------------
     def paintEvent(self, ev):
@@ -1135,8 +1169,9 @@ def _mode_hint(mode: Mode, keymap) -> str:
         hint = (f"Drag left↔right to bend · right-click resets · pluck: {keys('pluck_')} · "
                 f"strum all: {keys('strum_all')}")
     else:
-        hint = f"Tablet frets pitch · mouse strums · {keys('choke')} chokes the strings"
-    return hint + " · F1: all controls"
+        hint = "Tablet frets pitch · mouse strums"
+    return (hint + f" · choke: {keys('choke')} (hold: mute) · snarl: {keys('snarl')}"
+            " · F1: all controls")
 
 
 _NOT_A_KEY = (QtCore.Qt.Key_Shift, QtCore.Qt.Key_Control, QtCore.Qt.Key_Alt,
