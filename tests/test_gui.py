@@ -1193,7 +1193,78 @@ def test_keys_always_reach_the_instrument():
         assert snarled == [True, False, True, False]
         QTest.keyRelease(s, QtCore.Qt.Key_QuoteLeft)
         assert snarled == [True, False, True, False], "let go of twice"
-        del win.engine.damp_all, win.engine.snarl
+        # Shift, held: only the snarl key snarls. The engine is told when
+        # Shift goes down and comes up, and from the mouse too (it may have
+        # gone down while another window had the keyboard).
+        by_hand = []
+        win.engine.snarl_by_hand = lambda on: by_hand.append(on)
+        shift = QtCore.Qt.ShiftModifier
+        QTest.keyPress(s, QtCore.Qt.Key_Shift)
+        assert by_hand == [True] and win.router.snarl_is_by_hand
+        QTest.keyRelease(s, QtCore.Qt.Key_Shift)
+        assert by_hand == [True, False] and not win.router.snarl_is_by_hand
+        # With it down the keys play as they do without it, though they type
+        # something else: ~ is the snarl key, ! plucks string 1, Space chokes.
+        # (QTest presses Shift itself before a key sent with it, and lets go
+        # of it after: so Shift goes down and up around each of these.)
+        del snarled[:], choked[:], by_hand[:]
+        plucked.clear()
+        QTest.keyPress(s, QtCore.Qt.Key_AsciiTilde, shift)
+        assert by_hand == [True] and snarled == [True], "Shift and the snarl key did not snarl"
+        QTest.keyRelease(s, QtCore.Qt.Key_AsciiTilde, shift)
+        assert snarled == [True, False] and by_hand == [True, False]
+        QTest.keyClick(s, QtCore.Qt.Key_Exclam, shift)
+        QTest.keyClick(s, QtCore.Qt.Key_Ampersand, shift)          # 7: all six
+        assert plucked == [0, 0, 1, 2, 3, 4, 5], plucked
+        QTest.keyClick(s, QtCore.Qt.Key_Space, shift)
+        assert len(choked) == 1 and not hold.isActive()
+        assert by_hand == [True, False] * 4
+        # A key whose Shift character has a job of its own keeps that job.
+        win.router.keymap.bind("pluck_2", "!")
+        plucked.clear()
+        QTest.keyClick(s, QtCore.Qt.Key_Exclam, shift)
+        assert plucked == [1]
+        win.router.keymap.reset()
+        # The strings panel shows it: with Shift down the background and the
+        # strings change colour (eased in over a few frames), and go back.
+        def colours():
+            picture = s.grab().toImage()
+            row = s._string_rows()[2]
+            return (picture.pixelColor(s.width() // 2, row - 10).getRgb()[:3],
+                    picture.pixelColor(s.width() // 2, row).getRgb()[:3])
+
+        s.rest_strips = False
+        win.router.set_mode("MOUSE_STRUM")       # no pitch grid under the sample points
+        for _ in range(60):                      # the glow of the plucks above dies away
+            s._tick()
+        plain = colours()
+        QTest.keyPress(s, QtCore.Qt.Key_Shift)
+        for _ in range(40):
+            s._tick()
+        held_colours = colours()
+        assert held_colours[0] != plain[0], "the background does not show Shift"
+        assert held_colours[1] != plain[1], "the strings do not show Shift"
+        QTest.keyRelease(s, QtCore.Qt.Key_Shift)
+        for _ in range(40):
+            s._tick()
+        assert colours() == plain, "the panel did not go back when Shift came up"
+        s.rest_strips = None
+        win.router.set_mode("MOUSE_PITCH")
+        del by_hand[:]
+        # From the mouse, and let go of when the keyboard goes elsewhere.
+        del by_hand[:]
+        at = QtCore.QPointF(5, 5)
+        s.mouseMoveEvent(QtGui.QMouseEvent(QtCore.QEvent.MouseMove, at, at, QtCore.Qt.NoButton,
+                                           QtCore.Qt.NoButton, shift))
+        assert by_hand == [True]
+        s.focusOutEvent(QtGui.QFocusEvent(QtCore.QEvent.FocusOut))
+        assert by_hand == [True, False]
+        s.mouseMoveEvent(QtGui.QMouseEvent(QtCore.QEvent.MouseMove, at, at, QtCore.Qt.NoButton,
+                                           QtCore.Qt.NoButton, QtCore.Qt.NoModifier))
+        assert by_hand == [True, False]
+        from synthet import keymap as keys_table
+        assert any("Shift" in key for key, _what in keys_table.FIXED_KEYS)
+        del win.engine.damp_all, win.engine.snarl, win.engine.snarl_by_hand
         plucked.clear()
         assert win.router.mode.name == "MOUSE_PITCH"
         # Tab is not a key to play with, and does not move the keyboard away.

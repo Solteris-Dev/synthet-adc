@@ -14,7 +14,7 @@ import time
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from .input_router import Mode, Role
-from .keymap import typed_key
+from .keymap import UNSHIFTED, typed_key
 from .levels import DEFAULT_MASTER_PERCENT, master_db
 from .synth import midi_to_hz  # noqa: F401  (handy for future string labels)
 
@@ -77,6 +77,7 @@ class PerformanceSurface(QtWidgets.QWidget):
         self._mute_hold.setInterval(int(MUTE_HOLD_SECONDS * 1000))
         self._mute_hold.timeout.connect(self.muteHeld.emit)
         self._snarl_scan = 0            # the physical key that is snarling, if known
+        self._plain_name = {}           # physical key -> its name without Shift
         # Small enough to fit a half- or quarter-screen tile; below its
         # minimum a window's panels are drawn over one another.
         self.setMinimumSize(480, 180)
@@ -85,6 +86,7 @@ class PerformanceSurface(QtWidgets.QWidget):
         self.setFocusPolicy(QtCore.Qt.StrongFocus)
 
         self._flash = [0.0] * n_strings          # per-string decaying highlight
+        self._hand = 0.0                         # 0..1: how far into the Shift look
         self._pitch_label = ""
         self._cursor_nx = 0.5                     # last mouse x (for the pitch marker)
         self._last = {"mouse": None, "tablet": None}   # (x, y, t) per device
@@ -120,7 +122,15 @@ class PerformanceSurface(QtWidgets.QWidget):
         self._pitch_label = label
 
     def _tick(self):
-        self._flash = [max(0.0, f - 0.06) for f in self._flash]
+        # With Shift down (only the snarl key snarls) the panel changes
+        # colour, eased in and out over a few frames, and a plucked string's
+        # glow lingers twice as long.
+        by_hand = self.router.snarl_is_by_hand
+        self._hand += ((1.0 if by_hand else 0.0) - self._hand) * 0.3
+        if abs(self._hand - (1.0 if by_hand else 0.0)) < 0.01:
+            self._hand = 1.0 if by_hand else 0.0
+        fall = 0.03 if by_hand else 0.06
+        self._flash = [max(0.0, f - fall) for f in self._flash]
         self.update()
 
     # -- rest strips ------------------------------------------------------
@@ -272,6 +282,7 @@ class PerformanceSurface(QtWidgets.QWidget):
 
     def mouseMoveEvent(self, ev):
         self._last_device = "mouse"
+        self._shift(ev)                 # Shift may have gone down elsewhere
         self._cursor_nx = ev.position().x() / max(1, self.width())
         # Strumming can respond to a bare hover (running the cursor across the
         # strings plucks them) — toggleable in Settings. When hover-strum is
@@ -305,6 +316,7 @@ class PerformanceSurface(QtWidgets.QWidget):
 
     def mousePressEvent(self, ev):
         self.setFocus()
+        self._shift(ev)
         self._cursor_nx = ev.position().x() / max(1, self.width())
         if ev.button() == QtCore.Qt.LeftButton:
             self._last["mouse"] = None
@@ -337,10 +349,33 @@ class PerformanceSurface(QtWidgets.QWidget):
         ev.accept()
 
     # -- keyboard handling ------------------------------------------------
+    def _shift(self, ev):
+        """Note from any event whether Shift is down. While it is, only the
+        snarl key snarls (see InputRouter.snarl_by_hand)."""
+        self.router.snarl_by_hand(bool(ev.modifiers() & QtCore.Qt.ShiftModifier))
+
+    def _played_key(self, ev):
+        """The key in a key event as the instrument plays it. Shift is a
+        control here, not a way to type, so a key means the same with Shift
+        down as without: the snarl key is still the snarl key though it then
+        types ~, and 1 still plucks though it types !. (Unless what it types
+        with Shift has been given a job of its own.)"""
+        name, scan = key_name(ev), ev.nativeScanCode()
+        if not ev.modifiers() & QtCore.Qt.ShiftModifier:
+            if scan and name:
+                self._plain_name[scan] = name   # which key this is, for later
+            return name
+        if self.router.knows(name):
+            return name
+        return self._plain_name.get(scan) or UNSHIFTED.get(name, name)
+
     def keyPressEvent(self, ev):
         if ev.isAutoRepeat():
             return
-        action = self.router.key_pressed(key_name(ev))
+        if ev.key() == QtCore.Qt.Key_Shift:
+            return self.router.snarl_by_hand(True)
+        self._shift(ev)
+        action = self.router.key_pressed(self._played_key(ev))
         if action == "choke":
             self._mute_hold.start()         # still down when it runs out: mute
         elif action == "snarl":
@@ -349,7 +384,9 @@ class PerformanceSurface(QtWidgets.QWidget):
     def keyReleaseEvent(self, ev):
         if ev.isAutoRepeat():
             return
-        action = self.router.key_released(key_name(ev))
+        if ev.key() == QtCore.Qt.Key_Shift:
+            return self.router.snarl_by_hand(False)
+        action = self.router.key_released(self._played_key(ev))
         if action == "choke":
             self._mute_hold.stop()
         elif action == "snarl":
@@ -365,6 +402,7 @@ class PerformanceSurface(QtWidgets.QWidget):
         # coming up: let go of it here.
         self._mute_hold.stop()
         self.router.release_held()
+        self.router.snarl_by_hand(False)
         self._snarl_scan = 0
         super().focusOutEvent(ev)
 
@@ -372,7 +410,13 @@ class PerformanceSurface(QtWidgets.QWidget):
     def paintEvent(self, ev):
         p = QtGui.QPainter(self)
         r = self.rect()
-        p.fillRect(r, QtGui.QColor(16, 16, 20))
+        hand = self._hand                # 0 = as usual, 1 = Shift is down
+
+        def blend(usual, with_shift):
+            return QtGui.QColor(*(int(round(a + (b - a) * hand))
+                                  for a, b in zip(usual, with_shift)))
+
+        p.fillRect(r, blend((16, 16, 20), (30, 17, 36)))
         f = p.font(); f.setPointSize(10); p.setFont(f)
         small = QtGui.QFont(f); small.setPointSize(9)
         readout_y, hint_y = self._text_lines(p.fontMetrics(), QtGui.QFontMetrics(small))
@@ -386,7 +430,7 @@ class PerformanceSurface(QtWidgets.QWidget):
         rest = self.rest_width()
         left, right = self._strings_span()
         if rest:
-            shade = QtGui.QColor(24, 24, 31)
+            shade = blend((24, 24, 31), (40, 25, 48))
             p.fillRect(QtCore.QRect(0, 0, rest, r.height()), shade)
             p.fillRect(QtCore.QRect(right, 0, r.width() - right, r.height()), shade)
 
@@ -394,7 +438,9 @@ class PerformanceSurface(QtWidgets.QWidget):
             y = r.top() + row
             glow = self._flash[i]
             base = 70 + int(120 * glow)
-            pen = QtGui.QPen(QtGui.QColor(base, base, min(255, base + 40)),
+            # Blue-grey as usual; amber while Shift is down.
+            pen = QtGui.QPen(blend((base, base, min(255, base + 40)),
+                                   (min(255, base + 65), base + 5, max(0, base - 35))),
                              1 + 2 * glow)
             p.setPen(pen)
             p.drawLine(left, y, right, y)

@@ -419,7 +419,7 @@ class ModuloKotoSynth:
     # * The force of a pluck. A pluck at SNARL_FROM or above starts one, for
     #   a time that grows with the force from SNARL_SECONDS[0] at the
     #   threshold to SNARL_SECONDS[1] flat out. That longest time is also
-    #   the most any one snarl lasts, counted from its start: a harder pluck
+    #   the limit of any one snarl, counted from its start: a harder pluck
     #   while it runs can lengthen it up to there and no further, so playing
     #   on hard does not keep it going. Once it is over, the next forceful
     #   pluck starts a new one. Softer plucks, and keys and clicks at any
@@ -427,9 +427,22 @@ class ModuloKotoSynth:
     # * The snarl key (see hold_snarl): it snarls for as long as the key is
     #   held, with no limit, whatever is being played.
     #
-    # Either way it opens out over SNARL_FADE seconds at its end. (It used to
-    # start whenever a fifth string was ringing, however softly the notes
-    # were played, and last until strings died.)
+    # Either way it opens out over SNARL_FADE seconds at its end.
+    #
+    # Where a snarl reaches its limit while the playing goes on, it does not
+    # open out on the clock, which would land anywhere in the rhythm: it
+    # holds on for the next pluck and opens out on that, so the opening
+    # falls on a note. "The playing goes on" means a pluck within the last
+    # SNARL_WAIT seconds, and it holds on for at most SNARL_WAIT more; with
+    # nobody playing it ends on time. The pluck it ends on, and those that
+    # follow while it opens out, start nothing: a hard strum that ends a
+    # snarl is heard whole, and the next one starts the next snarl.
+    #
+    # With snarl_by_hand on (Shift held, in the app) the first of the two is
+    # switched off: nothing but the key snarls, however hard the playing.
+    #
+    # (It used to start whenever a fifth string was ringing, however softly
+    # the notes were played, and last until strings died.)
     #
     # From the mouse, velocity is the strum's speed: all six strings crossed
     # in a tenth of a second is 0.45 and in 0.15 s it is 0.30; anything
@@ -438,6 +451,7 @@ class ModuloKotoSynth:
     SNARL_FROM = 0.4
     SNARL_SECONDS = (0.3, 1.75)
     SNARL_FADE = 0.15
+    SNARL_WAIT = 0.5
 
     def __init__(self, samplerate=48000, n=6, tuning=None):
         self.sr = samplerate
@@ -465,6 +479,15 @@ class ModuloKotoSynth:
         self._shared_cap = 0
         self._snarl_held = False
         self._held_depth = 0.0
+        # At its limit: `_wait_left` is how long it still holds on for a
+        # pluck to end on (the limit itself is SNARL_WAIT before that runs
+        # out), `_closing` that it is ending and can no longer be lengthened,
+        # `_since_pluck` how long ago the last pluck was. `_by_hand`: only
+        # the key snarls.
+        self._wait_left = 0
+        self._closing = False
+        self._since_pluck = 1 << 30
+        self._by_hand = False
         self.pick_material = "square"    # or "noise" (the LFSR pick)
 
         # Warble (grafted from bitstring): chord-quality arpeggio flicker.
@@ -566,10 +589,15 @@ class ModuloKotoSynth:
             forceful_from=self.BURST_FROM if burst else None,
             burst_seconds=self.BURST_SECONDS)
         self._noise_off += 4097
+        # A snarl holding on at its limit ends on the first pluck after it.
+        if 0 < self._wait_left <= int(self.SNARL_WAIT * self.sr):
+            self._wait_left = 0
+        self._since_pluck = 0
         # The snarl: this pluck's own force starts one, or lengthens the one
-        # under way as far as that one may still run.
+        # under way as far as that one may still run. Not one that is ending
+        # at its limit, and not while only the key may snarl.
         velocity = float(np.clip(velocity, 0.0, 1.0))
-        if burst and velocity >= self.SNARL_FROM:
+        if burst and velocity >= self.SNARL_FROM and not self._closing and not self._by_hand:
             shortest, longest = self.SNARL_SECONDS
             force = (velocity - self.SNARL_FROM) / max(1e-9, 1.0 - self.SNARL_FROM)
             wanted = int(round((shortest + (longest - shortest) * force) * self.sr))
@@ -586,10 +614,22 @@ class ModuloKotoSynth:
         if self._snarl_held:
             self._held_depth = 1.0
 
+    def snarl_by_hand(self, on: bool):
+        """Leave the snarl to the key alone (True), or let the force of a
+        pluck start it again (False). Switched on while a pluck's snarl is
+        running, that snarl opens out at once."""
+        self._by_hand = bool(on)
+        if self._by_hand and self._shared_left > 0:
+            self._shared_left = min(self._shared_left, max(1, int(self.SNARL_FADE * self.sr)))
+            self._wait_left = 0
+            self._closing = True
+
     def damp_all(self):
         """Choke: commanded evaporation on every ringing string. A snarl
         that a pluck started ends with it: what is choked is the notes."""
         self._shared_left = 0
+        self._wait_left = 0
+        self._closing = False
         for v in self.voices:
             if v.active:
                 v.damp()
@@ -607,9 +647,23 @@ class ModuloKotoSynth:
         mix = np.zeros(frames, dtype=np.float32)
         # Time passes for the snarl whether or not anything is ringing.
         fade = max(1, int(self.SNARL_FADE * self.sr))
+        wait = int(self.SNARL_WAIT * self.sr)
         shared, held = self._shared_left, self._held_depth
-        self._shared_left = max(0, shared - frames)
+        # About to open out because it has reached its limit, with the
+        # playing still going on: hold on for the next pluck instead.
+        if (0 < shared <= fade and shared >= self._shared_cap and not self._closing
+                and self._since_pluck <= wait):
+            self._closing = True
+            self._wait_left = shared + wait        # the limit is `shared` away
+        waiting = self._wait_left > 0
+        if waiting:
+            self._wait_left = max(0, self._wait_left - frames)
+        else:
+            self._shared_left = max(0, shared - frames)
+            if self._shared_left == 0:
+                self._closing = False
         self._shared_cap = max(0, self._shared_cap - frames)
+        self._since_pluck = min(1 << 30, self._since_pluck + frames)
         if not self._snarl_held:
             self._held_depth = max(0.0, held - frames / fade)
         if not outs:
@@ -624,6 +678,8 @@ class ModuloKotoSynth:
             for s in range(frames // _SLOT):
                 left = shared - s * _SLOT
                 depth = min(1.0, left / fade) if left > 0 else 0.0
+                if waiting and shared > 0:
+                    depth = 1.0                 # holding on: not opening out yet
                 if self._snarl_held:
                     depth = 1.0
                 else:

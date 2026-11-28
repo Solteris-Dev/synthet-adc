@@ -641,6 +641,7 @@ class FakeEngine:
     def set_param(self, n, v): self.calls.append(("param", n, round(v, 2)))
     def damp_all(self): self.calls.append(("damp",))
     def snarl(self, on): self.calls.append(("snarl", on))
+    def snarl_by_hand(self, on): self.calls.append(("by hand", on))
 
 
 def test_input_matrix():
@@ -819,6 +820,12 @@ def test_keymap_is_the_one_table_the_keyboard_plays_from():
     r.key_pressed("`"); fe.calls.clear()
     r.release_held(); r.release_held()           # the keyboard went elsewhere
     assert fe.calls == [("snarl", False)]
+    # Shift: told to the engine when it changes, and only then.
+    fe.calls.clear()
+    r.snarl_by_hand(True); r.snarl_by_hand(True); r.snarl_by_hand(False); r.snarl_by_hand(False)
+    assert fe.calls == [("by hand", True), ("by hand", False)]
+    assert r.knows("`") and r.knows("c") and not r.knows("~")
+    assert km.UNSHIFTED["~"] == "`" and km.UNSHIFTED["!"] == "1" and km.UNSHIFTED["&"] == "7"
     # 7 strums all the strings while the keyboard plucks, and only then.
     r.set_mode(Mode.MOUSE_PITCH); fe.calls.clear()
     assert r.key_pressed("7") == "strum_all"
@@ -920,17 +927,46 @@ def test_the_koto_snarls_for_a_forceful_pluck_and_for_nothing_else():
     assert left == int(round(longest * sr)) - a_second * block
     synth.pluck(4, 1.0)
     assert synth._shared_left == left, "playing on hard kept the snarl going"
-    for b in range(int(longest * sr / block) + 2):       # hard plucks all the way
+    # With the playing going on, it does not open out on the clock, which
+    # would land anywhere in the rhythm: it holds on for the first pluck
+    # after its limit and opens out on that one.
+    fade, wait = int(Koto.SNARL_FADE * sr), int(Koto.SNARL_WAIT * sr)
+    every = max(2, int(0.6 * wait / block))              # a pluck this often: steady playing
+    limit = left                                         # samples from here to the limit
+    ended_on = None
+    for b in range((limit + wait + fade) // block + 4):
         if synth._shared_left == 0:
             break
-        if b % 10 == 0:
-            synth.pluck(b // 10 % 6, 1.0)
+        if b % every == 0:
+            waiting = synth._wait_left > 0
+            synth.pluck(b // every % 6, 1.0)
+            if waiting and synth._wait_left == 0:
+                ended_on = b * block                     # this pluck ended it
         synth.render(block)
-    assert synth._shared_left == 0 and b * block <= left + block, \
-        "the snarl outlived its limit"
-    # Once it is over, the next forceful pluck starts a new one, whole.
+    assert synth._shared_left == 0, "the snarl never ended"
+    assert ended_on is not None and limit <= ended_on <= limit + every * block, \
+        f"the snarl ended on a pluck at {ended_on}, with its limit at {limit}"
+    assert b * block <= ended_on + fade + 2 * block, "and opens out over the fade from there"
+    # The pluck it ended on started nothing, nor did any while it opened
+    # out. Once it is over, the next forceful pluck starts a new one, whole.
     synth.pluck(0, 1.0)
     assert synth._shared_left == int(round(longest * sr))
+    # With nobody playing it ends on time, and no pluck is waited for.
+    for _ in range(int(longest * sr / block) + 1):
+        synth.render(block)
+    assert synth._shared_left == 0 and synth._wait_left == 0
+    # If the playing stops just as it holds on, it gives up after the wait.
+    synth.pluck(0, 1.0)
+    quiet_from = (int(round(longest * sr)) - fade) // block - 2
+    for b in range((int(longest * sr) + wait + fade) // block + 4):
+        if synth._shared_left == 0:
+            break
+        if b == quiet_from:
+            synth.pluck(1, 0.3)                          # the last note played, a soft one
+        synth.render(block)
+    assert synth._shared_left == 0
+    assert int(longest * sr) + wait <= b * block <= int(longest * sr) + wait + fade + 2 * block, \
+        "it should have held on a little past its limit, and then let go"
     # A short snarl that a harder pluck lengthens ends at the limit too.
     synth = Koto(sr, n=6)
     synth.pluck(0, Koto.SNARL_FROM)
@@ -966,6 +1002,29 @@ def test_the_koto_snarls_for_a_forceful_pluck_and_for_nothing_else():
     after = slice(int(3.3 * sr), None)
     assert np.allclose(held[after], plain[after], atol=2e-3), "the chord did not come back"
 
+    # Only the key (Shift held, in the app): the force of a pluck starts
+    # nothing, a snarl under way opens out at once, and the key still works.
+    synth = Koto(sr, n=6)
+    synth.snarl_by_hand(True)
+    synth.pluck(0, 1.0); synth.pluck(1, 1.0)
+    assert synth._shared_left == 0, "a hard pluck snarled with only the key allowed"
+    synth.hold_snarl(True)
+    assert synth._snarl_held and synth._held_depth == 1.0
+    synth.hold_snarl(False)
+    synth.snarl_by_hand(False)
+    synth.pluck(2, 1.0)
+    assert synth._shared_left == int(round(longest * sr))
+    synth.snarl_by_hand(True)
+    assert 0 < synth._shared_left <= fade, "the snarl under way did not open out"
+    synth.pluck(3, 1.0)
+    assert synth._shared_left <= fade
+    for _ in range(fade // block + 2):
+        synth.render(block)
+    assert synth._shared_left == 0
+    synth.snarl_by_hand(False)
+    synth.pluck(4, 1.0)
+    assert synth._shared_left == int(round(longest * sr)), "the force of a pluck is back"
+
     # Through the engine: the key reaches the bank, a bank swapped in while
     # it is down (the mute puts in a silent copy) is told so, and a bank
     # with no snarl takes no notice.
@@ -992,8 +1051,17 @@ def test_the_koto_snarls_for_a_forceful_pluck_and_for_nothing_else():
         eng.snarl(False)
         eng._callback(out, block, None, None)
         assert not eng.synth._snarl_held
+        eng.snarl_by_hand(True)
+        eng._callback(out, block, None, None)
+        assert eng.synth._by_hand
+        eng.set_mute(True); eng.set_mute(False)
+        eng._callback(out, block, None, None)
+        assert eng.synth._by_hand, "the new bank lost Shift"
+        eng.snarl_by_hand(False)
+        eng._callback(out, block, None, None)
+        assert not eng.synth._by_hand
         eng.set_synth("strings")
-        eng.snarl(True); eng.snarl(False)
+        eng.snarl(True); eng.snarl(False); eng.snarl_by_hand(True); eng.snarl_by_hand(False)
         eng._callback(out, block, None, None)                # nothing to do, and no error
         assert eng.faults == 0
     finally:

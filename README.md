@@ -201,7 +201,7 @@ direct cause of a chip-native sound:
 | The only friction is **truncation-toward-zero** at the bridge — a narrow gate touching 1 cell in K per pass (K = the sustain lane, a 2-bit register: 2/4/8/closed) | terraced, digit-dependent decay: two identical notes die slightly differently; longer strings ring longer; at sustain = 1 the gate closes and rounding **freezes the wave into an immortal drone** |
 | **The existence threshold**: motion under one quantum does not exist | notes never fade out — they gate off hard, like a chip channel |
 | Space is gridded and the world clock is slow: pitch = sr/(H·(L+0.5)), integer L; the pickup holds values between ticks (ZOH) | the exact NES period-register pitch grid (machine temperament up high); bends **zipper** in integer steps; alias shimmer on high notes |
-| One **multiplexed pickup** wire for six strings: a forceful pluck (velocity ≥ 0.4, about all six strings crossed in a tenth of a second) makes the ringing strings take turns on it, 32 samples each | the **snarl**: the chord thins into a harsh hardware arpeggio, for 0.3 s just over the threshold up to 1.75 s flat out, then opens back into the chord. 1.75 s is the most one snarl lasts, however hard the playing goes on; the next forceful pluck after it starts a new one. Soft playing, keys and clicks never start it. The **snarl key** (`` ` ``) does, in every mode, for as long as it is held |
+| One **multiplexed pickup** wire for six strings: a forceful pluck (velocity ≥ 0.4, about all six strings crossed in a tenth of a second) makes the ringing strings take turns on it, 32 samples each | the **snarl**: the chord thins into a harsh hardware arpeggio, for 0.3 s just over the threshold up to 1.75 s flat out, then opens back into the chord. 1.75 s is the limit of one snarl, however hard the playing goes on. If you are still playing when it gets there, it holds on for your next pluck (half a second at most) and opens out on that, so the opening falls on a note; the forceful pluck after that starts a new one. Soft playing, keys and clicks never start it. The **snarl key** (`` ` ``) does, in every mode, for as long as it is held. With **Shift** held, only the snarl key snarls |
 | **The lattice remembers**: cells beyond the current length are never erased | re-fretting longer pulls ghosts of old notes back into the loop |
 | **Quantum evaporation** (the choke gesture): strip one quantum per block | a terraced NES-style release staircase ending in the gate |
 
@@ -240,6 +240,12 @@ Two keys do the same in every mode. **`Space` chokes** the strings: it damps
 whatever is ringing (on the koto, the evaporation staircase). Held down for a
 little over half a second, it mutes, as `Esc` does at once. The **snarl key**,
 `` ` ``, makes the Modulo Koto snarl for as long as it is held.
+
+**Shift** puts the snarl entirely in your hands: while it is held, no strum
+starts a snarl, however hard, and one that is running opens out; only the
+snarl key snarls (it types `~` then, and still works, as do the other playing
+keys). The strings panel turns violet and the strings amber while Shift is
+down, so you can see which way it is set.
 
 The keys in the table are the defaults. **F1** (or ⚙ → *Controls*) lists every
 control and lets you give the keyboard ones other keys. A pluck from a key is

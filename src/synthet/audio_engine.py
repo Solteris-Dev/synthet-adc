@@ -201,6 +201,7 @@ class AudioEngine:
         self._last_chord = None            # (root, quality) of the last chord fretted
         self._warble_live = False
         self._snarl_live = False           # the snarl key, as the audio thread knows it
+        self._snarl_hand_live = False      # ...and "only the key snarls"
         self._play_live = False           # Play, as the audio thread has been told
         # Synth switches asked for (counted by the GUI thread) and carried
         # out (by the audio thread). While the two differ, the lanes are
@@ -503,6 +504,11 @@ class AudioEngine:
         other banks have no snarl and take no notice."""
         self._push("snarl", bool(on))
 
+    def snarl_by_hand(self, on: bool):
+        """Leave the koto's snarl to the snarl key alone (True: no pluck
+        starts one, however hard), or let a pluck's force start it again."""
+        self._push("snarl_hand", bool(on))
+
     # -- transport --------------------------------------------------------
     def play(self, on: bool):
         """Start or stop the playhead. The flag on `automation` is there for
@@ -663,6 +669,8 @@ class AudioEngine:
             bank.set_warble(self._warble_live)
         if hasattr(bank, "hold_snarl"):
             bank.hold_snarl(self._snarl_live)      # the key may still be down
+        if hasattr(bank, "snarl_by_hand"):
+            bank.snarl_by_hand(self._snarl_hand_live)
 
     def _lanes_are_this_banks(self):
         """Audio thread: whether the lanes belong to the bank that is
@@ -802,6 +810,10 @@ class AudioEngine:
                     self._snarl_live = bool(payload)
                     if hasattr(self.synth, "hold_snarl"):
                         self.synth.hold_snarl(payload)
+                elif kind == "snarl_hand":
+                    self._snarl_hand_live = bool(payload)
+                    if hasattr(self.synth, "snarl_by_hand"):
+                        self.synth.snarl_by_hand(payload)
         except queue.Empty:
             pass
 

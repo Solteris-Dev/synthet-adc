@@ -58,10 +58,17 @@ DEFAULT_KEYS = {action: key for action, _label, _context, key in ACTIONS}
 # that it shows everything, and their keys cannot be given to anything else.
 FIXED_KEYS = (
     ("Esc", "Mute or unmute. Muting kills every sound at once."),
+    ("Shift, held", "Only the snarl key snarls, however hard you strum (Modulo Koto)"),
     ("Ctrl+Z", "Undo the last envelope edit"),
     ("Ctrl+Shift+Z or Ctrl+Y", "Redo it"),
     ("F1", "Open the list of controls"),
 )
+# Shift is a control too (see FIXED_KEYS), so the playing keys have to go on
+# working while it is held, though many of them then type something else:
+# ` types ~ and 1 types !. Where the app has seen which key it is, it uses
+# that; this table is for when it has not, and is the US layout's.
+UNSHIFTED = dict(zip('~!@#$%^&*()_+{}|:"<>?', "`1234567890-=[]\\;',./"))
+
 # Tab is here because it moves between controls in every window, so it
 # would never arrive as a key to play with.
 RESERVED = ("Esc", "Escape", "F1", "Tab", "Backtab")

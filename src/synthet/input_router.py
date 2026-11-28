@@ -82,6 +82,7 @@ class InputRouter:
         # string's line being crossed. None = no gesture in progress.
         self._last_y = {"mouse": None, "tablet": None}
         self._snarling = False             # the snarl key is down
+        self._by_hand = False              # Shift is down: only that key snarls
 
     # -- pitch options ----------------------------------------------------
     def set_snap(self, on: bool):
@@ -235,6 +236,24 @@ class InputRouter:
         if action == "snarl":
             self.release_held()
         return action
+
+    def knows(self, key: str) -> bool:
+        """Whether `key` does anything in the current mode."""
+        return self.keymap.action(_CONTEXT[self.role_of("keyboard")], key) is not None
+
+    @property
+    def snarl_is_by_hand(self) -> bool:
+        """Whether Shift is down (the surface shows it)."""
+        return self._by_hand
+
+    def snarl_by_hand(self, on: bool):
+        """Shift went down (True) or came up. While it is down the koto
+        snarls only from the snarl key, however hard it is played: with the
+        key, that is the snarl entirely in the player's hands."""
+        on = bool(on)
+        if on != self._by_hand:
+            self._by_hand = on
+            self.engine.snarl_by_hand(on)
 
     def release_held(self):
         """End whatever a held key was doing. Called when the key comes up,
