@@ -60,6 +60,17 @@ SYNTH_COLOR = QtGui.QColor(214, 214, 228)
 # strings ringing, so with two it flickers 6 times a second and with six,
 # twice. Only the strings flicker, and they are thin lines.
 SNARL_TURNS_SHOWN = 12
+# The panel behind them pulses too, between two dark reds: the first pair as
+# it comes, the second with "Stronger snarl flicker" switched on. It changes
+# colour once in SNARL_PULSE_TURNS turns, which is 3 changes a second: one
+# and a half flashes a second, where the usual guideline for photosensitive
+# viewers (WCAG 2.3.1) allows three. And neither pair is a flash by that
+# guideline's own measure at all: it counts a change of a tenth of full
+# brightness or more, and these are under a fiftieth; nor is either a
+# saturated red. tests/test_gui.py holds both to those limits.
+SNARL_PULSE_TURNS = 4
+SNARL_REDS = {False: ((44, 14, 24), (52, 17, 28)),
+              True: ((44, 14, 24), (84, 24, 40))}
 
 # How long the choke key has to stay down before it mutes as Esc does. Long
 # enough that a choke played in time never mutes by accident.
@@ -113,6 +124,7 @@ class PerformanceSurface(QtWidgets.QWidget):
         # What is written on the surface; both can be switched off in Settings.
         self.show_readout = True                 # the mode, and the pitch or chord
         self.show_hints = True                   # the line on how to play
+        self.strong_flicker = False              # a wider pulse in a snarl (Settings)
 
         router.on_strum = self._on_strum
         router.on_pitch = self._on_pitch
@@ -366,9 +378,12 @@ class PerformanceSurface(QtWidgets.QWidget):
 
     # -- keyboard handling ------------------------------------------------
     def _shift(self, ev):
-        """Note from any event whether Shift is down. While it is, only the
-        snarl key snarls (see InputRouter.snarl_by_hand)."""
+        """Note from any event whether Shift and Alt are down. While Shift
+        is, only the snarl key snarls (see InputRouter.snarl_by_hand); while
+        Alt is, a chord change bends the ringing strings into the new chord
+        instead of leaving them to ring out."""
         self.router.snarl_by_hand(bool(ev.modifiers() & QtCore.Qt.ShiftModifier))
+        self.router.bend_into = bool(ev.modifiers() & QtCore.Qt.AltModifier)
 
     def _played_key(self, ev):
         """The key in a key event as the instrument plays it. Shift is a
@@ -390,6 +405,9 @@ class PerformanceSurface(QtWidgets.QWidget):
             return
         if ev.key() == QtCore.Qt.Key_Shift:
             return self.router.snarl_by_hand(True)
+        if ev.key() == QtCore.Qt.Key_Alt:
+            self.router.bend_into = True
+            return
         self._shift(ev)
         action = self.router.key_pressed(self._played_key(ev))
         if action == "choke":
@@ -402,6 +420,9 @@ class PerformanceSurface(QtWidgets.QWidget):
             return
         if ev.key() == QtCore.Qt.Key_Shift:
             return self.router.snarl_by_hand(False)
+        if ev.key() == QtCore.Qt.Key_Alt:
+            self.router.bend_into = False
+            return
         action = self.router.key_released(self._played_key(ev))
         if action == "choke":
             self._mute_hold.stop()
@@ -419,6 +440,7 @@ class PerformanceSurface(QtWidgets.QWidget):
         self._mute_hold.stop()
         self.router.release_held()
         self.router.snarl_by_hand(False)
+        self.router.bend_into = False
         self._snarl_scan = 0
         super().focusOutEvent(ev)
 
@@ -437,9 +459,14 @@ class PerformanceSurface(QtWidgets.QWidget):
                 now = [a + (b - a) * snarl for a, b in zip(now, in_a_snarl)]
             return QtGui.QColor(*(int(round(c)) for c in now))
 
-        # In a snarl the panel warms to a dark red. Steadily: only the thin
-        # strings flicker (below), never the whole panel.
-        p.fillRect(r, blend((16, 16, 20), (30, 17, 36), (44, 14, 24)))
+        # In a snarl the panel warms to a dark red, and pulses with the
+        # turns: every SNARL_PULSE_TURNS turns it goes to a second red and
+        # back. The two reds are close and dark and the pulse is slow (see
+        # SNARL_REDS), so that it is safe to look at; "Stronger snarl
+        # flicker" in Settings widens the gap, within the same limits.
+        reds = SNARL_REDS[bool(self.strong_flicker)]
+        beat = int(time.perf_counter() * SNARL_TURNS_SHOWN) // SNARL_PULSE_TURNS % 2
+        p.fillRect(r, blend((16, 16, 20), (30, 17, 36), reds[beat]))
         # The strings take turns on the wire 1500 times a second, far too
         # fast to see or to draw. The panel shows the same thing slowed down
         # to SNARL_TURNS_SHOWN turns a second: the string whose turn it is

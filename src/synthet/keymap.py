@@ -59,6 +59,8 @@ DEFAULT_KEYS = {action: key for action, _label, _context, key in ACTIONS}
 FIXED_KEYS = (
     ("Esc", "Mute or unmute. Muting kills every sound at once."),
     ("Shift, held", "Only the snarl key snarls, however hard you strum (Modulo Koto)"),
+    ("Alt, held", "A chord key bends the ringing strings into the new chord; "
+                  "without it they ring out and change when next plucked"),
     ("Ctrl+Z", "Undo the last envelope edit"),
     ("Ctrl+Shift+Z or Ctrl+Y", "Redo it"),
     ("F1", "Open the list of controls"),

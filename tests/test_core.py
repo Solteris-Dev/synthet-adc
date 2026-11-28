@@ -636,7 +636,9 @@ class FakeEngine:
         self.calls.append(("pluck", s, round(v, 2)))
         self.bursts = getattr(self, "bursts", []) + [burst]
     def set_bend(self, x): self.calls.append(("bend", round(x, 2)))
-    def set_chord(self, r, q): self.calls.append(("chord", r, q))
+    def set_chord(self, r, q, ring_out=False):
+        self.calls.append(("chord", r, q))
+        self.ring_outs = getattr(self, "ring_outs", []) + [ring_out]
     def set_tuning(self, t): self.calls.append(("tuning", tuple(t)))
     def set_param(self, n, v): self.calls.append(("param", n, round(v, 2)))
     def damp_all(self): self.calls.append(("damp",))
@@ -849,6 +851,15 @@ def test_keymap_is_the_one_table_the_keyboard_plays_from():
     assert said[-1].endswith(" 7") and said[0].split()[0] == said[-1].split()[0]
     r.key_pressed("a")                               # another chord keeps the type
     assert [c[1:] for c in fe.calls if c[0] == "chord"][-1][1] == "7"
+    # A chord from the keys rings out: the ringing strings keep their notes
+    # and change when next plucked. With Alt held they bend into it at once.
+    assert fe.ring_outs and all(fe.ring_outs), fe.ring_outs
+    r.bend_into = True
+    r.key_pressed("s"); r.key_pressed("q")
+    assert fe.ring_outs[-2:] == [False, False]
+    r.bend_into = False
+    r.key_pressed("s")
+    assert fe.ring_outs[-1] is True
     # With no chord fretted yet, it is the chord on the first note.
     fresh = InputRouter(fe, n_strings=6); fe.calls.clear()
     fresh.key_pressed("w")
@@ -1135,6 +1146,109 @@ def test_the_koto_snarls_for_a_forceful_pluck_and_for_nothing_else():
     synth.pluck(0, 1.0); synth.pluck(1, 1.0)
     synth.damp_all()
     assert synth._shared_left == 0
+
+
+def test_a_chord_rings_out_and_each_string_takes_it_when_next_plucked():
+    """A chord change used to bend every ringing string into the new chord
+    at once. Asked for with `ring_out`, as the chord keys now do, a ringing
+    string keeps the note it has and takes its new one when it is next
+    plucked; a silent string takes it at once, having nothing to keep.
+    Without `ring_out` (Alt held, in the app) it is as it was. On all three
+    synths."""
+    from synthet.synth import StringSynth, chord_voicing
+
+    def pitch(bank, string):
+        voice = bank.voices[string]
+        for name in ("target_freq", "hz", "f0"):         # strings, Bitstring, koto
+            if hasattr(voice, name):
+                return getattr(voice, name)
+
+    def same(hz, note):
+        return abs(hz - midi_to_hz(note)) < 1e-6 * midi_to_hz(note)
+
+    chord, other = chord_voicing(48, "maj", 6), chord_voicing(50, "min", 6)
+    for Bank in (StringSynth, BitStringSynth, ModuloKotoSynth):
+        name = Bank.__name__
+        s = Bank(48000, n=6)
+        tuning = list(s.base)
+        assert all(a != b for a, b in zip(tuning, chord)), "the test needs every string to move"
+        s.pluck(0, 0.8, burst=False); s.pluck(1, 0.8, burst=False)
+        s.render(256)
+        s.set_chord(48, "maj", ring_out=True)
+        assert s.base == chord, name
+        # The two ringing strings are still on their old notes; the rest moved.
+        assert same(pitch(s, 0), tuning[0]) and same(pitch(s, 1), tuning[1]), name
+        assert all(same(pitch(s, i), chord[i]) for i in range(2, 6)), name
+        s.render(256)
+        assert same(pitch(s, 0), tuning[0]), f"{name}: the ringing string drifted to the chord"
+        # A bend moves a string from the note it is on, old or new.
+        s.set_bend(2.0)
+        assert same(pitch(s, 0), tuning[0] + 2) and same(pitch(s, 3), chord[3] + 2), name
+        s.set_bend(0.0)
+        # Plucked again, a string takes its new note, at once; the other
+        # ringing string is still waiting for its pluck.
+        s.pluck(0, 0.8, burst=False)
+        assert same(pitch(s, 0), chord[0]), f"{name}: the pluck did not bring the new note"
+        assert same(pitch(s, 1), tuning[1]), name
+        if Bank is ModuloKotoSynth:
+            voice = s.voices[0]
+            assert voice.L == voice.L_target, "the koto's new note should start at its length"
+        s.render(256)
+        # A second chord before the first was ever plucked: the string goes
+        # from its old note straight to the newest one.
+        s.set_chord(50, "min", ring_out=True)
+        s.pluck(1, 0.8, burst=False)
+        assert same(pitch(s, 1), other[1]), name
+        # Without ring_out everything goes to the chord now, ringing or not.
+        s.pluck(2, 0.8, burst=False)
+        s.render(256)
+        s.set_chord(48, "maj")
+        assert all(same(pitch(s, i), chord[i]) for i in range(6)), name
+        # Retuning is not fretting: it always takes effect at once.
+        s.set_chord(50, "min", ring_out=True)
+        s.set_tuning(tuning)
+        assert all(same(pitch(s, i), tuning[i]) for i in range(6)), name
+        # The warble's flicker moves a string from the note it is on.
+        if hasattr(s, "set_warble"):
+            s.pluck(0, 0.8, burst=False)
+            s.render(256)
+            s.set_chord(48, "maj", ring_out=True)
+            s.set_warble(True)
+            for _ in range(40):
+                s.render(256)
+            s.set_warble(False)
+            assert same(pitch(s, 0), tuning[0]), f"{name}: the warble moved a ringing string on"
+            assert np.all(np.isfinite(s.render(256)))
+
+    # Through the engine, and on to a synth switched to meanwhile.
+    from synthet.audio_engine import AudioEngine, sd
+    orig = sd.OutputStream
+
+    class DummyStream:
+        def __init__(self, *a, **k): pass
+        def start(self): pass
+        def stop(self): pass
+        def close(self): pass
+
+    sd.OutputStream = DummyStream
+    try:
+        eng = AudioEngine(48000, 256, 2, 6, synth="modulokoto")
+        out = np.zeros((256, 2), dtype=np.float32)
+        tuning = list(eng.synth.base)
+        eng.pluck(0, 0.8)
+        eng._callback(out, 256, None, None)
+        eng.set_chord(48, "maj", ring_out=True)
+        eng._callback(out, 256, None, None)
+        assert eng.synth.base == chord and same(pitch(eng.synth, 0), tuning[0])
+        assert eng._last_chord == (48, "maj")
+        eng.set_chord(48, "maj")                             # as before: now
+        eng._callback(out, 256, None, None)
+        assert same(pitch(eng.synth, 0), chord[0])
+        eng.set_synth("strings")
+        eng._callback(out, 256, None, None)
+        assert eng.synth.base == chord and eng.faults == 0
+    finally:
+        sd.OutputStream = orig
 
 
 def test_a_click_on_a_string_plucks_it():

@@ -520,7 +520,7 @@ def test_app_constructs_and_wires():
         win.surface.setFocus()
         played = []
         real_chord = win.engine.set_chord
-        win.engine.set_chord = lambda root, quality="maj": played.append(root)
+        win.engine.set_chord = lambda root, quality="maj", ring_out=False: played.append(root)
         try:
             QTest.keyClick(win.surface, QtCore.Qt.Key_A)        # no longer bound
             assert played == []
@@ -549,7 +549,8 @@ def test_app_constructs_and_wires():
         saved_views = []
         vdlg = SettingsDialog(win.router, surface=s, envelope=panel_ed,
                               on_change=lambda: saved_views.append(1))
-        assert set(vdlg.view) == {"readout", "hints", "envelope_help"}
+        assert set(vdlg.view) == {"readout", "hints", "strong_flicker", "envelope_help"}
+        assert not vdlg.view["strong_flicker"].isChecked(), "the stronger flicker comes switched off"
         metrics = s.fontMetrics()
         for height in (180, 217, 300, 620):
             s.resize(s.width(), height)
@@ -574,7 +575,9 @@ def test_app_constructs_and_wires():
         assert not s.grab().isNull() and not panel_ed.grab().isNull()   # paints bare
         for box in vdlg.view.values():
             box.setChecked(True)
-        assert s.show_readout and s.show_hints and panel_ed.show_help
+        assert s.show_readout and s.show_hints and panel_ed.show_help and s.strong_flicker
+        vdlg.view["strong_flicker"].setChecked(False)
+        assert not s.strong_flicker
 
         # --- envelope editing: draw, move, reset, undo and redo -----------
         ed = win.envelope
@@ -1285,7 +1288,43 @@ def test_keys_always_reach_the_instrument():
             clock.now += 1.0 / SNARL_TURNS_SHOWN         # the next turn
             second = look()
             assert (second[2], second[4]) == (first[4], first[2]), "the turn did not pass on"
-            assert second[6] == first[6], "the background flickers"
+            assert second[6] == first[6], "the background changed with every turn"
+            # The panel pulses too, slowly, between two dark reds that are
+            # close together; "Stronger snarl flicker" in Settings widens
+            # the gap. Both stay inside the usual limits for flashing light
+            # (WCAG 2.3.1): no more than three flashes a second, and a flash
+            # only counts from a tenth of full brightness, or a saturated red.
+            from synthet.surfaces import SNARL_PULSE_TURNS, SNARL_REDS
+            from synthet.settings import SettingsDialog
+
+            def brightness(colour):                  # WCAG relative luminance
+                def linear(c):
+                    c /= 255.0
+                    return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+                red, green, blue = (linear(c) for c in colour)
+                return 0.2126 * red + 0.7152 * green + 0.0722 * blue
+
+            flashes_a_second = SNARL_TURNS_SHOWN / SNARL_PULSE_TURNS / 2.0
+            assert flashes_a_second <= 3.0, f"the panel would flash {flashes_a_second} times a second"
+            for strong, (one, two) in SNARL_REDS.items():
+                assert abs(brightness(one) - brightness(two)) < 0.02, (strong, one, two)
+                for colour in (one, two):
+                    assert colour[0] / sum(colour) < 0.8, f"{colour} is a saturated red"
+            gap = {strong: abs(brightness(a) - brightness(b)) for strong, (a, b) in SNARL_REDS.items()}
+            assert gap[True] > gap[False] > 0, "the stronger setting is not stronger"
+            assert not s.strong_flicker, "the stronger flicker is for the player to switch on"
+            clock.now = 100.0
+            calm = [look()[6]]
+            clock.now += SNARL_PULSE_TURNS / SNARL_TURNS_SHOWN       # half a pulse on
+            calm.append(look()[6])
+            assert tuple(calm) == SNARL_REDS[False], calm
+            dialog = SettingsDialog(win.router, surface=s)
+            dialog.view["strong_flicker"].setChecked(True)
+            assert s.strong_flicker
+            assert look()[6] == SNARL_REDS[True][1]
+            dialog.view["strong_flicker"].setChecked(False)
+            assert not s.strong_flicker and look()[6] == SNARL_REDS[False][1]
+            clock.now = 100.0
             # One string alone takes no turns; and with the snarl over the
             # panel is as it was.
             win.engine.ringing = 0b000100
@@ -1313,6 +1352,27 @@ def test_keys_always_reach_the_instrument():
         assert by_hand == [True, False]
         from synthet import keymap as keys_table
         assert any("Shift" in key for key, _what in keys_table.FIXED_KEYS)
+        # Alt, held: a chord key bends the ringing strings into the chord.
+        # Without it they ring out and change when next plucked.
+        assert any("Alt" in key for key, _what in keys_table.FIXED_KEYS)
+        fretted = []
+        win.engine.set_chord = lambda root, quality="maj", ring_out=False: fretted.append(ring_out)
+        win.router.set_mode("MOUSE_STRUM")
+        QTest.keyClick(s, QtCore.Qt.Key_A)
+        QTest.keyClick(s, QtCore.Qt.Key_W)                       # a chord type, too
+        assert fretted == [True, True] and not win.router.bend_into
+        QTest.keyPress(s, QtCore.Qt.Key_Alt)
+        assert win.router.bend_into
+        QTest.keyRelease(s, QtCore.Qt.Key_Alt)
+        assert not win.router.bend_into
+        QTest.keyClick(s, QtCore.Qt.Key_S, QtCore.Qt.AltModifier)    # QTest holds Alt for it
+        assert fretted == [True, True, False] and not win.router.bend_into
+        QTest.keyPress(s, QtCore.Qt.Key_Alt)
+        s.focusOutEvent(QtGui.QFocusEvent(QtCore.QEvent.FocusOut))
+        assert not win.router.bend_into, "Alt stayed down when the keyboard went elsewhere"
+        QTest.keyRelease(s, QtCore.Qt.Key_Alt)
+        del win.engine.set_chord
+        win.router.set_mode("MOUSE_PITCH")
         del win.engine.damp_all, win.engine.snarl, win.engine.snarl_by_hand
         plucked.clear()
         assert win.router.mode.name == "MOUSE_PITCH"
@@ -1680,7 +1740,7 @@ def test_saved_keys_are_checked_against_what_qt_calls_them():
         assert again.router.keymap.key("root_1") == named, \
             f"a binding to ß came back as {again.router.keymap.key('root_1')!r}"
         chords = []
-        again.engine.set_chord = lambda root, quality="maj": chords.append(root)
+        again.engine.set_chord = lambda root, quality="maj", ring_out=False: chords.append(root)
         again.surface.keyPressEvent(sharp_s)
         assert len(chords) == 1, "and the key no longer played its chord"
         # Other keys whose name is one typed character, any layout.

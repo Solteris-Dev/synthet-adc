@@ -502,6 +502,9 @@ class ModuloKotoSynth:
         self._dc = 0.0             # output-side DC tracker (the lattice keeps
         self._slot0 = 0            #   its domain DC; only the wire is blocked)
         self._noise_off = 0
+        # `base` is what each string plays when it is plucked; `_held` is
+        # the note it is on now (see set_chord).
+        self._held = list(self.base)
         self._apply_pitch(glide=0.0)
 
     # -- parameter mapping ----------------------------------------------------
@@ -541,17 +544,26 @@ class ModuloKotoSynth:
     def _apply_pitch(self, glide: float = 0.02):
         off = (self.warble_intervals[self._warble_idx]
                if self.warble_on and self.warble_intervals else 0)
-        for v, m in zip(self.voices, self.base):
+        for v, m in zip(self.voices, self._held):
             v.set_f0(midi_to_hz(m + self.bend + off), glide=glide)
 
-    def set_tuning(self, midi_notes, glide: float = 0.0):
-        self.base = list(midi_notes)[: self.n]
+    def _fret(self, notes, glide, ring_out):
+        self.base = list(notes)[: self.n]
+        for i, note in enumerate(self.base):
+            if not (ring_out and self.voices[i].active):
+                self._held[i] = note
         self._apply_pitch(glide)
 
-    def set_chord(self, root_midi: int, quality: str = "maj", glide: float = 0.02):
-        self.base = chord_voicing(root_midi, quality, self.n)
+    def set_tuning(self, midi_notes, glide: float = 0.0):
+        self._fret(midi_notes, glide, False)
+
+    def set_chord(self, root_midi: int, quality: str = "maj", glide: float = 0.02,
+                  ring_out: bool = False):
+        """Fret a chord. With `ring_out`, a string that is ringing keeps the
+        note it has and takes its new one when it is next plucked; without,
+        every string goes to its new note now (ringing ones bend into it)."""
         self.warble_intervals = [0, 3, 7] if quality in ("min",) else [0, 4, 7]
-        self._apply_pitch(glide)
+        self._fret(chord_voicing(root_midi, quality, self.n), glide, ring_out)
 
     def set_bend(self, semitones: float, glide: float = 0.01):
         self.bend = float(semitones)
@@ -586,6 +598,16 @@ class ModuloKotoSynth:
             return
         duty = (0.125 + 0.375 * float(np.clip(brightness, 0.0, 1.0))
                 if brightness is not None else self._duty)
+        if string < len(self.base) and self._held[string] != self.base[string]:
+            # It was ringing out an older note: this pluck is its new one,
+            # at its new length from the first sample (the pluck writes the
+            # whole string, so there is nothing to glide).
+            self._held[string] = self.base[string]
+            off = (self.warble_intervals[self._warble_idx]
+                   if self.warble_on and self.warble_intervals else 0)
+            voice = self.voices[string]
+            voice.set_f0(midi_to_hz(self.base[string] + self.bend + off), glide=0.0)
+            voice.L = voice.L_target
         self.voices[string].pluck(
             velocity, duty, self._M, self.pick_material, self._noise_off,
             forceful_from=self.BURST_FROM if burst else None,

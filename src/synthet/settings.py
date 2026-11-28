@@ -68,6 +68,10 @@ class SettingsDialog(QtWidgets.QDialog):
                      "The mode's name and the current chord or bend, above the strings")
             view_row("hints", surface, "show_hints", "How-to-play line",
                      "The line under the strings naming the keys for this mode")
+            view_row("strong_flicker", surface, "strong_flicker", "Stronger snarl flicker",
+                     "While the Modulo Koto snarls the strings panel pulses between two "
+                     "dark reds.\nThis makes the two further apart. It stays slow, and "
+                     "within the usual limits for flashing light.")
         if envelope is not None:
             view_row("envelope_help", envelope, "show_help", "Envelope help line",
                      "The line in the envelope editor on how to draw, move and undo")

@@ -29,7 +29,7 @@ Three pillars:
 synthet-adc's code is **substantially AI-generated** — mostly-to-entirely, by design and
 out in the open; we'd rather say so than pretend otherwise. The author mostly worked with Claude models/GPT-5.6/Gemini/Cursor models.
 We stand behind it and test
-what matters (85 headless tests, bit-exact DSP equivalence checks, a human in the loop),
+what matters (86 headless tests, bit-exact DSP equivalence checks, a human in the loop),
 and we treat AI-written code as first-class — but it is provided **as-is, with no
 guarantees** (see [`LICENSE`](LICENSE) and [`SECURITY.md`](SECURITY.md)). Run it at your
 own risk, and if something's off, [open an issue](../../issues/new/choose). 
@@ -145,7 +145,7 @@ window uses it yet.)
 
 ```bash
 python examples/render_demo.py        # renders a ~30 s audio tour to a WAV
-python tests/test_core.py             # 72 headless self-tests (no pytest needed)
+python tests/test_core.py             # 73 headless self-tests (no pytest needed)
 python tests/test_gui.py              # 13 more: the whole window, built off-screen
 ```
 
@@ -245,10 +245,17 @@ for as long as it is held.
 A chord type key (`q w e r t y`) acts at once, like a chord key: the chord
 that is fretted becomes that type, and the next chords keep it.
 
+A chord key plucks nothing, and strings that are ringing **ring out**: each
+keeps the note it has and takes its new one when it is next plucked. Hold
+**Alt** with the chord key and the ringing strings bend into the new chord at
+once instead (on the koto in zipper steps), as every chord change used to.
+
 While the koto snarls, whatever started it, the strings panel warms to a dark
 red and the ringing strings take turns being lit, the others dimmed: the
 turn-taking on the pickup wire, slowed from 1500 turns a second to 12 so that
-it can be seen. Only the strings flicker, never the whole panel.
+it can be seen. The panel behind them pulses gently between two close, dark
+reds, three changes a second; *Stronger snarl flicker* in Settings widens the
+gap. Both settings stay well inside the usual limits for flashing light.
 
 **Shift** puts the snarl entirely in your hands: while it is held, no strum
 starts a snarl, however hard, and one that is running opens out; only the
@@ -285,7 +292,7 @@ scale. It opens at 70%, and the app remembers where you leave it.
 **Settings** (the ⚙ button): live-applying input preferences — toggle
 **strum-on-hover vs. click-drag**, set the **pitch bend range**, and choose
 which lines of text are shown on the panels (mode and pitch readout, how-to-play
-line, envelope help line). The list of controls and the About box are reached
+line, envelope help line), and whether the snarl's flicker is the stronger one. The list of controls and the About box are reached
 from here too. The strum and bend preferences are saved with the session; the
 volume, the key choices and the on-screen text are remembered per machine.
 
@@ -377,7 +384,7 @@ out of audio this run, and names the sound system in use and its delay.
 | `src/synthet/midi_io.py` / `storage.py` | optional MIDI; JSON sessions, checked when loaded |
 | `packaging/windows/` | the Windows download: PyInstaller spec, a launcher with a self-test, the Inno Setup installer |
 | `run.py` · `requirements.txt` · `pyproject.toml` | launch from source · deps · package/install config |
-| `tests/` | 85 headless tests, incl. **bit-exact** equivalence of both banks' chunk-vectorised loops against naive per-sample references, and the effects' block versions against per-sample ones |
+| `tests/` | 86 headless tests, incl. **bit-exact** equivalence of both banks' chunk-vectorised loops against naive per-sample references, and the effects' block versions against per-sample ones |
 | `examples/render_demo.py` | offline audio tour, no device needed |
 | `examples/defaults_from_session.py` | turns a saved session into built-in defaults for the synths |
 

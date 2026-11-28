@@ -84,6 +84,7 @@ class InputRouter:
         self._last_y = {"mouse": None, "tablet": None}
         self._snarling = False             # the snarl key is down
         self._by_hand = False              # Shift is down: only that key snarls
+        self.bend_into = False             # Alt is down: chord changes bend in
 
     # -- pitch options ----------------------------------------------------
     def set_snap(self, on: bool):
@@ -269,7 +270,11 @@ class InputRouter:
         self._chord_root = root
         self.current_bend = 0.0            # keyboard pitch is discrete, not bent
         self.engine.set_bend(0.0)
-        self.engine.set_chord(root, self.quality)
+        # Strings that are ringing ring on with the note they have, and
+        # each takes its new note when it is next plucked. With Alt held
+        # they bend into the new chord at once, which is what every chord
+        # change did before.
+        self.engine.set_chord(root, self.quality, ring_out=not self.bend_into)
         if self.on_pitch:
             self.on_pitch(f"{_note_name(root)} {self.quality}")
 

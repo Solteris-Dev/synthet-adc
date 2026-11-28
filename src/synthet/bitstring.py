@@ -245,6 +245,9 @@ class BitStringSynth:
         self._warble_samples = 0   # sample-counted clock (no wall time in audio)
         self._warble_idx = 0
 
+        # `base` is what each string plays when it is plucked; `_held` is
+        # the note it is on now (see set_chord).
+        self._held = list(self.base)
         self._apply_pitch()
 
     # -- parameter mapping --------------------------------------------------
@@ -295,18 +298,27 @@ class BitStringSynth:
     def _apply_pitch(self, preserve: bool = True):
         off = (self.warble_intervals[self._warble_idx]
                if self.warble_on and self.warble_intervals else 0)
-        for v, m in zip(self.voices, self.base):
+        for v, m in zip(self.voices, self._held):
             v.set_hz(midi_to_hz(m + self.bend + off), preserve=preserve)
 
-    def set_tuning(self, midi_notes, glide: float = 0.0):
-        self.base = list(midi_notes)[: self.n]
+    def _fret(self, notes, ring_out):
+        self.base = list(notes)[: self.n]
+        for i, note in enumerate(self.base):
+            if not (ring_out and self.voices[i].active):
+                self._held[i] = note
         self._apply_pitch()
 
-    def set_chord(self, root_midi: int, quality: str = "maj", glide: float = 0.0):
-        self.base = chord_voicing(root_midi, quality, self.n)
+    def set_tuning(self, midi_notes, glide: float = 0.0):
+        self._fret(midi_notes, False)
+
+    def set_chord(self, root_midi: int, quality: str = "maj", glide: float = 0.0,
+                  ring_out: bool = False):
+        """Fret a chord. With `ring_out`, a string that is ringing keeps the
+        note it has and takes its new one when it is next plucked; without,
+        every string goes to its new note now (ringing ones bend into it)."""
         # Warble follows the harmony: minor chords flicker minor arpeggios.
         self.warble_intervals = [0, 3, 7] if quality in ("min",) else [0, 4, 7]
-        self._apply_pitch()
+        self._fret(chord_voicing(root_midi, quality, self.n), ring_out)
 
     def set_bend(self, semitones: float, glide: float = 0.0):
         self.bend = float(semitones)
@@ -342,6 +354,10 @@ class BitStringSynth:
         duty = (0.125 + 0.375 * float(np.clip(brightness, 0.0, 1.0))
                 if brightness is not None else self._duty)
         v = self.voices[string]
+        if string < len(self.base) and self._held[string] != self.base[string]:
+            # It was ringing out an older note: this pluck is its new one.
+            self._held[string] = self.base[string]
+            self._apply_pitch()
         v._retune(self._w)                       # excite at the current length
         v.excite(velocity, duty)
 

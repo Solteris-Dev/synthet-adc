@@ -149,20 +149,33 @@ class StringSynth:
         if len(self.base) < n:                          # pad if fewer than n given
             self.base += [self.base[-1] + 5] * (n - len(self.base))
         self.bend = 0.0            # global pitch bend in semitones
+        # `base` is what each string plays when it is plucked; `_held` is
+        # the note it is on now. They differ for a string that is ringing
+        # out an older note (see set_chord).
+        self._held = list(self.base)
         self._apply_pitch()
 
     # -- pitch ------------------------------------------------------------
     def _apply_pitch(self, glide: float = 0.0):
-        for v, m in zip(self.voices, self.base):
+        for v, m in zip(self.voices, self._held):
             v.set_freq(midi_to_hz(m + self.bend), glide=glide)
 
-    def set_tuning(self, midi_notes, glide: float = 0.02):
-        self.base = list(midi_notes)[: self.n]
+    def _fret(self, notes, glide, ring_out):
+        self.base = list(notes)[: self.n]
+        for i, note in enumerate(self.base):
+            if not (ring_out and self.voices[i].active):
+                self._held[i] = note
         self._apply_pitch(glide)
 
-    def set_chord(self, root_midi: int, quality: str = "maj", glide: float = 0.03):
-        self.base = chord_voicing(root_midi, quality, self.n)
-        self._apply_pitch(glide)
+    def set_tuning(self, midi_notes, glide: float = 0.02):
+        self._fret(midi_notes, glide, False)
+
+    def set_chord(self, root_midi: int, quality: str = "maj", glide: float = 0.03,
+                  ring_out: bool = False):
+        """Fret a chord. With `ring_out`, a string that is ringing keeps the
+        note it has and takes its new one when it is next plucked; without,
+        every string goes to its new note now (ringing ones bend into it)."""
+        self._fret(chord_voicing(root_midi, quality, self.n), glide, ring_out)
 
     def set_bend(self, semitones: float, glide: float = 0.01):
         """Continuous pitch (mouse-as-pitch): slide every string together."""
@@ -184,6 +197,11 @@ class StringSynth:
               burst: bool = True):
         """`burst` is for the Modulo Koto (see there); it means nothing here."""
         if 0 <= string < self.n:
+            if string < len(self.base) and self._held[string] != self.base[string]:
+                # It was ringing out an older note: this pluck is its new one.
+                self._held[string] = self.base[string]
+                self.voices[string].set_freq(
+                    midi_to_hz(self.base[string] + self.bend), glide=0.0)
             self.voices[string].pluck(velocity, brightness)
 
     def damp_all(self):

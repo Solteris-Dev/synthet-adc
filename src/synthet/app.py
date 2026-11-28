@@ -94,6 +94,7 @@ KEYS_KEY = "controls/keys"
 # (setting, the panel it belongs to, the panel's attribute)
 VIEW_KEYS = (("view/readout", "surface", "show_readout"),
              ("view/hints", "surface", "show_hints"),
+             ("view/strong_flicker", "surface", "strong_flicker"),
              ("view/envelope_help", "envelope", "show_help"))
 
 

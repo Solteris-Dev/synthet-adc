@@ -326,8 +326,11 @@ class AudioEngine:
             return                 # the kill switch is down: not played, not kept
         self._push("pluck", (int(string), float(velocity), bool(burst)))
 
-    def set_chord(self, root_midi, quality="maj"):
-        self._push("chord", (int(root_midi), str(quality)))
+    def set_chord(self, root_midi, quality="maj", ring_out=False):
+        """Fret a chord. With `ring_out`, strings that are ringing keep
+        their note and take the new one when they are next plucked;
+        without, they bend into it now."""
+        self._push("chord", (int(root_midi), str(quality), bool(ring_out)))
 
     def set_tuning(self, midi_notes):
         """Set the open-string tuning. Records it as the persistent baseline
@@ -762,8 +765,9 @@ class AudioEngine:
                         self.overdrive.reset()
                         self.reverb.reset()
                 elif kind == "chord":
-                    self.synth.set_chord(*payload)
-                    self._last_chord = payload
+                    root, quality, ring_out = payload
+                    self.synth.set_chord(root, quality, ring_out=ring_out)
+                    self._last_chord = (root, quality)
                 elif kind == "tuning":
                     self.synth.set_tuning(payload)
                 elif kind == "bend":
