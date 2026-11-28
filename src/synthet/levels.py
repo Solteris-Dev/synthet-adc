@@ -38,10 +38,10 @@ BANK_TRIM_DB = {"bitstring": -6.0}
 # pulses are narrow, and once the bank has taken the DC out of them they
 # peak up to 1.75 times as high for the same loudness: 0.93 at brightness
 # 0.3 and 1.02 at 0, for that same four-string strum. There the limiter
-# rounds the tips. A cut big enough to keep even that under the knee (3 dB)
-# would make the koto's ordinary six-string strum, already the quietest of
-# the three synths, quieter still; so it is left for when the levels are set
-# by ear.
+# rounds the tips; the ceiling still holds, so this is a matter of tone, not
+# of loudness. A cut big enough to keep even that under the knee (3 dB)
+# would come off everything the koto plays, to guard one corner of one
+# setting; so it is left open for when the levels are set by ear.
 LIMIT_KNEE = 0.8        # -1.9 dBFS
 LIMIT_CEILING = 0.95    # -0.4 dBFS
 
