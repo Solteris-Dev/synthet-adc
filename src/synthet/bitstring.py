@@ -318,8 +318,8 @@ class BitStringSynth:
 
     def set_chord(self, root_midi: int, quality: str = "maj", glide: float = 0.0,
                   ring_out: bool = False):
-        """Fret a chord on the open tuning: each string goes to the nearest
-        note of the chord at or above its open note (see fret_chord). With
+        """Fret a chord on the open tuning: the shape the chord has in
+        standard tuning, held on these strings (see fret_chord). With
         `ring_out`, a string that is ringing keeps the note it has and takes
         its new one when it is next plucked; without, every string goes to
         its new note now (ringing ones bend into it)."""

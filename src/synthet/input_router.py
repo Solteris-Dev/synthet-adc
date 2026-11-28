@@ -276,8 +276,10 @@ class InputRouter:
         # change did before.
         self.engine.set_chord(root, self.quality, ring_out=not self.bend_into)
         if self.on_pitch:
-            # Named without an octave: the chord is fretted on the strings as
-            # they are tuned, so its notes come where the tuning puts them.
+            # Named without an octave: the chord's shape is held on the
+            # strings as they are tuned, so its notes come where the tuning
+            # puts them. (In a tuning other than standard the name is the
+            # shape's, and not always the name of what sounds.)
             self.on_pitch(f"{_NOTE_NAMES[int(root) % 12]} {self.quality}")
 
     def do(self, action):

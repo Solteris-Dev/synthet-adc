@@ -23,9 +23,10 @@ STANDARD_TUNING = [40, 45, 50, 55, 59, 64]
 
 # The chord types, each as a stack of semitone offsets from the root. What
 # the instrument takes from a stack is its notes (see chord_tones): a chord
-# is fretted on whatever the strings are tuned to (see fret_chord), not
-# laid out in this order. (chord_voicing still lays it out so, for code that
-# wants a fixed set of notes.)
+# is the shape those notes make in standard tuning (see chord_shape), held
+# on whatever the strings are tuned to (see fret_chord), not laid out in
+# this order. (chord_voicing still lays it out so, for code that wants a
+# fixed set of notes.)
 CHORD_SHAPES = {
     "maj":  [0, 7, 12, 16, 19, 24],
     "min":  [0, 7, 12, 15, 19, 24],
@@ -65,25 +66,49 @@ def chord_tones(quality: str = "maj"):
     return sorted({offset % 12 for offset in shape})
 
 
-def fret_chord(open_notes, root_midi: int, quality: str = "maj"):
-    """A chord as a player frets it on strings tuned to `open_notes`: each
-    string goes to the nearest note of the chord at or above its open note
-    (a string cannot go below it). Returns one MIDI note per string.
-
-    Only which notes the chord has matters, not the octave of `root_midi`.
-    The chord comes out voiced the tuning's own way. In standard tuning
-    that gives the shapes guitarists play: E major is 0 2 2 1 0 0 and
-    G major 3 2 0 0 0 3, counted in frets from the lowest string. In a
-    tuning that is itself a chord it gives a straight barre: A major on
-    open G is every string at the second fret. The lowest string takes the
-    nearest chord note like the others, which is not always the root."""
+def nearest_chord_notes(open_notes, root_midi: int, quality: str = "maj"):
+    """Each of `open_notes` moved up to the nearest note of the chord at or
+    above it (a string cannot go below its open note). Only which notes the
+    chord has matters, not the octave of `root_midi`."""
     tones = {(int(root_midi) + tone) % 12 for tone in chord_tones(quality)}
-    fretted = []
-    for note in open_notes:
-        note = int(note)
-        up = next(k for k in range(12) if (note + k) % 12 in tones)
-        fretted.append(note + up if note + up <= 127 else note + up - 12)
-    return fretted
+    return [int(note) + next(k for k in range(12) if (int(note) + k) % 12 in tones)
+            for note in open_notes]
+
+
+def chord_shape(root_midi: int, quality: str = "maj", n: int = 6):
+    """A chord's shape: the fret each of `n` strings is held at when the
+    chord is played in standard tuning, lowest string first.
+
+    Each string is on the nearest note of the chord at or above its open
+    note, which gives the shapes guitarists play: E major is 0 2 2 1 0 0,
+    G major 3 2 0 0 0 3 and E7 0 2 0 1 0 0. The lowest string takes the
+    nearest chord note like the others, which is not always the root.
+    Strings past the sixth count as tuned a fourth apart."""
+    six = len(STANDARD_TUNING)
+    strings = [STANDARD_TUNING[i] if i < six else STANDARD_TUNING[-1] + 5 * (i - six + 1)
+               for i in range(n)]
+    return [note - string
+            for note, string in zip(nearest_chord_notes(strings, root_midi, quality), strings)]
+
+
+def fret_chord(open_notes, root_midi: int, quality: str = "maj"):
+    """A chord on strings tuned to `open_notes`: the shape it has in
+    standard tuning (see chord_shape), held on these strings, as by a
+    player who keeps the fingering they know. Returns one MIDI note per
+    string.
+
+    In standard tuning that is the chord itself. In another tuning each
+    string plays as far from its standard note as it is tuned from it: E7
+    on Drop D is D B D G# B E, the low string a tone lower. So the notes
+    are not always those of the chord named: G major's shape on open G is
+    F A D G B F.
+
+    (To fret the named chord on any tuning instead, which is what this did
+    at first, return nearest_chord_notes(open_notes, root_midi, quality).)"""
+    open_notes = [int(note) for note in open_notes]
+    shape = chord_shape(root_midi, quality, len(open_notes))
+    return [note + fret if note + fret <= 127 else note + fret - 12
+            for note, fret in zip(open_notes, shape)]
 
 
 # --- synthesis --------------------------------------------------------------
@@ -210,8 +235,8 @@ class StringSynth:
 
     def set_chord(self, root_midi: int, quality: str = "maj", glide: float = 0.03,
                   ring_out: bool = False):
-        """Fret a chord on the open tuning: each string goes to the nearest
-        note of the chord at or above its open note (see fret_chord). With
+        """Fret a chord on the open tuning: the shape the chord has in
+        standard tuning, held on these strings (see fret_chord). With
         `ring_out`, a string that is ringing keeps the note it has and takes
         its new one when it is next plucked; without, every string goes to
         its new note now (ringing ones bend into it)."""

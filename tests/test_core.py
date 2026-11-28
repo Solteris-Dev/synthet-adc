@@ -1182,9 +1182,10 @@ def test_a_chord_rings_out_and_each_string_takes_it_when_next_plucked():
     def same(hz, note):
         return abs(hz - midi_to_hz(note)) < 1e-6 * midi_to_hz(note)
 
-    # A tuning and two chords that move every string, and differently.
+    # A tuning and two chords that move every string, and each differently
+    # (C sharp major is frets 1 4 3 1 2 1, E flat minor 2 1 1 3 4 2).
     tuning = [41, 46, 51, 56, 61, 66]
-    chord, other = fret_chord(tuning, 48, "maj"), fret_chord(tuning, 50, "min")
+    chord, other = fret_chord(tuning, 49, "maj"), fret_chord(tuning, 51, "min")
     for Bank in (StringSynth, BitStringSynth, ModuloKotoSynth):
         name = Bank.__name__
         s = Bank(48000, n=6)
@@ -1193,7 +1194,7 @@ def test_a_chord_rings_out_and_each_string_takes_it_when_next_plucked():
         assert all(a != b for a, b in zip(chord, other))
         s.pluck(0, 0.8, burst=False); s.pluck(1, 0.8, burst=False)
         s.render(256)
-        s.set_chord(48, "maj", ring_out=True)
+        s.set_chord(49, "maj", ring_out=True)
         assert s.base == chord, name
         # The two ringing strings are still on their old notes; the rest moved.
         assert same(pitch(s, 0), tuning[0]) and same(pitch(s, 1), tuning[1]), name
@@ -1215,23 +1216,23 @@ def test_a_chord_rings_out_and_each_string_takes_it_when_next_plucked():
         s.render(256)
         # A second chord before the first was ever plucked: the string goes
         # from its old note straight to the newest one.
-        s.set_chord(50, "min", ring_out=True)
+        s.set_chord(51, "min", ring_out=True)
         s.pluck(1, 0.8, burst=False)
         assert same(pitch(s, 1), other[1]), name
         # Without ring_out everything goes to the chord now, ringing or not.
         s.pluck(2, 0.8, burst=False)
         s.render(256)
-        s.set_chord(48, "maj")
+        s.set_chord(49, "maj")
         assert all(same(pitch(s, i), chord[i]) for i in range(6)), name
         # Retuning is not fretting: it always takes effect at once.
-        s.set_chord(50, "min", ring_out=True)
+        s.set_chord(51, "min", ring_out=True)
         s.set_tuning(tuning)
         assert all(same(pitch(s, i), tuning[i]) for i in range(6)), name
         # The warble's flicker moves a string from the note it is on.
         if hasattr(s, "set_warble"):
             s.pluck(0, 0.8, burst=False)
             s.render(256)
-            s.set_chord(48, "maj", ring_out=True)
+            s.set_chord(49, "maj", ring_out=True)
             s.set_warble(True)
             for _ in range(40):
                 s.render(256)
@@ -1256,11 +1257,11 @@ def test_a_chord_rings_out_and_each_string_takes_it_when_next_plucked():
         eng.set_tuning(tuning)
         eng.pluck(0, 0.8)
         eng._callback(out, 256, None, None)
-        eng.set_chord(48, "maj", ring_out=True)
+        eng.set_chord(49, "maj", ring_out=True)
         eng._callback(out, 256, None, None)
         assert eng.synth.base == chord and same(pitch(eng.synth, 0), tuning[0])
-        assert eng._last_chord == (48, "maj")
-        eng.set_chord(48, "maj")                             # as before: now
+        assert eng._last_chord == (49, "maj")
+        eng.set_chord(49, "maj")                             # as before: now
         eng._callback(out, 256, None, None)
         assert same(pitch(eng.synth, 0), chord[0])
         eng.set_synth("strings")
@@ -1270,47 +1271,62 @@ def test_a_chord_rings_out_and_each_string_takes_it_when_next_plucked():
         sd.OutputStream = orig
 
 
-def test_a_chord_is_fretted_on_whatever_the_strings_are_tuned_to():
+def test_a_chord_is_its_standard_shape_held_on_whatever_the_tuning_is():
     """A chord used to replace all six strings with one fixed set of notes,
-    so a custom tuning was gone the moment a chord key was pressed. Now each
-    string goes to the nearest note of the chord at or above its open note,
-    as a player frets one: in standard tuning that gives the shapes
-    guitarists play, in a tuning that is itself a chord a straight barre,
-    and any tuning a chord of its own. Letting go of the chord gives the
-    open strings back."""
-    from synthet.synth import StringSynth, chord_tones, fret_chord
-
-    def frets(tuning, chord_root, quality="maj"):
-        return [note - string for note, string in zip(fret_chord(tuning, chord_root, quality), tuning)]
+    so a custom tuning was gone the moment a chord key was pressed. Now a
+    chord is a shape: the fret each string is held at when the chord is
+    played in standard tuning, which is each string on the nearest note of
+    the chord at or above its open note, the shapes guitarists play. That
+    shape is held on whatever the strings are tuned to, so a string tuned a
+    tone down plays a tone lower in every chord, as for a player who keeps
+    the fingering they know. Letting go of the chord gives the open strings
+    back."""
+    from synthet.synth import StringSynth, chord_shape, chord_tones, fret_chord
 
     standard = list(STANDARD_TUNING)                     # E A D G B E
-    assert frets(standard, 52) == [0, 2, 2, 1, 0, 0], "E major is the open E shape"
-    assert frets(standard, 55) == [3, 2, 0, 0, 0, 3], "G major is the open G shape"
-    assert frets(standard, 48) == [0, 3, 2, 0, 1, 0], "C major, over the open low E"
-    assert frets(standard, 45, "min") == [0, 0, 2, 2, 1, 0], "A minor is the open Am shape"
-    assert frets(standard, 52, "7") == [0, 2, 0, 1, 0, 0], "E7 is the open E7 shape"
-    open_g = [38, 43, 50, 55, 59, 62]                    # D G D G B D
-    assert frets(open_g, 43) == [0] * 6, "the tuning's own chord is the open strings"
-    assert frets(open_g, 45) == [2] * 6, "a tone up is a barre at the second fret"
-    # Further up it is not the barre a player might reach for (C major at
-    # the fifth fret) but the nearest notes of the chord, lower down.
-    assert frets(open_g, 48) == [2, 0, 2, 0, 1, 2]
+    assert chord_shape(52) == [0, 2, 2, 1, 0, 0], "E major is the open E shape"
+    assert chord_shape(55) == [3, 2, 0, 0, 0, 3], "G major is the open G shape"
+    assert chord_shape(48) == [0, 3, 2, 0, 1, 0], "C major, over the open low E"
+    assert chord_shape(45, "min") == [0, 0, 2, 2, 1, 0], "A minor is the open Am shape"
+    assert chord_shape(52, "7") == [0, 2, 0, 1, 0, 0], "E7 is the open E7 shape"
+    assert fret_chord(standard, 52, "7") == [40, 47, 50, 56, 59, 64]     # E B D G# B E
+
+    # On another tuning the fingering stays and the notes follow the
+    # strings. Drop D: the low string is a tone lower in every chord.
     drop_d = [38, 45, 50, 55, 59, 64]
-    assert frets(drop_d, 50) == [0, 0, 0, 2, 3, 2], "D major on drop D keeps its low D"
-    # Whatever the tuning and the chord: every string is on a note of the
-    # chord, at or above its open note, within the eleven frets that takes;
-    # and which octave the root is named in changes nothing.
+    assert fret_chord(drop_d, 52, "7") == [38, 47, 50, 56, 59, 64]       # D B D G# B E
+    assert fret_chord(drop_d, 52, "maj") == [38, 47, 52, 56, 59, 64], \
+        "E major on drop D keeps its fingering: the low string is not fretted up to E"
+    assert fret_chord(drop_d, 50, "maj") == [40, 45, 50, 57, 62, 66]     # E A D A D F#
+    # Open G: the shapes are standard tuning's, so these are not the chords
+    # they are named for.
+    open_g = [38, 43, 50, 55, 59, 62]                    # D G D G B D
+    assert fret_chord(open_g, 55, "maj") == [41, 45, 50, 55, 59, 65]     # F A D G B F
+    assert fret_chord(open_g, 48, "maj") == [38, 46, 52, 55, 60, 62]     # D A# E G C D
+
+    # Whatever the chord: in standard tuning every string is on a note of
+    # it, at or above its open note, within the eleven frets that takes;
+    # which octave the root is named in changes nothing; and on any other
+    # tuning each string is held at the same fret.
     odd = [36, 41, 47, 52, 58, 61]
-    for tuning in (standard, open_g, drop_d, odd):
-        for chord_root in range(48, 60):
-            for quality in ("maj", "min", "7", "maj7", "sus4", "5"):
-                fretted = fret_chord(tuning, chord_root, quality)
-                tones = {(chord_root + t) % 12 for t in chord_tones(quality)}
-                assert all(note % 12 in tones for note in fretted), (tuning, chord_root, quality)
-                assert all(0 <= note - string <= 11 for note, string in zip(fretted, tuning))
-                assert fretted == fret_chord(tuning, chord_root - 24, quality)
+    for chord_root in range(48, 60):
+        for quality in ("maj", "min", "7", "maj7", "sus2", "sus4", "5"):
+            shape = chord_shape(chord_root, quality)
+            tones = {(chord_root + t) % 12 for t in chord_tones(quality)}
+            assert all((string + fret) % 12 in tones for string, fret in zip(standard, shape))
+            assert all(0 <= fret <= 11 for fret in shape), (chord_root, quality, shape)
+            assert shape == chord_shape(chord_root - 24, quality)
+            for tuning in (standard, open_g, drop_d, odd):
+                assert fret_chord(tuning, chord_root, quality) == \
+                    [string + fret for string, fret in zip(tuning, shape)], (tuning, chord_root, quality)
     assert chord_tones("maj") == [0, 4, 7] and chord_tones("5") == [0, 7]
-    assert all(note <= 127 for note in fret_chord([127, 126, 120], 48))
+    # Fewer strings, or more: the first six are standard tuning's, the rest
+    # a fourth apart. And no note goes off the top of the MIDI range.
+    assert chord_shape(52, "maj", n=4) == [0, 2, 2, 1]
+    assert chord_shape(52, "maj", n=8)[:6] == [0, 2, 2, 1, 0, 0] and len(chord_shape(52, "maj", n=8)) == 8
+    assert len(fret_chord(drop_d[:4], 52)) == 4
+    high = fret_chord([127, 126, 120], 52)
+    assert all(note <= 127 for note in high) and [n % 12 for n in high] == [7, 8, 2]
 
     # On each synth: the chord follows the tuning, and the tuning survives.
     for Bank in (StringSynth, BitStringSynth, ModuloKotoSynth):
@@ -1320,10 +1336,10 @@ def test_a_chord_is_fretted_on_whatever_the_strings_are_tuned_to():
         assert [b - o for b, o in zip(s.base, s.open)] == [0, 2, 2, 1, 0, 0], Bank.__name__
         s.set_tuning(open_g)
         assert s.open == open_g == s.base, "a new tuning lets go of the chord"
-        s.set_chord(45, "maj")
-        assert s.base == [n + 2 for n in open_g] and s.open == open_g
-        s.set_chord(45, "min")
-        assert s.base == fret_chord(open_g, 45, "min") != [n + 2 for n in open_g]
+        s.set_chord(45, "maj")                           # the A shape: 0 0 2 2 2 0
+        assert s.base == [38, 43, 52, 57, 61, 62] and s.open == open_g
+        s.set_chord(50, "min")                           # the Dm shape: 1 0 0 2 3 1
+        assert s.base == [39, 43, 50, 57, 62, 63], Bank.__name__
         s.pluck(0, 0.8, burst=False)
         s.render(256)
         s.open_strings(ring_out=True)                    # the ringing string rings out
@@ -1334,7 +1350,7 @@ def test_a_chord_is_fretted_on_whatever_the_strings_are_tuned_to():
         s.open_strings()
         assert s.base == open_g == s._held
 
-    # Through the engine: the tuning is the engine's, a chord is fretted on
+    # Through the engine: the tuning is the engine's, a chord is held on
     # it, the key back to the open strings lets go of the chord, and all of
     # it comes through a switch of synth.
     from synthet.audio_engine import AudioEngine, sd
@@ -1354,10 +1370,11 @@ def test_a_chord_is_fretted_on_whatever_the_strings_are_tuned_to():
         def run():
             eng._callback(out, 256, None, None)
 
+        d_on_drop_d = [40, 45, 50, 57, 62, 66]
         eng.set_tuning(drop_d); eng.set_chord(50, "maj"); run()
-        assert eng.synth.open == drop_d and eng.synth.base == fret_chord(drop_d, 50)
+        assert eng.synth.open == drop_d and eng.synth.base == d_on_drop_d
         eng.set_synth("strings"); run()
-        assert eng.synth.open == drop_d and eng.synth.base == fret_chord(drop_d, 50), \
+        assert eng.synth.open == drop_d and eng.synth.base == d_on_drop_d, \
             "the switch lost the chord or the tuning"
         eng.open_strings(); run()
         assert eng.synth.base == drop_d

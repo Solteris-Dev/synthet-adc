@@ -245,17 +245,19 @@ for as long as it is held.
 A chord type key (`q w e r t y`) acts at once, like a chord key: the chord
 that is fretted becomes that type, and the next chords keep it.
 
-**Chords are fretted on the tuning.** A chord key does not replace the
-strings with a fixed set of notes: each string goes to the nearest note of
-the chord at or above its open note, the way a player frets one. In standard
-tuning that gives the shapes guitarists play (E major is 0 2 2 1 0 0, G major
-3 2 0 0 0 3, in frets from the lowest string). In a tuning that is itself a
-chord, the chord a tone above it is a straight barre at the second fret. And
-a custom tuning gets every chord, voiced its own way: on Drop D the D chords
-keep their low D. The lowest string takes the nearest chord note like the
-others, so it is not always the root. The chord keys run up the C major
-scale (`a` is C, `s` D, `d` E...) whatever the tuning. **`l`** lets go of
-the chord: the open strings again.
+**A chord is a shape, held on the tuning.** A chord key does not replace
+the strings with a fixed set of notes. It holds each string at the fret a
+guitarist holds it at for that chord in standard tuning (E major is
+0 2 2 1 0 0, G major 3 2 0 0 0 3, in frets from the lowest string), whatever
+the strings are tuned to. In standard tuning that is the chord as guitarists
+play it. In a custom tuning the fingering stays and the notes follow the
+strings: E7 on Drop D is D B D G♯ B E, the low string a tone lower than
+usual. The shapes are standard tuning's, so the further a tuning is from it,
+the less a chord key gives the chord it is named for: on Open G the G major
+key gives F A D G B F. The lowest string is held where the shape puts it, so
+it is not always the root. The chord keys run up the C major scale (`a` is
+C, `s` D, `d` E...) whatever the tuning. **`l`** lets go of the chord: the
+open strings again.
 
 A chord key plucks nothing, and strings that are ringing **ring out**: each
 keeps the note it has and takes its new one when it is next plucked. Hold
@@ -310,8 +312,8 @@ volume, the key choices and the on-screen text are remembered per machine.
 
 **Tuning** (the *Tuning…* button): set each open string's pitch independently of
 chord fretting, with common presets (Standard, Drop D, Open G/D, DADGAD,
-half-step down). This is a persistent **open tuning** — chords are fretted on
-it (see above), and the `l` key or *Drop chord → tuning* goes back to it.
+half-step down). This is a persistent **open tuning** — chord shapes are held
+on it (see above), and the `l` key or *Drop chord → tuning* goes back to it.
 Because it's independent of the chord keys, **every mode plays a properly tuned
 instrument** — including `MOUSE_PITCH` and `DUAL_ANALOG`, which otherwise have no
 per-string pitch control (only a global bend).
