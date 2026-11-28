@@ -740,6 +740,26 @@ def test_app_constructs_and_wires():
         sd.OutputStream = orig
 
 
+def test_qt_binding_counts_references_correctly():
+    """PySide6 6.12.0 on Python 3.10/3.11 loses a reference to None on every
+    Qt call that returns nothing, and the app then crashes. The requirements
+    keep that pair apart; this fails loudly if it gets installed anyway."""
+    import sys
+    import PySide6
+    from PySide6 import QtGui, QtWidgets
+    from synthet import app as app_module
+    QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    where = f"PySide6 {PySide6.__version__} on Python {sys.version.split()[0]}"
+    assert not app_module.qt_binding_is_broken(), f"{where} mis-counts references"
+    # the same fault, seen from the calls the envelope editor makes most
+    path = QtGui.QPainterPath()
+    before = sys.getrefcount(None)
+    for _ in range(200):
+        path.lineTo(1.0, 2.0)
+    assert before - sys.getrefcount(None) < 100, f"{where}: lineTo loses None"
+    assert "{pyside}" in app_module.BROKEN_BINDING_HELP
+
+
 def test_app_opens_without_an_audio_device():
     """With no output device the window still opens, says there is no sound,
     and switches off the two controls that need one."""
@@ -767,6 +787,8 @@ def test_app_opens_without_an_audio_device():
 
 
 if __name__ == "__main__":
+    test_qt_binding_counts_references_correctly()    # first: the rest would crash
+    print("test_qt_binding_counts_references_correctly: OK")
     test_app_constructs_and_wires()
     print("test_app_constructs_and_wires: OK")
     test_app_opens_without_an_audio_device()

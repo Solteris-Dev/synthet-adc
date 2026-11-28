@@ -325,8 +325,38 @@ class Main(QtWidgets.QMainWindow):
         return super().closeEvent(ev)
 
 
+def qt_binding_is_broken():
+    """True when this PySide6 mis-counts references on this Python.
+
+    PySide6 6.12.0 on Python 3.10 and 3.11 gives away a reference to None on
+    every Qt call that returns nothing. A window repaints with thousands of
+    such calls, so the program dies within seconds ("none_dealloc"). This
+    measures the fault itself instead of trusting version numbers: a healthy
+    binding leaves None's reference count where it was."""
+    probe = QtCore.QObject()
+    before = sys.getrefcount(None)
+    for _ in range(64):
+        probe.setObjectName("probe")
+    return before - sys.getrefcount(None) >= 32
+
+
+BROKEN_BINDING_HELP = (
+    "This copy of PySide6 ({pyside}) does not work with Python {python}: it "
+    "would crash within seconds.\n\n"
+    "Install one that does, then start synthet-adc again:\n\n"
+    '    pip install "PySide6<6.12"\n\n'
+    "(Python 3.12 or later is not affected.)")
+
+
 def main():
     app = QtWidgets.QApplication(sys.argv)
+    if qt_binding_is_broken():
+        import PySide6
+        text = BROKEN_BINDING_HELP.format(
+            pyside=PySide6.__version__, python=".".join(map(str, sys.version_info[:3])))
+        print(text, file=sys.stderr)
+        QtWidgets.QMessageBox.critical(None, "synthet-adc cannot start", text)
+        return 1
     app.setWindowIcon(branding.app_icon())      # every window; empty without a logo
     win = Main(prefs=QtCore.QSettings("synthet-adc", "synthet-adc"))
     win.show()
