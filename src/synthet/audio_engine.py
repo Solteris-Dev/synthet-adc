@@ -181,6 +181,10 @@ class AudioEngine:
         # chord fretting. Chords override the sounding pitches; this survives so
         # every mode can be tuned and restored to it.
         self.tuning = list(self.synth.base)
+        # How a chord key meets that tuning: False, it holds the chord's
+        # standard-tuning fingering on it; True, each string goes to the
+        # nearest note of the named chord (see synth.fret_chord).
+        self.fit_chords = False
         self.warble_on = False
         self.automation = Automation(
             seconds=8.0,
@@ -200,6 +204,7 @@ class AudioEngine:
         # new bank can carry on from the old one (see _hand_over).
         self._last_chord = None            # (root, quality) of the last chord fretted
         self._chord_live = False           # ...and whether it is still fretted
+        self._fit_live = False             # fit_chords, as the audio thread knows it
         self._warble_live = False
         self._snarl_live = False           # the snarl key, as the audio thread knows it
         self._snarl_hand_live = False      # ...and "only the key snarls"
@@ -352,6 +357,14 @@ class AudioEngine:
         self.tuning = notes
         self._push("tuning", list(self.tuning))
         return True
+
+    def set_fit_chords(self, on):
+        """Choose how a chord key meets the tuning: the chord's standard
+        fingering (off, as it comes) or the named chord fitted to the
+        tuning (on). A chord that is held is fretted again the new way:
+        ringing strings keep their notes until they are next plucked."""
+        self.fit_chords = bool(on)
+        self._push("fit", self.fit_chords)
 
     def restore_tuning(self):
         """Drop any chord override and return the strings to the open tuning."""
@@ -678,7 +691,7 @@ class AudioEngine:
         # plays the chord's arpeggio), and then let go of again.
         bank.set_tuning(list(old.open), glide=0.0)
         if self._last_chord is not None:
-            bank.set_chord(*self._last_chord, glide=0.0)
+            bank.set_chord(*self._last_chord, glide=0.0, fit=self._fit_live)
             if not self._chord_live:
                 bank.open_strings(glide=0.0)
         bank.set_bend(old.bend, glide=0.0)
@@ -776,9 +789,14 @@ class AudioEngine:
                         self.reverb.reset()
                 elif kind == "chord":
                     root, quality, ring_out = payload
-                    self.synth.set_chord(root, quality, ring_out=ring_out)
+                    self.synth.set_chord(root, quality, ring_out=ring_out,
+                                         fit=self._fit_live)
                     self._last_chord = (root, quality)
                     self._chord_live = True
+                elif kind == "fit":
+                    self._fit_live = payload
+                    if self._chord_live and self._last_chord is not None:
+                        self.synth.set_chord(*self._last_chord, ring_out=True, fit=payload)
                 elif kind == "tuning":
                     self.synth.set_tuning(payload)
                     self._chord_live = False

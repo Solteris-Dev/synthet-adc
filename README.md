@@ -29,7 +29,7 @@ Three pillars:
 synthet-adc's code is **substantially AI-generated** — mostly-to-entirely, by design and
 out in the open; we'd rather say so than pretend otherwise. The author mostly worked with Claude models/GPT-5.6/Gemini/Cursor models.
 We stand behind it and test
-what matters (87 headless tests, bit-exact DSP equivalence checks, a human in the loop),
+what matters (88 headless tests, bit-exact DSP equivalence checks, a human in the loop),
 and we treat AI-written code as first-class — but it is provided **as-is, with no
 guarantees** (see [`LICENSE`](LICENSE) and [`SECURITY.md`](SECURITY.md)). Run it at your
 own risk, and if something's off, [open an issue](../../issues/new/choose). 
@@ -145,7 +145,7 @@ window uses it yet.)
 
 ```bash
 python examples/render_demo.py        # renders a ~30 s audio tour to a WAV
-python tests/test_core.py             # 74 headless self-tests (no pytest needed)
+python tests/test_core.py             # 75 headless self-tests (no pytest needed)
 python tests/test_gui.py              # 13 more: the whole window, built off-screen
 ```
 
@@ -259,6 +259,13 @@ it is not always the root. The chord keys run up the C major scale (`a` is
 C, `s` D, `d` E...) whatever the tuning. **`l`** lets go of the chord: the
 open strings again.
 
+For a tuning like that there is a second way, chosen in the *Tuning…* window
+under **Chord keys play**: *the chord they are named for*. Each string then
+goes to the nearest note of the named chord at or above its open note, so
+every chord key gives its chord on any tuning, and the tuning changes how a
+chord is voiced, not which chord it is (Half-step down no longer lowers the
+chords). In standard tuning the two ways are the same.
+
 A chord key plucks nothing, and strings that are ringing **ring out**: each
 keeps the note it has and takes its new one when it is next plucked. Hold
 **Alt** with the chord key and the ringing strings bend into the new chord at
@@ -307,13 +314,15 @@ scale. It opens at 70%, and the app remembers where you leave it.
 **strum-on-hover vs. click-drag**, set the **pitch bend range**, and choose
 which lines of text are shown on the panels (mode and pitch readout, how-to-play
 line, envelope help line), and whether the snarl's flicker is the stronger one. The list of controls and the About box are reached
-from here too. The strum and bend preferences are saved with the session; the
+from here too. The strum and bend preferences are saved with the session, as
+are the tuning and what the chord keys play on it; the
 volume, the key choices and the on-screen text are remembered per machine.
 
 **Tuning** (the *Tuning…* button): set each open string's pitch independently of
 chord fretting, with common presets (Standard, Drop D, Open G/D, DADGAD,
 half-step down). This is a persistent **open tuning** — chord shapes are held
-on it (see above), and the `l` key or *Drop chord → tuning* goes back to it.
+on it, or the named chords fitted to it, as chosen under *Chord keys play*
+(see above), and the `l` key or *Drop chord → tuning* goes back to it.
 Because it's independent of the chord keys, **every mode plays a properly tuned
 instrument** — including `MOUSE_PITCH` and `DUAL_ANALOG`, which otherwise have no
 per-string pitch control (only a global bend).
@@ -398,7 +407,7 @@ out of audio this run, and names the sound system in use and its delay.
 | `src/synthet/midi_io.py` / `storage.py` | optional MIDI; JSON sessions, checked when loaded |
 | `packaging/windows/` | the Windows download: PyInstaller spec, a launcher with a self-test, the Inno Setup installer |
 | `run.py` · `requirements.txt` · `pyproject.toml` | launch from source · deps · package/install config |
-| `tests/` | 87 headless tests, incl. **bit-exact** equivalence of both banks' chunk-vectorised loops against naive per-sample references, and the effects' block versions against per-sample ones |
+| `tests/` | 88 headless tests, incl. **bit-exact** equivalence of both banks' chunk-vectorised loops against naive per-sample references, and the effects' block versions against per-sample ones |
 | `examples/render_demo.py` | offline audio tour, no device needed |
 | `examples/defaults_from_session.py` | turns a saved session into built-in defaults for the synths |
 

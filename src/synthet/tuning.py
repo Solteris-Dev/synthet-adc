@@ -21,6 +21,16 @@ PRESETS = {
 }
 _LO, _HI = 24, 84                      # C1 .. C6 selectable per string
 
+CHORDS_TIP = (
+    "The standard finger placements: a chord key holds each string at the fret\n"
+    "it has for that chord in standard tuning, and the notes follow the tuning.\n"
+    "Half-step down plays every chord a half step lower. On Open G, Open D and\n"
+    "DADGAD no chord key then gives the chord it is named for.\n\n"
+    "The chord they are named for: each string goes to the nearest note of the\n"
+    "chord, at or above its open note. Every chord key gives its chord on any\n"
+    "tuning: the tuning changes how a chord is voiced, not which chord it is.\n\n"
+    "In standard tuning the two are the same.")
+
 
 class TuningDialog(QtWidgets.QDialog):
     def __init__(self, engine, parent=None):
@@ -55,6 +65,19 @@ class TuningDialog(QtWidgets.QDialog):
             tag = " (low)" if i == 0 else " (high)" if i == self.n - 1 else ""
             grid.addRow(f"String {i + 1}{tag}", self.combos[i])
         lay.addLayout(grid)
+
+        # How the chord keys meet this tuning.
+        crow = QtWidgets.QHBoxLayout()
+        crow.addWidget(QtWidgets.QLabel("Chord keys play:"))
+        self.chords = QtWidgets.QComboBox()
+        self.chords.addItem("the standard finger placements", False)
+        self.chords.addItem("the chord they are named for", True)
+        self.chords.setCurrentIndex(1 if engine.fit_chords else 0)
+        self.chords.setToolTip(CHORDS_TIP)
+        self.chords.currentIndexChanged.connect(
+            lambda _index: self.engine.set_fit_chords(bool(self.chords.currentData())))
+        crow.addWidget(self.chords, 1)
+        lay.addLayout(crow)
 
         btns = QtWidgets.QHBoxLayout()
         self.btnRestore = QtWidgets.QPushButton("Drop chord → tuning")

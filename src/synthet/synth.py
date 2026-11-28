@@ -91,7 +91,7 @@ def chord_shape(root_midi: int, quality: str = "maj", n: int = 6):
             for note, string in zip(nearest_chord_notes(strings, root_midi, quality), strings)]
 
 
-def fret_chord(open_notes, root_midi: int, quality: str = "maj"):
+def fret_chord(open_notes, root_midi: int, quality: str = "maj", fit: bool = False):
     """A chord on strings tuned to `open_notes`: the shape it has in
     standard tuning (see chord_shape), held on these strings, as by a
     player who keeps the fingering they know. Returns one MIDI note per
@@ -103,12 +103,17 @@ def fret_chord(open_notes, root_midi: int, quality: str = "maj"):
     are not always those of the chord named: G major's shape on open G is
     F A D G B F.
 
-    (To fret the named chord on any tuning instead, which is what this did
-    at first, return nearest_chord_notes(open_notes, root_midi, quality).)"""
+    With `fit` it is the other way round: each string goes to the nearest
+    note of the named chord at or above its open note (see
+    nearest_chord_notes), so the chord is always the one named and the
+    fingering follows the tuning. In standard tuning the two are the same."""
     open_notes = [int(note) for note in open_notes]
-    shape = chord_shape(root_midi, quality, len(open_notes))
-    return [note + fret if note + fret <= 127 else note + fret - 12
-            for note, fret in zip(open_notes, shape)]
+    if fit:
+        fretted = nearest_chord_notes(open_notes, root_midi, quality)
+    else:
+        shape = chord_shape(root_midi, quality, len(open_notes))
+        fretted = [note + fret for note, fret in zip(open_notes, shape)]
+    return [note if note <= 127 else note - 12 for note in fretted]
 
 
 # --- synthesis --------------------------------------------------------------
@@ -234,13 +239,15 @@ class StringSynth:
         self._fret(self.open, glide, False)
 
     def set_chord(self, root_midi: int, quality: str = "maj", glide: float = 0.03,
-                  ring_out: bool = False):
+                  ring_out: bool = False, fit: bool = False):
         """Fret a chord on the open tuning: the shape the chord has in
         standard tuning, held on these strings (see fret_chord). With
         `ring_out`, a string that is ringing keeps the note it has and takes
         its new one when it is next plucked; without, every string goes to
-        its new note now (ringing ones bend into it)."""
-        self._fret(fret_chord(self.open, root_midi, quality), glide, ring_out)
+        its new note now (ringing ones bend into it). With `fit`, each
+        string goes to the nearest note of the named chord instead of
+        keeping the standard fingering (see fret_chord)."""
+        self._fret(fret_chord(self.open, root_midi, quality, fit), glide, ring_out)
 
     def open_strings(self, glide: float = 0.03, ring_out: bool = False):
         """Let go of the chord: every string back to its open note. With

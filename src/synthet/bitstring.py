@@ -317,15 +317,17 @@ class BitStringSynth:
         self._fret(self.open, False)
 
     def set_chord(self, root_midi: int, quality: str = "maj", glide: float = 0.0,
-                  ring_out: bool = False):
+                  ring_out: bool = False, fit: bool = False):
         """Fret a chord on the open tuning: the shape the chord has in
         standard tuning, held on these strings (see fret_chord). With
         `ring_out`, a string that is ringing keeps the note it has and takes
         its new one when it is next plucked; without, every string goes to
-        its new note now (ringing ones bend into it)."""
+        its new note now (ringing ones bend into it). With `fit`, each
+        string goes to the nearest note of the named chord instead of
+        keeping the standard fingering (see fret_chord)."""
         # Warble follows the harmony: minor chords flicker minor arpeggios.
         self.warble_intervals = [0, 3, 7] if quality in ("min",) else [0, 4, 7]
-        self._fret(fret_chord(self.open, root_midi, quality), ring_out)
+        self._fret(fret_chord(self.open, root_midi, quality, fit), ring_out)
 
     def open_strings(self, glide: float = 0.0, ring_out: bool = False):
         """Let go of the chord: every string back to its open note. With

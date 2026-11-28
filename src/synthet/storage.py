@@ -57,6 +57,7 @@ def session_dict(router, engine):
         "synth": engine.synth_name,
         "warble": engine.warble_on,
         "tuning": list(engine.tuning),           # the open tuning, not a held chord
+        "fit_chords": engine.fit_chords,         # how the chord keys meet that tuning
         "params": dict(engine.param_targets),
         "automation": engine.automation.to_dict(),      # the current synth's lanes
         "lanes_by_synth": engine.all_lanes(),            # every synth's own lanes
@@ -150,6 +151,8 @@ def clean_session(data, synths, lanes):
     tuning = _tuning(data.get("tuning"))
     if tuning is not None:
         clean["tuning"] = tuning
+    if isinstance(data.get("fit_chords"), bool):
+        clean["fit_chords"] = data["fit_chords"]
 
     # Each synth's lanes. The engine checks them lane by lane when it takes
     # them (AudioEngine._clean_lanes), so only their outer shape is looked at
@@ -201,6 +204,8 @@ def apply_session(data, router, engine):
     engine.set_synth(synth, keep_current=False)
     if "warble" in data:
         engine.set_warble(data["warble"])
+    if "fit_chords" in data:
+        engine.set_fit_chords(data["fit_chords"])
     if "tuning" in data:
         engine.set_tuning(data["tuning"])
     # A lane carries its parameter's resting value, and that is what counts.

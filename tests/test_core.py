@@ -1390,6 +1390,125 @@ def test_a_chord_is_its_standard_shape_held_on_whatever_the_tuning_is():
         sd.OutputStream = orig
 
 
+def test_chord_keys_can_give_the_named_chord_on_any_tuning_instead():
+    """A chord key holds the chord's standard-tuning fingering on whatever
+    the strings are tuned to, so on a tuning far from standard it does not
+    give the chord it is named for. The other way is a choice (in the
+    Tuning window): each string goes to the nearest note of the named chord
+    at or above its open note. In standard tuning the two are the same. The
+    choice is the engine's, reaches a chord that is held, comes through a
+    switch of synth and a mute, and is saved with the session."""
+    from synthet import storage
+    from synthet.input_router import InputRouter
+    from synthet.synth import StringSynth, chord_tones, fret_chord
+
+    standard = list(STANDARD_TUNING)
+    drop_d = [38, 45, 50, 55, 59, 64]
+    open_g = [38, 43, 50, 55, 59, 62]                    # D G D G B D
+    half_down = [39, 44, 49, 54, 58, 63]
+    # E major on drop D, each way: only the low string differs.
+    fingering, named = [38, 47, 52, 56, 59, 64], [40, 47, 52, 56, 59, 64]
+    assert fret_chord(drop_d, 52) == fingering == fret_chord(drop_d, 52, fit=False)
+    assert fret_chord(drop_d, 52, fit=True) == named
+    assert fret_chord(drop_d, 50, fit=True) == [38, 45, 50, 57, 62, 66], "D major keeps its low D"
+    assert fret_chord(open_g, 55, fit=True) == open_g, "the tuning's own chord is the open strings"
+    assert fret_chord(open_g, 45, fit=True) == [n + 2 for n in open_g], "a tone up is a barre"
+    assert fret_chord(open_g, 48, fit=True) == [40, 43, 52, 55, 60, 64]  # E G E G C E
+    # What each way makes of a tuning that is standard, moved: the fingering
+    # moves every chord with it; fitted, the chord stays where it is named.
+    assert fret_chord(half_down, 52) == [n - 1 for n in fret_chord(standard, 52)]
+    assert {n % 12 for n in fret_chord(half_down, 52, fit=True)} == {4, 8, 11}, "still E major"
+    # Fitted, whatever the tuning and the chord: every string is on a note
+    # of the chord, at or above its open note, within eleven frets.
+    odd = [36, 41, 47, 52, 58, 61]
+    for tuning in (standard, open_g, drop_d, half_down, odd):
+        for chord_root in range(48, 60):
+            for quality in ("maj", "min", "7", "maj7", "sus2", "sus4", "5"):
+                fitted = fret_chord(tuning, chord_root, quality, fit=True)
+                tones = {(chord_root + t) % 12 for t in chord_tones(quality)}
+                assert all(note % 12 in tones for note in fitted), (tuning, chord_root, quality)
+                assert all(0 <= note - string <= 11 for note, string in zip(fitted, tuning))
+                if tuning is standard:
+                    assert fitted == fret_chord(tuning, chord_root, quality)
+    assert all(note <= 127 for note in fret_chord([127, 126, 120], 48, fit=True))
+
+    for Bank in (StringSynth, BitStringSynth, ModuloKotoSynth):
+        s = Bank(48000, n=6)
+        s.set_tuning(drop_d)
+        s.set_chord(52, "maj")
+        assert s.base == fingering, Bank.__name__
+        s.set_chord(52, "maj", fit=True)
+        assert s.base == named and s.open == drop_d, Bank.__name__
+
+    from synthet.audio_engine import AudioEngine, sd
+    orig = sd.OutputStream
+
+    class DummyStream:
+        def __init__(self, *a, **k): pass
+        def start(self): pass
+        def stop(self): pass
+        def close(self): pass
+
+    sd.OutputStream = DummyStream
+    try:
+        eng = AudioEngine(48000, 256, 2, 6, synth="modulokoto")
+        out = np.zeros((256, 2), dtype=np.float32)
+
+        def run(engine=None):
+            (engine or eng)._callback(out, 256, None, None)
+
+        assert eng.fit_chords is False, "it comes with the standard fingering"
+        eng.set_tuning(drop_d); eng.set_chord(52, "maj"); run()
+        assert eng.synth.base == fingering
+        # Chosen while the chord is held: it is fretted again the new way,
+        # and a string that is ringing keeps its note until its next pluck.
+        eng.pluck(0, 0.8); run()
+        eng.set_fit_chords(True); run()
+        assert eng.fit_chords is True and eng.synth.base == named
+        assert eng.synth._held[0] == fingering[0] and eng.synth._held[1:] == named[1:]
+        eng.pluck(0, 0.8); run()
+        assert eng.synth._held == named
+        # Through a switch of synth, and a mute (a silent copy takes over).
+        eng.set_synth("strings"); run()
+        assert eng.synth.base == named and eng.synth.open == drop_d, "the switch lost the choice"
+        eng.set_mute(True); run()
+        eng.set_fit_chords(False); eng.set_fit_chords(True); run()   # not lost while muted
+        eng.set_mute(False); run()
+        assert eng.synth.base == named and eng.synth.open == drop_d, "the mute lost the choice"
+        eng.set_chord(50, "maj"); run()
+        assert eng.synth.base == [38, 45, 50, 57, 62, 66]
+        # With the chord let go of, choosing changes nothing that sounds.
+        eng.open_strings(); run()
+        eng.set_fit_chords(False); run()
+        assert eng.fit_chords is False and eng.synth.base == drop_d == eng.synth._held
+        eng.set_chord(52, "maj"); run()
+        assert eng.synth.base == fingering
+
+        # Saved with the session, beside the tuning it belongs to. A session
+        # without it, or with nonsense in it, leaves the choice as it is.
+        router = InputRouter(eng, n_strings=6)
+        assert storage.session_dict(router, eng)["fit_chords"] is False
+        eng.set_fit_chords(True)
+        saved = storage.session_dict(router, eng)
+        assert saved["fit_chords"] is True and saved["tuning"] == drop_d
+        eng2 = AudioEngine(48000, 256, 2, 6)
+        router2 = InputRouter(eng2, n_strings=6)
+        storage.apply_session(saved, router2, eng2)
+        eng2.set_chord(52, "maj"); run(eng2)
+        assert eng2.fit_chords is True and eng2.synth.base == named
+        for junk in (None, 1, 0, "yes", [], {}, float("nan")):
+            storage.apply_session({"fit_chords": junk}, router2, eng2)
+            assert eng2.fit_chords is True, junk
+        storage.apply_session({}, router2, eng2)
+        assert eng2.fit_chords is True
+        storage.apply_session({"fit_chords": False}, router2, eng2)
+        eng2.set_chord(52, "maj"); run(eng2)
+        assert eng2.fit_chords is False and eng2.synth.base == fingering
+        assert eng.faults == 0 and eng2.faults == 0
+    finally:
+        sd.OutputStream = orig
+
+
 def test_a_click_on_a_string_plucks_it():
     """While a device strums, pressing its button on a string plucks that
     string: at a set strength, since a click has no speed, and once, however
@@ -2865,7 +2984,7 @@ def test_a_session_is_checked_before_any_of_it_is_applied():
         # and what is usable beside it is still applied.
         junk_values = (None, 7, -3.5, nan, inf, "banana", "", [], [nan], ["x", 1],
                        {}, {"a": 1}, True, [[1, 2], [3]], 1e300)
-        for field in ("mode", "quality", "synth", "warble", "tuning", "params",
+        for field in ("mode", "quality", "synth", "warble", "tuning", "fit_chords", "params",
                       "automation", "lanes_by_synth", "fx", "settings", "version"):
             for junk in junk_values:
                 eng, router = load({field: junk, "settings": {"snap": True}}

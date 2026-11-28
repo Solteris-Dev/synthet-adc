@@ -459,6 +459,19 @@ def test_app_constructs_and_wires():
         win.engine._callback(out, 256, None, None)
         assert win.engine.tuning[0] == PRESETS["Drop D (DADGBE)"][0] + 1
         assert tdlg.preset.currentText() == "Custom"  # no longer a named preset
+        # What the chord keys play on the tuning is chosen here too: the
+        # standard finger placements, as it comes, or the named chord.
+        assert tdlg.chords.count() == 2 and tdlg.chords.currentData() is False
+        assert "standard finger placements" in tdlg.chords.currentText()
+        assert "Open G" in tdlg.chords.toolTip()
+        tdlg.chords.setCurrentIndex(1)
+        win.engine._callback(out, 256, None, None)
+        assert win.engine.fit_chords is True and win.engine._fit_live is True
+        assert TuningDialog(win.engine).chords.currentData() is True, \
+            "opened again, the window forgot the choice"
+        tdlg.chords.setCurrentIndex(0)
+        win.engine._callback(out, 256, None, None)
+        assert win.engine.fit_chords is False and win.engine._fit_live is False
 
         # --- the Controls window: every control listed, keys changeable ---
         from PySide6.QtTest import QTest
