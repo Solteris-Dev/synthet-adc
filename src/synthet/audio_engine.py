@@ -22,6 +22,15 @@ Improvements over the reference `python-instrument-thingie` engine:
 
 Control flows in from the GUI thread through a lock-free queue; the audio
 callback drains it, so no mutation happens on the audio thread from outside.
+
+Who writes what (each thing has one writer, so nothing needs a lock):
+
+* The voice bank, the FX and `param_targets` (the values the sound is made
+  with) belong to the audio thread. The GUI thread asks for changes through
+  the queue and only reads them.
+* The envelope lanes (`automation`: curves, resting values, loop length)
+  belong to the GUI thread, which edits them directly. The audio thread only
+  reads them, and a curve swaps its points in whole so a read is never torn.
 """
 import os
 import queue
@@ -94,8 +103,19 @@ class AudioEngine:
 
         self.q_cmd = queue.Queue()
         self.q_rec = queue.Queue()
-        self.recording = False
+        # The take being recorded: its number while Rec is on, None while it
+        # is off. One value, so the audio thread reads "recording, and into
+        # which take" in a single step. Every recorded block carries the
+        # number, see _collect_take.
+        self._rec_take = None
+        self._take_id = 0
         self.muted = False         # emergency kill switch: silence the output
+
+        # The audio thread's own notes on how the bank is being played, so a
+        # new bank can carry on from the old one (see _hand_over).
+        self._last_chord = None            # (root, quality) of the last chord fretted
+        self._warble_live = False
+        self._was_playing = False          # Play, as of the last block
 
         # Output safety (see the constants at the top of this file).
         self._trim = bank_trim(self.synth_name)
@@ -114,8 +134,9 @@ class AudioEngine:
         # back when they are picked again. A synth not played yet starts
         # from its built-in lanes (see factory_lanes).
         self._lane_memory = {}
-        self._lanes_on_the_way = None      # handed to the audio thread, not yet live
-        self._apply_lanes(self.factory_lanes(self.synth_name))
+        lanes = self.factory_lanes(self.synth_name)
+        self._apply_lanes(lanes)
+        self.param_targets.update(self._rests(lanes))
 
         # FX. The reverb's wet amount is the `reverb` lane; its other
         # settings live in `reverb_params` (the GUI thread's copy) and reach
@@ -154,6 +175,8 @@ class AudioEngine:
         self.q_cmd.put((kind, payload))
 
     def pluck(self, string, velocity=1.0):
+        if self.muted:
+            return                 # the kill switch is down: not played, not kept
         self._push("pluck", (int(string), float(velocity)))
 
     def set_chord(self, root_midi, quality="maj"):
@@ -238,8 +261,7 @@ class AudioEngine:
         synth, and what the others had when last played. A synth never
         played is left out; it will start from its built-in lanes."""
         lanes = dict(self._lane_memory)
-        waiting = self._lanes_on_the_way
-        lanes[self.synth_name] = waiting if waiting is not None else self.current_lanes()
+        lanes[self.synth_name] = self.current_lanes()
         return lanes
 
     def load_all_lanes(self, lanes_by_synth):
@@ -264,42 +286,37 @@ class AudioEngine:
         value = float(np.clip(value, 0.0, 1.0))
         lane = self.automation.lanes.get(name)
         if lane is not None:
-            lane.default = value           # at once, for the GUI
-        # ...and again through the queue, so that it lands after a voice-bank
-        # swap that is still waiting there (a swap resets every lane to the
-        # new bank's defaults when the audio thread carries it out).
-        self._push("rest", (str(name), value, True))
+            lane.default = value           # the lane itself: the GUI thread's
+        # The value the sound is made with is the audio thread's. Through the
+        # queue it lands after a synth switch still waiting there, which sets
+        # every value to the new synth's resting ones.
+        self._push("rest", (str(name), value))
 
     def set_synth(self, name, keep_current=True):
-        """Swap the voice bank. The instance is built on the GUI thread and
-        handed to the audio thread through the queue (it isn't audible until
-        the callback installs it, so this is race-free).
+        """Swap the voice bank. The instance is built here, on the GUI
+        thread, and handed to the audio thread through the queue. The audio
+        thread puts it in place and gives it the notes, bend and warble the
+        old bank was playing (see _hand_over), so changes still waiting in
+        the queue ahead of the switch are not lost.
 
-        The envelopes change with it: the synth being left keeps its lanes
-        as they are now, and the one being picked gets back the lanes it had
-        (or its built-in ones, the first time). `keep_current=False` skips
-        the keeping, for a session load that has just replaced them."""
+        The envelopes change with it, and at once, since they are the GUI
+        thread's: the synth being left keeps its lanes as they are now, and
+        the one being picked gets back the lanes it had (or its built-in
+        ones, the first time). An edit made straight after this call is
+        therefore an edit to the synth just picked. `keep_current=False`
+        skips the keeping, for a session load that has just replaced them."""
         if name not in self.SYNTHS:
             return False
         if keep_current:
-            # If the last switch has not been carried out yet (two in quick
-            # succession), the live lanes still belong to the synth before
-            # it; the ones for the synth being left are those on their way.
-            waiting = self._lanes_on_the_way
-            self._lane_memory[self.synth_name] = (
-                waiting if waiting is not None else self.current_lanes())
+            self._lane_memory[self.synth_name] = self.current_lanes()
         lanes = self._lane_memory.pop(name, None) or self.factory_lanes(name)
-        self._lanes_on_the_way = lanes
+        self._apply_lanes(lanes)
         inst = self.SYNTHS[name](samplerate=self.sr, n=self.n_strings)
-        inst.set_tuning(list(self.synth.base))     # keep the current fretting
-        if hasattr(inst, "set_warble"):
-            inst.set_warble(self.warble_on)
         self.synth_name = name
-        # The trim travels with the instance so the audio thread switches
-        # both in the same block.
-        # The trim, the overdrive gate and the lanes travel with the bank,
-        # so the audio thread changes all of them in one block.
-        self._push("synth", (inst, bank_trim(name), name in drive_fx.BANKS, lanes))
+        # The trim, the overdrive gate and the resting values travel with
+        # the bank, so the audio thread changes all of them in one block.
+        self._push("synth", (inst, bank_trim(name), name in drive_fx.BANKS,
+                             self._rests(lanes)))
         return True
 
     def set_warble(self, on: bool):
@@ -315,14 +332,24 @@ class AudioEngine:
     def play(self, on: bool):
         self.automation.playing = bool(on)
 
+    @property
+    def recording(self):
+        return self._rec_take is not None
+
     def start_record(self):
         """Begin a new take. Anything recorded before and never saved is
-        dropped, so it cannot end up at the front of this one."""
-        self.discard_take()
-        self.recording = True
+        dropped, so it cannot end up at the front of this one. The take gets
+        a new number: a block the audio thread was still writing when the
+        last take was stopped carries the old number and is thrown away
+        when it arrives."""
+        self.discard_take()             # ...which also moves on to a new number
+        self._rec_take = self._take_id
 
     def stop_record(self):
-        self.recording = False
+        """End the take. A block the audio thread is writing at this very
+        moment (5 ms at the default settings) may arrive too late to be part
+        of it."""
+        self._rec_take = None
 
     def set_mute(self, on: bool):
         """Emergency kill switch. Read live in the callback (an atomic bool),
@@ -391,9 +418,10 @@ class AudioEngine:
         self._push("reverb_on", self.reverb_on)
 
     def _apply_lanes(self, state):
-        """Make `state` (see factory_lanes) the live lanes: every curve, each
-        lane's resting value, the loop length, and the live parameter values
-        (a playing envelope then overwrites those each block as usual)."""
+        """GUI thread: make `state` (see factory_lanes) the live lanes: every
+        curve, each lane's resting value and the loop length. The values the
+        sound is made with are not touched here; they follow on the audio
+        thread (see the "synth" command)."""
         self.automation.set_seconds(state["seconds"])
         for name, lane in self.automation.lanes.items():
             saved = state["lanes"].get(name)
@@ -401,7 +429,11 @@ class AudioEngine:
                 continue
             lane.set_points(saved["points"])       # swapped in whole, see Curve
             lane.default = float(saved["default"])
-            self.param_targets[name] = lane.default
+
+    @staticmethod
+    def _rests(state):
+        """Each lane's resting value, from lanes in the factory_lanes shape."""
+        return {name: float(lane["default"]) for name, lane in state["lanes"].items()}
 
     # -- FX ---------------------------------------------------------------
     def set_vst3(self, path):
@@ -416,6 +448,43 @@ class AudioEngine:
         return True
 
     # -- the audio callback ----------------------------------------------
+    def _hand_over(self, bank):
+        """Audio thread: put `bank` in the sounding bank's place, playing
+        what that one was playing: the same notes, the same bend, warble on
+        or off, and the chord the warble follows. Both a synth switch and the
+        mute (which swaps in a silent copy) come through here, so neither can
+        forget one of these.
+
+        It happens here, not where the bank is built, because the queue may
+        still hold a tuning or a chord from before the switch was asked for;
+        by now those have been carried out on the old bank."""
+        old = self.synth
+        if self._last_chord is not None:
+            # Only so the bank knows major from minor (its warble plays the
+            # chord's arpeggio); the notes themselves are set just below.
+            bank.set_chord(*self._last_chord, glide=0.0)
+        bank.set_tuning(list(old.base), glide=0.0)
+        bank.set_bend(old.bend, glide=0.0)
+        if hasattr(bank, "set_warble"):
+            bank.set_warble(self._warble_live)
+        self.synth = bank
+
+    def _follow_play(self, frames):
+        """Audio thread: move the playhead on and let drawn envelopes drive
+        the parameters. A lane overrides its resting value while Play is on,
+        and only then: when Play goes off, everything returns to rest."""
+        playing = self.automation.playing
+        self.automation.advance(frames / self.sr)
+        if playing:
+            for name, val in self.automation.sample_all().items():
+                if name in self.param_targets:
+                    self.param_targets[name] = val
+        elif self._was_playing:
+            for name, lane in self.automation.lanes.items():
+                if name in self.param_targets:
+                    self.param_targets[name] = lane.default
+        self._was_playing = playing
+
     def _apply_commands(self, muted=False):
         try:
             while True:
@@ -426,21 +495,16 @@ class AudioEngine:
                     i, vel = payload
                     self.synth.pluck(i, vel, brightness=self.param_targets["brightness"])
                 elif kind == "kill":
-                    # A silent bank of the same kind, keeping the tuning,
-                    # fretting and bend of the one it replaces.
-                    old = self.synth
-                    if type(payload) is type(old):
-                        payload.set_tuning(list(old.base))
-                        payload.set_bend(old.bend)
-                        if hasattr(payload, "set_warble"):
-                            payload.set_warble(self.warble_on)
-                        self.synth = payload
-                    elif hasattr(old, "damp_all"):   # the bank changed meanwhile
-                        old.damp_all()
+                    # A silent bank of the same kind takes over.
+                    if type(payload) is type(self.synth):
+                        self._hand_over(payload)
+                    elif hasattr(self.synth, "damp_all"):   # the bank changed meanwhile
+                        self.synth.damp_all()
                     self.overdrive.reset()
                     self.reverb.reset()
                 elif kind == "chord":
                     self.synth.set_chord(*payload)
+                    self._last_chord = payload
                 elif kind == "tuning":
                     self.synth.set_tuning(payload)
                 elif kind == "bend":
@@ -449,21 +513,22 @@ class AudioEngine:
                     name, value = payload
                     self.param_targets[name] = float(np.clip(value, 0.0, 1.0))
                 elif kind == "synth":
-                    self.synth, self._trim, self._drive_live, lanes = payload
+                    bank, self._trim, self._drive_live, rests = payload
+                    self._hand_over(bank)
                     self.overdrive.reset()
-                    self._apply_lanes(lanes)       # this synth's own envelopes
-                    if self._lanes_on_the_way is lanes:
-                        self._lanes_on_the_way = None
+                    # This synth's own resting values. A playing envelope
+                    # writes over them later in this same block, as usual.
+                    for name, value in rests.items():
+                        if name in self.param_targets:
+                            self.param_targets[name] = value
                 elif kind == "rest":
-                    name, value, live = payload
-                    lane = self.automation.lanes.get(name)
-                    if lane is not None:
-                        lane.default = value
-                    if live:
+                    name, value = payload
+                    if name in self.param_targets:
                         self.param_targets[name] = value
                 elif kind == "drive":
                     self.overdrive.tuning = payload
                 elif kind == "warble":
+                    self._warble_live = bool(payload)
                     if hasattr(self.synth, "set_warble"):
                         self.synth.set_warble(payload)
                 elif kind == "reverb":
@@ -484,6 +549,7 @@ class AudioEngine:
         take effect, so the silent app shows what it would play."""
         if self.stream is None:
             self._apply_commands(self.muted)
+            self._follow_play(0)           # nothing moves the playhead: no sound
 
     def _callback(self, outdata, frames, time, status):
         if status is not None and getattr(status, "output_underflow", False):
@@ -491,12 +557,7 @@ class AudioEngine:
         muted = self.muted                 # one read, the same for the whole block
         self._apply_commands(muted)
 
-        # Advance the playhead and let drawn envelopes drive live parameters.
-        self.automation.advance(frames / self.sr)
-        if self.automation.playing:
-            for name, val in self.automation.sample_all().items():
-                if name in self.param_targets:
-                    self.param_targets[name] = val
+        self._follow_play(frames)
 
         # Continuous timbre params flow to the voice bank every block (the
         # Bitstring's lattice depth / tone / sustain are live, not pluck-time).
@@ -542,9 +603,10 @@ class AudioEngine:
 
         # A take is what was played, not how loud it was monitored: record
         # before the master volume.
-        if self.recording:
+        take = self._rec_take               # one read: recording, and into which take
+        if take is not None:
             try:
-                self.q_rec.put_nowait(stereo.copy())
+                self.q_rec.put_nowait((take, stereo.copy()))
             except queue.Full:
                 pass
 
@@ -563,9 +625,14 @@ class AudioEngine:
 
     # -- rendering out ----------------------------------------------------
     def _collect_take(self):
+        """Move recorded blocks from the queue into the take. A block from
+        an earlier take (the audio thread was still writing it when that take
+        was stopped) is dropped: it belongs to nothing any more."""
         try:
             while True:
-                self._take.append(self.q_rec.get_nowait())
+                take, block = self.q_rec.get_nowait()
+                if take == self._take_id:
+                    self._take.append(block)
         except queue.Empty:
             pass
 
@@ -576,7 +643,17 @@ class AudioEngine:
 
     def discard_take(self):
         self._collect_take()
+        self._retire_take()
+
+    def _retire_take(self):
+        """The take is finished with (written, or thrown away): empty it and
+        move on to a new number, so a block of it that is still on its way
+        from the audio thread is dropped instead of starting a take of its
+        own. A recording still running carries on under the new number."""
         self._take = []
+        self._take_id += 1
+        if self._rec_take is not None:
+            self._rec_take = self._take_id
 
     def render_wav(self, path):
         """Write the take to `path`. Returns False when nothing was recorded.
@@ -592,7 +669,7 @@ class AudioEngine:
         if folder:
             os.makedirs(folder, exist_ok=True)
         sf.write(path, np.concatenate(self._take, axis=0), self.sr)
-        self._take = []
+        self._retire_take()
         return True
 
     def close(self):

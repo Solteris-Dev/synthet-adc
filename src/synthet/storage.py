@@ -74,14 +74,19 @@ def apply_session(data, router, engine):
     if isinstance(lanes, dict):
         engine.load_all_lanes(lanes)
     # Switching (even to the synth already playing) is what makes the loaded
-    # lanes the live ones, on the audio thread, together with the bank.
+    # lanes the live ones, and the bank's values the lanes' resting values.
     engine.set_synth(synth, keep_current=False)
     if "warble" in data:
         engine.set_warble(bool(data["warble"]))
     if data.get("tuning"):
         engine.set_tuning(data["tuning"])
-    for name, val in data.get("params", {}).items():
-        engine.set_param(name, val)
+    # Each lane carries its parameter's resting value. "params" is only what
+    # the values happened to be at the moment of saving (part-way along an
+    # envelope, if Play was on), so it is used only by a session that has no
+    # lanes, and then as the resting values.
+    if not isinstance(lanes, dict):
+        for name, val in data.get("params", {}).items():
+            engine.set_lane_rest(name, val)
     drive = data.get("fx", {}).get("overdrive")
     if isinstance(drive, dict):
         engine.set_drive_params(drive)
