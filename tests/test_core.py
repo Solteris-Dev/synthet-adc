@@ -1375,6 +1375,129 @@ def test_session_keeps_lane_resting_values():
         sd.OutputStream = orig
 
 
+def test_each_synth_keeps_its_own_envelopes():
+    """Curves, resting values and the loop length belong to a synth. Leaving
+    it keeps them; coming back restores them; a synth not played yet starts
+    from its built-in lanes."""
+    restore = _quiet_stream()
+    try:
+        from synthet.audio_engine import AudioEngine
+        from synthet import storage
+        from synthet.input_router import InputRouter
+        from synthet.synth import StringSynth
+        out = np.zeros((256, 2), dtype=np.float32)
+
+        def switch(eng, name):
+            assert eng.set_synth(name)
+            eng._callback(out, 256, None, None)       # the swap lands here
+
+        eng = AudioEngine(48000, 256, 2, 6)               # strings
+        lanes = eng.automation.lanes
+        ramp = [(1.0, 0.2), (5.0, 0.9)]
+        lanes["gain"].set_points(ramp)
+        eng.set_lane_rest("reverb", 0.9)
+        eng.automation.set_seconds(12.0)
+        eng._callback(out, 256, None, None)
+
+        switch(eng, "modulokoto")                        # never played: built-in lanes
+        assert lanes["gain"].points() == [] and eng.automation.seconds == 8.0
+        assert lanes["reverb"].default == ModuloKotoSynth.DEFAULTS["reverb"]
+        assert eng.param_targets["reverb"] == ModuloKotoSynth.DEFAULTS["reverb"]
+        dip = [(0.0, 1.0), (2.0, 0.1), (4.0, 1.0)]
+        lanes["bits"].set_points(dip)
+        eng.automation.set_seconds(4.0)
+
+        switch(eng, "bitstring")
+        assert lanes["bits"].points() == [] and lanes["gain"].points() == []
+        switch(eng, "strings")                           # back: as it was left
+        assert lanes["gain"].points() == ramp and lanes["bits"].points() == []
+        assert lanes["reverb"].default == 0.9 == eng.param_targets["reverb"]
+        assert eng.automation.seconds == 12.0
+        switch(eng, "modulokoto")
+        assert lanes["bits"].points() == dip and eng.automation.seconds == 4.0
+        assert lanes["gain"].points() == []
+
+        # Two switches before the audio thread has carried out the first:
+        # nobody's lanes end up under another synth's name.
+        eng.set_synth("strings")
+        eng.set_synth("bitstring")
+        eng._callback(out, 256, None, None)
+        assert lanes["gain"].points() == [] and lanes["bits"].points() == []
+        switch(eng, "strings")
+        assert lanes["gain"].points() == ramp and eng.automation.seconds == 12.0
+        switch(eng, "modulokoto")
+        assert lanes["bits"].points() == dip
+
+        # A session carries every synth's lanes.
+        saved = storage.session_dict(InputRouter(eng, n_strings=6), eng)
+        assert set(saved["lanes_by_synth"]) == set(AudioEngine.SYNTHS)
+        fresh = AudioEngine(48000, 256, 2, 6)
+        storage.apply_session(saved, InputRouter(fresh, n_strings=6), fresh)
+        fresh._callback(out, 256, None, None)
+        assert fresh.synth_name == "modulokoto"
+        assert fresh.automation.lanes["bits"].points() == dip and fresh.automation.seconds == 4.0
+        switch(fresh, "strings")
+        assert fresh.automation.lanes["gain"].points() == ramp
+        assert fresh.automation.lanes["reverb"].default == 0.9
+        assert fresh.automation.seconds == 12.0
+        switch(fresh, "bitstring")
+        assert fresh.automation.lanes["gain"].points() == []
+
+        # A session from before this (one set of lanes) gives them to the
+        # synth it was saved on; the others start as built in.
+        older = dict(saved)
+        del older["lanes_by_synth"]
+        older["synth"] = "bitstring"
+        older["automation"] = {"seconds": 6.0, "lanes": {
+            "gain": {"points": [[0.5, 0.3], [3.0, 0.6]], "default": 0.7}}}
+        old = AudioEngine(48000, 256, 2, 6)
+        storage.apply_session(older, InputRouter(old, n_strings=6), old)
+        old._callback(out, 256, None, None)
+        assert old.synth_name == "bitstring" and old.automation.seconds == 6.0
+        assert old.automation.lanes["gain"].points() == [(0.5, 0.3), (3.0, 0.6)]
+        assert old.automation.lanes["gain"].default == 0.7
+        assert old.automation.lanes["bits"].default == BitStringSynth.DEFAULTS["bits"]
+        switch(old, "strings")
+        assert old.automation.lanes["gain"].points() == [] and old.automation.seconds == 8.0
+
+        # Junk in a session file is ignored, lane by lane.
+        junk = dict(saved)
+        junk["synth"] = "strings"
+        junk["lanes_by_synth"] = {
+            "strings": {"seconds": "soon", "lanes": {
+                "gain": {"points": "nope", "default": 0.4},
+                "reverb": {"points": [[1, 0.5]], "default": 7},
+                "no_such_lane": {"points": [], "default": 0.1}}},
+            "no_such_synth": {"lanes": {}},
+            "bitstring": "nonsense"}
+        j = AudioEngine(48000, 256, 2, 6)
+        storage.apply_session(junk, InputRouter(j, n_strings=6), j)
+        j._callback(out, 256, None, None)
+        assert j.automation.seconds == 8.0
+        assert j.automation.lanes["gain"].default == StringSynth.DEFAULTS["gain"]
+        assert j.automation.lanes["reverb"].points() == [(1.0, 0.5)]
+        assert j.automation.lanes["reverb"].default == 1.0
+        assert "no_such_lane" not in j.automation.lanes
+
+        # Built-in curves: a synth can come with drawn lanes and its own loop.
+        StringSynth.DEFAULT_CURVES = {"brightness": [(0.0, 0.2), (2.0, 0.8)]}
+        StringSynth.DEFAULT_LOOP = 2.0
+        try:
+            made = AudioEngine(48000, 256, 2, 6)
+            assert made.automation.lanes["brightness"].points() == [(0.0, 0.2), (2.0, 0.8)]
+            assert made.automation.seconds == 2.0
+            assert made.lane_default_points("brightness") == [(0.0, 0.2), (2.0, 0.8)]
+            assert made.lane_default_points("gain") == []
+            assert made.lane_default("brightness") == StringSynth.DEFAULTS["brightness"]
+            switch(made, "modulokoto")
+            assert made.automation.lanes["brightness"].points() == []
+            assert made.automation.seconds == 8.0
+        finally:
+            del StringSynth.DEFAULT_CURVES, StringSynth.DEFAULT_LOOP
+    finally:
+        restore()
+
+
 def test_engine_overdrive_is_strings_only():
     from synthet.audio_engine import sd
     orig = sd.OutputStream

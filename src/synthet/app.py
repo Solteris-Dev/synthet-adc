@@ -133,6 +133,11 @@ class Main(QtWidgets.QMainWindow):
         if self.engine.audio_error:
             self.controls.status.setText(
                 f"No sound: no audio output ({self.engine.audio_error})")
+            # With no stream nothing would carry out queued commands (a synth
+            # switch, a loaded session's lanes), so a timer does.
+            self._idle_timer = QtCore.QTimer(self)
+            self._idle_timer.timeout.connect(self.engine.run_pending)
+            self._idle_timer.start(50)
             why = "Needs an audio output device, and none could be opened."
             for button in (self.fxbar.btnPlay, self.controls.btnRec):
                 button.setEnabled(False)
@@ -211,6 +216,7 @@ class Main(QtWidgets.QMainWindow):
     def _on_synth(self, name: str):
         if self.engine.set_synth(name):
             self._show_synth_options()
+            self.envelope.clear_history()      # undo steps belonged to the other synth's lanes
             self.controls.status.setText(f"Synth: {name}")
 
     # -- envelope undo ----------------------------------------------------

@@ -27,7 +27,8 @@ def session_dict(router, engine):
         "warble": engine.warble_on,
         "tuning": list(engine.tuning),           # the open tuning, not a held chord
         "params": dict(engine.param_targets),
-        "automation": engine.automation.to_dict(),
+        "automation": engine.automation.to_dict(),      # the current synth's lanes
+        "lanes_by_synth": engine.all_lanes(),            # every synth's own lanes
         "fx": {"overdrive": dict(engine.drive_params),
                "reverb": dict(engine.reverb_params, on=engine.reverb_on)},
         "settings": {
@@ -44,21 +45,24 @@ def apply_session(data, router, engine):
         router.set_mode(data["mode"])
     if "quality" in data:
         router.quality = data["quality"]
-    if data.get("synth") in engine.SYNTHS:
-        engine.set_synth(data["synth"])
+    # Each synth has its own lanes. A session from before that has one set,
+    # which belongs to the synth it was saved on.
+    synth = data["synth"] if data.get("synth") in engine.SYNTHS else engine.synth_name
+    lanes = data.get("lanes_by_synth")
+    if not isinstance(lanes, dict) and isinstance(data.get("automation"), dict):
+        old = data["automation"]
+        lanes = {synth: {"seconds": old.get("seconds"), "lanes": old.get("lanes")}}
+    if isinstance(lanes, dict):
+        engine.load_all_lanes(lanes)
+    # Switching (even to the synth already playing) is what makes the loaded
+    # lanes the live ones, on the audio thread, together with the bank.
+    engine.set_synth(synth, keep_current=False)
     if "warble" in data:
         engine.set_warble(bool(data["warble"]))
     if data.get("tuning"):
         engine.set_tuning(data["tuning"])
     for name, val in data.get("params", {}).items():
         engine.set_param(name, val)
-    if "automation" in data:
-        engine.automation.load_dict(data["automation"])
-        # The bank swap above is still queued, and resets every lane's
-        # resting value when it happens: queue the session's values behind it.
-        engine.restore_lane_rests(
-            {name: lane.default for name, lane in engine.automation.lanes.items()
-             if name in data["automation"].get("lanes", {})})
     drive = data.get("fx", {}).get("overdrive")
     if isinstance(drive, dict):
         engine.set_drive_params(drive)

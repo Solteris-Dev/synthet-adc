@@ -726,8 +726,41 @@ def test_app_constructs_and_wires():
         saved = storage.session_dict(win.router, win.engine)
         auto.set_seconds(8.0)
         storage.apply_session(saved, win.router, win.engine)
+        win.engine._callback(out, 256, None, None)   # the lanes land with the bank
         assert auto.seconds == 12.0
         auto.set_seconds(8.0)
+
+        # Each synth keeps its own envelopes. Picking another synth shows that
+        # synth's lanes, and coming back shows these again; the undo list is
+        # emptied on the way, since its steps were about the other lanes.
+        win.fxbar.lanes["gain"].click()
+        gain = win.engine.automation.lane("gain")
+        ed.reset_lane("gain")
+        press(0.1, 0.7, left); drag(0.6, 0.2, left); release(0.6, 0.2, left)
+        mine = gain.points()
+        assert len(mine) == 2 and win.engine.synth_name == "bitstring"
+        pick_synth("modulokoto")
+        assert gain.points() == [], "the koto has its own (undrawn) gain lane"
+        assert ed.undo() is None, "undo must not reach into another synth's lanes"
+        press(0.2, 0.5, left); release(0.2, 0.5, left)       # draw a point on the koto
+        koto_points = gain.points()
+        pick_synth("bitstring")
+        assert same(gain.points(), mine)
+        pick_synth("modulokoto")
+        assert same(gain.points(), koto_points)
+        ed.reset_lane("gain")
+        pick_synth("bitstring")
+        # Right-click puts a lane back to the synth's built-in curve, when it
+        # comes with one, not just to flat.
+        BitStringSynth.DEFAULT_CURVES = {"gain": [(0.0, 0.3), (4.0, 0.6)]}
+        try:
+            press(0.3, 0.3, right); release(0.3, 0.3, right)
+            assert gain.points() == [(0.0, 0.3), (4.0, 0.6)]
+            assert gain.default == BitStringSynth.DEFAULTS["gain"]
+        finally:
+            del BitStringSynth.DEFAULT_CURVES
+        ed.reset_lane("gain")
+        assert gain.points() == []
 
         ed.clear_history()                           # as a session load does
         assert ed.undo() is None and ed.redo() is None
@@ -781,6 +814,14 @@ def test_app_opens_without_an_audio_device():
         assert win.controls.status.full_text.startswith("No sound")
         assert not win.fxbar.btnPlay.isEnabled() and not win.controls.btnRec.isEnabled()
         assert win.controls.btnMute.isEnabled() and win.fxbar.btnFx.isEnabled()
+        # With no audio thread, a timer carries out what is queued: picking
+        # a synth still changes the bank and shows that synth's lanes.
+        from synthet.bitstring import BitStringSynth
+        win.controls.synths["bitstring"].click()
+        win.engine.run_pending()                     # what the timer calls
+        assert isinstance(win.engine.synth, BitStringSynth)
+        assert win.engine.param_targets["bits"] == BitStringSynth.DEFAULTS["bits"]
+        assert win._idle_timer.isActive()
         win.close()
     finally:
         sd.OutputStream = orig

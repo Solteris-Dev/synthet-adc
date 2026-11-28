@@ -107,7 +107,15 @@ class AudioEngine:
         # Seeded from the active bank's per-synth defaults just below.
         self.param_targets = {"gain": 0.8, "brightness": 0.7, "reverb": 0.15,
                               "drive": 0.0, "bits": 0.85, "sustain": 0.6}
-        self._apply_synth_defaults()
+
+        # Each synth has its own envelopes: its curves, resting values and
+        # loop length. The live ones are in `automation`; what the other
+        # synths had when last played is kept here, by synth name, and put
+        # back when they are picked again. A synth not played yet starts
+        # from its built-in lanes (see factory_lanes).
+        self._lane_memory = {}
+        self._lanes_on_the_way = None      # handed to the audio thread, not yet live
+        self._apply_lanes(self.factory_lanes(self.synth_name))
 
         # FX. The reverb's wet amount is the `reverb` lane; its other
         # settings live in `reverb_params` (the GUI thread's copy) and reach
@@ -180,13 +188,75 @@ class AudioEngine:
         """Whether the current voice bank has the warble effect."""
         return hasattr(self.SYNTHS[self.synth_name], "set_warble")
 
+    # -- each synth's own lanes -------------------------------------------
+    def factory_lanes(self, synth):
+        """A synth's built-in lanes, as it comes: its DEFAULTS are the
+        resting values and its DEFAULT_CURVES (lane -> [(seconds, value),
+        ...]) the drawn curves, on a loop of DEFAULT_LOOP seconds."""
+        cls = self.SYNTHS[synth]
+        rests = getattr(cls, "DEFAULTS", {})
+        curves = getattr(cls, "DEFAULT_CURVES", {})
+        return {
+            "seconds": float(getattr(cls, "DEFAULT_LOOP", 8.0)),
+            "lanes": {name: {"points": [tuple(p) for p in curves.get(name, ())],
+                             "default": float(rests.get(name, 0.5))}
+                      for name in self.automation.lanes},
+        }
+
+    def current_lanes(self):
+        """The live lanes as plain data, in the same shape as factory_lanes."""
+        return {
+            "seconds": self.automation.seconds,
+            "lanes": {name: {"points": curve.points(), "default": curve.default}
+                      for name, curve in self.automation.lanes.items()},
+        }
+
+    def _clean_lanes(self, synth, state):
+        """`state` (from a session file, so anything may be in it) laid over
+        the synth's built-in lanes: what is missing or unusable stays as built in."""
+        clean = self.factory_lanes(synth)
+        if not isinstance(state, dict):
+            return clean
+        try:
+            clean["seconds"] = float(state.get("seconds", clean["seconds"]))
+        except (TypeError, ValueError):
+            pass
+        lanes = state.get("lanes")
+        for name, lane in (lanes.items() if isinstance(lanes, dict) else ()):
+            if name not in clean["lanes"] or not isinstance(lane, dict):
+                continue
+            try:
+                points = [(float(t), float(v)) for t, v in lane.get("points", [])]
+                rest = float(lane.get("default", clean["lanes"][name]["default"]))
+            except (TypeError, ValueError):
+                continue
+            clean["lanes"][name] = {"points": points, "default": min(1.0, max(0.0, rest))}
+        return clean
+
+    def all_lanes(self):
+        """Every synth's lanes, for saving: the live ones for the current
+        synth, and what the others had when last played. A synth never
+        played is left out; it will start from its built-in lanes."""
+        lanes = dict(self._lane_memory)
+        waiting = self._lanes_on_the_way
+        lanes[self.synth_name] = waiting if waiting is not None else self.current_lanes()
+        return lanes
+
+    def load_all_lanes(self, lanes_by_synth):
+        """Replace what each synth remembers (a session was loaded). The
+        current synth's lanes change when it is next switched to; the caller
+        does that with set_synth(name, keep_current=False)."""
+        self._lane_memory = {
+            synth: self._clean_lanes(synth, state)
+            for synth, state in dict(lanes_by_synth).items() if synth in self.SYNTHS}
+
     def lane_default(self, name):
-        """The current voice bank's own resting value for a lane."""
-        defaults = getattr(self.SYNTHS[self.synth_name], "DEFAULTS", {})
-        if name in defaults:
-            return float(defaults[name])
-        lane = self.automation.lanes.get(name)
-        return lane.default if lane is not None else 0.5
+        """The current synth's built-in resting value for a lane."""
+        return self.factory_lanes(self.synth_name)["lanes"].get(name, {}).get("default", 0.5)
+
+    def lane_default_points(self, name):
+        """The current synth's built-in curve for a lane ([] when it is flat)."""
+        return list(self.factory_lanes(self.synth_name)["lanes"].get(name, {}).get("points", []))
 
     def set_lane_rest(self, name, value):
         """Set a lane's resting value: what the parameter is now, and what an
@@ -200,18 +270,26 @@ class AudioEngine:
         # new bank's defaults when the audio thread carries it out).
         self._push("rest", (str(name), value, True))
 
-    def restore_lane_rests(self, rests):
-        """Put back lanes' resting values from a loaded session, without
-        touching the live parameter values (the session restores those)."""
-        for name, value in dict(rests).items():
-            self._push("rest", (str(name), float(np.clip(value, 0.0, 1.0)), False))
-
-    def set_synth(self, name):
+    def set_synth(self, name, keep_current=True):
         """Swap the voice bank. The instance is built on the GUI thread and
         handed to the audio thread through the queue (it isn't audible until
-        the callback installs it, so this is race-free)."""
+        the callback installs it, so this is race-free).
+
+        The envelopes change with it: the synth being left keeps its lanes
+        as they are now, and the one being picked gets back the lanes it had
+        (or its built-in ones, the first time). `keep_current=False` skips
+        the keeping, for a session load that has just replaced them."""
         if name not in self.SYNTHS:
             return False
+        if keep_current:
+            # If the last switch has not been carried out yet (two in quick
+            # succession), the live lanes still belong to the synth before
+            # it; the ones for the synth being left are those on their way.
+            waiting = self._lanes_on_the_way
+            self._lane_memory[self.synth_name] = (
+                waiting if waiting is not None else self.current_lanes())
+        lanes = self._lane_memory.pop(name, None) or self.factory_lanes(name)
+        self._lanes_on_the_way = lanes
         inst = self.SYNTHS[name](samplerate=self.sr, n=self.n_strings)
         inst.set_tuning(list(self.synth.base))     # keep the current fretting
         if hasattr(inst, "set_warble"):
@@ -219,7 +297,9 @@ class AudioEngine:
         self.synth_name = name
         # The trim travels with the instance so the audio thread switches
         # both in the same block.
-        self._push("synth", (inst, bank_trim(name), name in drive_fx.BANKS))
+        # The trim, the overdrive gate and the lanes travel with the bank,
+        # so the audio thread changes all of them in one block.
+        self._push("synth", (inst, bank_trim(name), name in drive_fx.BANKS, lanes))
         return True
 
     def set_warble(self, on: bool):
@@ -310,19 +390,18 @@ class AudioEngine:
         self.reverb_on = bool(on)
         self._push("reverb_on", self.reverb_on)
 
-    def _apply_synth_defaults(self):
-        """Seed the live params and the empty automation lanes' resting values
-        from the active bank's DEFAULTS, so each synth sounds sane out of the
-        box. Drawn lanes keep their curves (default only affects empty lanes);
-        a playing envelope overwrites the live value each block regardless."""
-        defaults = getattr(type(self.synth), "DEFAULTS", None)
-        if not defaults:
-            return
-        for name, val in defaults.items():
-            self.param_targets[name] = float(val)
-            lane = self.automation.lanes.get(name)
-            if lane is not None:
-                lane.default = float(val)
+    def _apply_lanes(self, state):
+        """Make `state` (see factory_lanes) the live lanes: every curve, each
+        lane's resting value, the loop length, and the live parameter values
+        (a playing envelope then overwrites those each block as usual)."""
+        self.automation.set_seconds(state["seconds"])
+        for name, lane in self.automation.lanes.items():
+            saved = state["lanes"].get(name)
+            if saved is None:
+                continue
+            lane.set_points(saved["points"])       # swapped in whole, see Curve
+            lane.default = float(saved["default"])
+            self.param_targets[name] = lane.default
 
     # -- FX ---------------------------------------------------------------
     def set_vst3(self, path):
@@ -370,9 +449,11 @@ class AudioEngine:
                     name, value = payload
                     self.param_targets[name] = float(np.clip(value, 0.0, 1.0))
                 elif kind == "synth":
-                    self.synth, self._trim, self._drive_live = payload
+                    self.synth, self._trim, self._drive_live, lanes = payload
                     self.overdrive.reset()
-                    self._apply_synth_defaults()   # sane resting values per bank
+                    self._apply_lanes(lanes)       # this synth's own envelopes
+                    if self._lanes_on_the_way is lanes:
+                        self._lanes_on_the_way = None
                 elif kind == "rest":
                     name, value, live = payload
                     lane = self.automation.lanes.get(name)
@@ -396,6 +477,13 @@ class AudioEngine:
                         self.synth.damp_all()
         except queue.Empty:
             pass
+
+    def run_pending(self):
+        """Carry out queued commands when there is no audio stream to do it
+        (no output device). Synth switches, lanes and settings then still
+        take effect, so the silent app shows what it would play."""
+        if self.stream is None:
+            self._apply_commands(self.muted)
 
     def _callback(self, outdata, frames, time, status):
         if status is not None and getattr(status, "output_underflow", False):

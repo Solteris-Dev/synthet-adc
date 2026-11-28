@@ -434,11 +434,11 @@ class EnvelopeEditor(QtWidgets.QWidget):
 
     # -- whole-lane edits -------------------------------------------------
     def reset_lane(self, name=None):
-        """Back to the default: no drawn curve, resting at the current voice
-        bank's own value for this lane."""
+        """Back to the current synth's default for this lane: its built-in
+        curve (usually none) and its built-in resting value."""
         name = name or self.active_lane
         self._remember(name)
-        self.automation.lane(name).clear()
+        self.automation.lane(name).set_points(self.engine.lane_default_points(name))
         self.engine.set_lane_rest(name, self.engine.lane_default(name))
 
     def _move_lane(self, grab, dy):
