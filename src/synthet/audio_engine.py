@@ -31,6 +31,13 @@ Who writes what (each thing has one writer, so nothing needs a lock):
 * The envelope lanes (`automation`: curves, resting values, loop length)
   belong to the GUI thread, which edits them directly. The audio thread only
   reads them, and a curve swaps its points in whole so a read is never torn.
+
+All of this leans on CPython's global interpreter lock: only one thread runs
+Python at a time, so reading or writing one attribute is a single step, and
+what one thread wrote in a given order the other sees in that order (the
+switch counts in `set_synth` depend on exactly that). It holds on every
+Python this app supports. A free-threaded Python, with no such lock, would
+need each of these hand-overs looked at again before it could be a target.
 """
 import math
 import os

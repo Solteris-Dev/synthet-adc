@@ -5,7 +5,12 @@ name: Windows build
 # - Run it by hand ("Run workflow") to get both files as a workflow artifact
 #   without publishing anything.
 # - When a GitHub Release is published, the same two files are attached to it.
-# - On pull requests that touch the packaging, it builds and self-tests only.
+# - On pull requests that touch the app or the packaging, it builds and
+#   self-tests only. The app's own code is on the list because the exe is
+#   built from it: a change there can break the frozen build (a module the
+#   bundler misses, a file not collected) without touching the packaging, and
+#   the exe's self-test is the only check that plays every voice bank through
+#   the real bundle.
 
 on:
   workflow_dispatch:
@@ -13,9 +18,12 @@ on:
     types: [published]
   pull_request:
     paths:
-      - packaging/windows/**
+      - src/**
+      - packaging/**
+      - icons-and-assets/**
       - .github/workflows/windows-build.yml
       - pyproject.toml
+      - requirements.txt
 
 permissions:
   contents: read
