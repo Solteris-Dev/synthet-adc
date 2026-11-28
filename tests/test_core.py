@@ -607,7 +607,7 @@ def test_pitch_snap_and_reset():
 def test_open_tuning_persists_through_chords():
     """The open tuning is a persistent baseline: chords override the sounding
     pitches but leave the tuning intact, and restore_tuning returns to it."""
-    import sounddevice as sd
+    from synthet.audio_engine import sd
     orig = sd.OutputStream
 
     class DummyStream:
@@ -659,7 +659,7 @@ def test_open_tuning_persists_through_chords():
 
 
 def test_engine_mute_silences_output():
-    import sounddevice as sd
+    from synthet.audio_engine import sd
     orig = sd.OutputStream
 
     class DummyStream:
@@ -688,7 +688,7 @@ def test_engine_mute_silences_output():
 def _quiet_stream():
     """Swap sounddevice's stream for one that does nothing; returns the
     function that puts the real one back."""
-    import sounddevice as sd
+    from synthet.audio_engine import sd
     orig = sd.OutputStream
 
     class DummyStream:
@@ -783,7 +783,7 @@ def test_recording_keeps_its_length_through_a_mute():
 
 def test_engine_starts_without_an_audio_device():
     """No output device, or one that will not start, must not stop the app."""
-    import sounddevice as sd
+    from synthet.audio_engine import sd
     from synthet.audio_engine import AudioEngine
     orig = sd.OutputStream
 
@@ -869,7 +869,7 @@ def test_take_survives_a_failed_save():
 # --- engine (stubbed stream) ------------------------------------------------------
 
 def test_engine_with_stubbed_stream():
-    import sounddevice as sd
+    from synthet.audio_engine import sd
     orig = sd.OutputStream
 
     class DummyStream:
@@ -1096,7 +1096,7 @@ def test_reverb_realtime_budget():
 
 
 def test_engine_reverb_lane_and_switch():
-    import sounddevice as sd
+    from synthet.audio_engine import sd
     orig = sd.OutputStream
 
     class DummyStream:
@@ -1257,7 +1257,7 @@ def test_session_keeps_lane_resting_values():
     """A lane's resting value (the Amount sliders, a right-drag on an undrawn
     lane) comes back from a session, even though loading also swaps the voice
     bank, which resets every lane to that bank's defaults."""
-    import sounddevice as sd
+    from synthet.audio_engine import sd
     orig = sd.OutputStream
 
     class DummyStream:
@@ -1311,7 +1311,7 @@ def test_session_keeps_lane_resting_values():
 
 
 def test_engine_overdrive_is_strings_only():
-    import sounddevice as sd
+    from synthet.audio_engine import sd
     orig = sd.OutputStream
 
     class DummyStream:
@@ -1402,7 +1402,7 @@ def test_soft_limit_holds_the_ceiling():
 
 
 def test_engine_master_volume_is_a_ceiling():
-    import sounddevice as sd
+    from synthet.audio_engine import sd
     from synthet.levels import (DEFAULT_MASTER_PERCENT, LIMIT_CEILING,
                                 master_amp)
     orig = sd.OutputStream
@@ -1468,7 +1468,7 @@ def test_limiter_leaves_hard_playing_alone():
     """The loudest ordinary playing stays under the limiter's knee, so the
     limiter never reshapes it. If a bank gets louder, raise the knee or trim
     the bank rather than letting the limiter colour normal playing."""
-    import sounddevice as sd
+    from synthet.audio_engine import sd
     from synthet.levels import LIMIT_KNEE
     orig = sd.OutputStream
 
@@ -1503,7 +1503,7 @@ def test_limiter_leaves_hard_playing_alone():
 
 
 def test_engine_bank_trim_follows_the_synth():
-    import sounddevice as sd
+    from synthet.audio_engine import sd
     from synthet.levels import BANK_TRIM_DB, bank_trim
     orig = sd.OutputStream
 

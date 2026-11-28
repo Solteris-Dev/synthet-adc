@@ -9,7 +9,7 @@ import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import numpy as np  # noqa: E402
-import sounddevice as sd  # noqa: E402
+from synthet.audio_engine import sd  # noqa: E402
 
 
 class DummyStream:

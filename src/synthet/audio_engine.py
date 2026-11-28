@@ -26,8 +26,26 @@ callback drains it, so no mutation happens on the audio thread from outside.
 import os
 import queue
 import numpy as np
-import sounddevice as sd
 import soundfile as sf
+
+# sounddevice starts PortAudio when it is imported, and that can fail: on a
+# Linux machine with no sound server, say. That must not stop the app (or the
+# tests) from loading, so a stand-in takes its place and every attempt to open
+# a stream fails in the ordinary way, which the engine already handles.
+try:
+    import sounddevice as sd
+except Exception as _exc:              # pragma: no cover - environment dependent
+    class _NoSoundDevice:
+        class PortAudioError(Exception):
+            pass
+
+        def __init__(self, reason):
+            self.reason = reason
+
+        def OutputStream(self, *args, **kwargs):
+            raise self.PortAudioError(self.reason)
+
+    sd = _NoSoundDevice(f"audio is unavailable ({type(_exc).__name__}: {_exc})")
 
 from .synth import StringSynth
 from .bitstring import BitStringSynth
