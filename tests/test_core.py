@@ -3001,10 +3001,12 @@ def test_the_version_is_the_same_everywhere():
 
 
 def test_the_windows_build_fills_a_draft_before_anything_is_published():
-    """This repository's releases are immutable: once one is published, no
-    file can be added to it and its tag can never be used again. The first
-    release made here was published first and built afterwards, so it has no
-    downloads and never will. The build therefore runs when a version tag is
+    """With release immutability switched on, as it was here when v0.2.0 went
+    out, a published release cannot be given files and its tag can never be
+    used again; switching the setting off afterwards does not free it (the
+    same build, run again, was refused again). That release was published
+    first and built afterwards, so it has no downloads and never will. Whether
+    the setting is on or off, the build therefore runs when a version tag is
     pushed and puts its files on a draft, which a person publishes; it must
     not wait for "release published", which is always too late."""
     import os

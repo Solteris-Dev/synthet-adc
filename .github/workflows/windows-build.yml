@@ -6,10 +6,11 @@ name: Windows build
 #   without publishing anything.
 # - When a version tag (v0.3.0, v0.3.0b1) is pushed, the same two files are put
 #   on a DRAFT release for that tag. A person then reads the draft, writes its
-#   notes and publishes it. The files have to be there first: this repository's
-#   releases are immutable once published, so a published release can never be
-#   given files, and its tag can never be used again. (That is why nothing here
-#   runs on "release published": it would come too late.)
+#   notes and publishes it. The files have to be there first: with release
+#   immutability switched on (it was here when v0.2.0 went out), a published
+#   release can never be given files and its tag can never be used again, and
+#   switching the setting off afterwards does not free it. (That is why nothing
+#   here runs on "release published": it would come too late.)
 # - On pull requests that touch the app or the packaging, it builds and
 #   self-tests only. The app's own code is on the list because the exe is
 #   built from it: a change there can break the frozen build (a module the
@@ -138,6 +139,6 @@ jobs:
           } elseif ($mine[0].isDraft) {
             gh release upload $tag @files --clobber
           } else {
-            throw "Release $tag is already published, and a published release cannot be given files. Use a new version number."
+            throw "Release $tag is already published. This build only fills drafts: use a new version number, or add the files by hand if that release can still be changed."
           }
           if ($LASTEXITCODE -ne 0) { throw "could not put the files on the draft release (exit code $LASTEXITCODE)" }
