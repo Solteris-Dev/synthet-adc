@@ -72,6 +72,17 @@ Register it in `AudioEngine.SYNTHS` and add it to the Synth combo in `surfaces.p
 it has an impossible-physics story, tell it in the module docstring the way the others
 do — that story is half the point.
 
+## Releasing
+
+1. Set the version in `pyproject.toml` and `src/synthet/__init__.py`, and push the tag
+   (`v0.3.0`, `v0.3.0b1`). The **Windows build** workflow builds both files, runs the
+   exe's self-test and puts them on a **draft** release.
+2. **Download the zip from the draft, start it and play it**: sweep the mouse over the
+   strings, click one, and listen. The machine that builds it has no sound card, so
+   until this step nobody and nothing has heard the build. Check that the meter beside
+   **Vol** moves and that the status line names the device you are listening on.
+3. Write the notes and publish the draft.
+
 ## Pull requests
 
 Branch or fork, keep commits tidy, and describe **what changed and how you tested it**

@@ -29,7 +29,7 @@ Three pillars:
 synthet-adc's code is **substantially AI-generated** — mostly-to-entirely, by design and
 out in the open; we'd rather say so than pretend otherwise. The author mostly worked with Claude models/GPT-5.6/Gemini/Cursor models.
 We stand behind it and test
-what matters (82 headless tests, bit-exact DSP equivalence checks, a human in the loop),
+what matters (84 headless tests, bit-exact DSP equivalence checks, a human in the loop),
 and we treat AI-written code as first-class — but it is provided **as-is, with no
 guarantees** (see [`LICENSE`](LICENSE) and [`SECURITY.md`](SECURITY.md)). Run it at your
 own risk, and if something's off, [open an issue](../../issues/new/choose). 
@@ -145,8 +145,8 @@ window uses it yet.)
 
 ```bash
 python examples/render_demo.py        # renders a ~30 s audio tour to a WAV
-python tests/test_core.py             # 70 headless self-tests (no pytest needed)
-python tests/test_gui.py              # 12 more: the whole window, built off-screen
+python tests/test_core.py             # 71 headless self-tests (no pytest needed)
+python tests/test_gui.py              # 13 more: the whole window, built off-screen
 ```
 
 `render_demo.py` needs no audio device or GUI — handy for a headless box or a
@@ -155,6 +155,18 @@ have it: `pip install pytest && python -m pytest tests/`.)
 
 ### Troubleshooting
 
+- **The app runs, but I hear nothing** — to play, move the mouse up and down
+  across the strings (the horizontal lines in the top panel), or click one.
+  In the mode the app opens in, the keyboard only picks chords. Then look at
+  the small meter beside **Vol**: it shows what the app is sending to the
+  sound card.
+  - *The meter moves:* the sound is leaving the app. The meter, when you
+    hover over it, names the output device in use (so do the status line at
+    start-up and the bottom line of **FX…**); check that it is the one you listen on, and its volume. The app
+    starts quiet, so also try **Vol** further right. If you changed the
+    output device while the app was open, start the app again.
+  - *The meter stays empty:* nothing is being played. Check that **Mute** is
+    off and **Vol** is not at zero.
 - **"No sound: no audio output"** — no output device could be opened (common
   on headless/SSH sessions or in a container). The app says so when it starts
   and opens anyway, silent, with Play and Rec switched off; `render_demo.py`
@@ -220,7 +232,7 @@ Two articulation **roles**, mapped onto **devices** by the current `Mode`:
 
 | Mode | Mouse / tablet (analog) | Keyboard (discrete) |
 | ---- | ----------------------- | ------------------- |
-| `MOUSE_STRUM` | **strum** — sweep the cursor across the strings (bare hover strums); a string plucks as the cursor crosses its line; speed = velocity, direction = up/down-stroke | **pitch** — `a s d f g h j k` chord roots; `q w e r t y` quality |
+| `MOUSE_STRUM` | **strum** — sweep the cursor across the strings (bare hover strums); a string plucks as the cursor crosses its line; speed = velocity, direction = up/down-stroke; a **click** on a string plucks it at a set strength | **pitch** — `a s d f g h j k` chord roots; `q w e r t y` quality |
 | `MOUSE_PITCH` | **pitch** — drag left↔right to bend (koto: zipper steps; bitstring: smooth glide); **right-click resets** to 0 | **strum** — `1–6` pluck, `space` strums all |
 | `DUAL_ANALOG` | **tablet = pitch**, **mouse = strum** | **choke** — `space` damps all strings (koto: evaporation staircase) |
 
@@ -336,6 +348,7 @@ out of audio this run, and names the sound system in use and its delay.
 | `src/synthet/audio_engine.py` | RT output stream (low-latency where the machine has one), bank switching, effects, recording |
 | `src/synthet/reverb.py` / `overdrive.py` / `onepole.py` | the built-in reverb and overdrive; the one-pole filter both run exactly over a block |
 | `src/synthet/levels.py` | per-bank trims, the master volume, the soft limiter |
+| `src/synthet/firstsound.py` | a newcomer's first moves (slow sweep, click, key), played through the window and measured; the tests and the exe's self-test both use it |
 | `src/synthet/envelope.py` | **Ask 2** — multi-lane playhead automation |
 | `src/synthet/surfaces.py` | Qt widgets: performance surface, envelope editor, the control bars |
 | `src/synthet/fx_panel.py` | the FX panel |
@@ -344,7 +357,7 @@ out of audio this run, and names the sound system in use and its delay.
 | `src/synthet/midi_io.py` / `storage.py` | optional MIDI; JSON sessions, checked when loaded |
 | `packaging/windows/` | the Windows download: PyInstaller spec, a launcher with a self-test, the Inno Setup installer |
 | `run.py` · `requirements.txt` · `pyproject.toml` | launch from source · deps · package/install config |
-| `tests/` | 82 headless tests, incl. **bit-exact** equivalence of both banks' chunk-vectorised loops against naive per-sample references, and the effects' block versions against per-sample ones |
+| `tests/` | 84 headless tests, incl. **bit-exact** equivalence of both banks' chunk-vectorised loops against naive per-sample references, and the effects' block versions against per-sample ones |
 | `examples/render_demo.py` | offline audio tour, no device needed |
 | `examples/defaults_from_session.py` | turns a saved session into built-in defaults for the synths |
 

@@ -1360,8 +1360,9 @@ def test_strings_are_plucked_on_the_way_in_and_drags_end_where_they_end():
         assert plucked == [2], f"a pen arriving on string 2's end plucked {plucked}"
 
         # Arriving is coming from somewhere else. A pointer that is already
-        # on a string and is clicked, or lifted and nudged along the string,
-        # has not arrived again.
+        # on a string and is nudged along it has not arrived again. A click
+        # on the string is a pluck of its own: one, however the button is
+        # then let go and the pointer nudged.
         left = QtCore.Qt.LeftButton
 
         def click(x, y):
@@ -1378,9 +1379,11 @@ def test_strings_are_plucked_on_the_way_in_and_drags_end_where_they_end():
             enter(x, rows[1] - 9)
             move(x, rows[1])                              # down onto string 1
             assert plucked == [1]
-            click(x, rows[1])
-            move(x + 1, rows[1]); move(x + 2, rows[1])
-            assert plucked == [1], \
+            move(x + 1, rows[1])
+            assert plucked == [1], "a nudge along the string plucked it again"
+            click(x + 1, rows[1])
+            move(x + 2, rows[1]); move(x + 3, rows[1])
+            assert plucked == [1, 1], \
                 f"one arrival on string 1, a click and a nudge gave {len(plucked)} plucks (strips {strips})"
         s.timer.stop()
 
@@ -1626,6 +1629,165 @@ def test_the_self_test_notices_a_bank_that_makes_no_sound():
             os.environ["QT_QPA_PLATFORM"] = platform
 
 
+def test_a_newcomers_first_moves_are_heard():
+    """Someone who has just opened the window sweeps the mouse slowly over
+    the strings, clicks one, presses a key. Each of those has to pluck and to
+    reach the sound card above a floor, at the volume the app opens with;
+    and the window has to show that sound is going out, and to which device.
+    (The first two downloads were silent for a click and for every key in
+    the opening mode, and no test played anything but the loudest strum.)"""
+    orig, orig_name = sd.OutputStream, audio_engine._device_name
+    sd.OutputStream = DummyStream
+    audio_engine._device_name = lambda device=None: "Speakers (Test Audio)"
+    try:
+        from PySide6 import QtWidgets, QtCore, QtGui
+        from synthet import app as app_module
+        from synthet import firstsound
+        from synthet.input_router import CLICK_REACH, CLICK_VELOCITY
+        from synthet.levels import DEFAULT_MASTER_PERCENT, master_amp
+        from synthet.modulokoto import ModuloKotoSynth
+        qapp = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        win = app_module.Main()
+        win.show()
+        for _ in range(5):
+            qapp.processEvents()
+        out = np.zeros((256, 2), dtype=np.float32)
+
+        def blocks(n):
+            for _ in range(n):
+                win.engine._callback(out, 256, None, None)
+
+        # Where the sound is going is said by name, in three places. (A MIDI
+        # port that would not open has the status line to itself; whether
+        # one does depends on the machine and on what else is running.)
+        said = win.controls.status.full_text
+        assert win.midi.error or said.startswith("Sound: Speakers (Test Audio)"), said
+        assert "MIDI: none" not in said, "the device's name is made to share the line for nothing"
+        assert "Speakers (Test Audio)" in win.controls.level.toolTip()
+        win._on_fx()
+        assert "Speakers (Test Audio)" in win.fx_panel.dropouts.text()
+        win.fx_panel.close()
+
+        # The moves, as the app opens: its own volume, mode and synth.
+        assert win.engine.master == master_amp(DEFAULT_MASTER_PERCENT)
+        assert win.router.mode.name == "MOUSE_STRUM" and win.router.hover_strum
+        heard = firstsound.measure(win)
+        assert not firstsound.problems(heard), firstsound.problems(heard)
+        assert [h.move for h in heard if h.synth == win.engine.synth_name] == [
+            "slow sweep", "click on a string", "Space, keyboard strumming"]
+        assert {h.synth for h in heard} == set(win.engine.SYNTHS), "every synth is played"
+        assert all((h.move, h.synth) in firstsound.FLOORS for h in heard), \
+            "a move is measured and held to nothing"
+        # Measuring leaves the window as it found it.
+        assert win.engine.synth_name == "modulokoto" == win.controls.synth_name()
+        assert win.router.mode.name == "MOUSE_STRUM" and not win.engine.muted
+        assert "pluck" not in vars(win.engine) and win.surface.rest_strips is None
+
+        # It notices a first sound that has gone quieter, and one that is gone.
+        win.engine.set_master(DEFAULT_MASTER_PERCENT - 20)          # 8 dB down
+        said = firstsound.problems(firstsound.measure(win))
+        assert len(said) == len(heard) and all("under its floor" in line for line in said), said
+        win.engine.set_master(DEFAULT_MASTER_PERCENT)
+        real = ModuloKotoSynth.render
+        ModuloKotoSynth.render = lambda self, frames: np.zeros(frames)
+        try:
+            said = firstsound.problems(firstsound.measure(win))
+        finally:
+            ModuloKotoSynth.render = real
+        assert sum("modulokoto made no sound" in line for line in said) == 3, said
+
+        # The meter beside Vol follows what the sound card is given.
+        meter = win.controls.level
+        blocks(300)
+        win._show_level()
+        assert meter.lit() == 0.0, "silence shows on the meter"
+        win.engine.pluck(2, 0.25)                    # the quietest pluck there is
+        blocks(4)
+        win._show_level()
+        quiet = meter.lit()
+        assert quiet > 0.2, f"a slow pluck barely shows on the meter ({quiet:.2f})"
+        win.engine.pluck(2, 1.0)
+        blocks(4)
+        win._show_level()
+        assert meter.lit() > quiet, "a hard pluck shows no more than a soft one"
+        # It shows nothing when no block has been made since the last look
+        # (a stream that has stopped asking), whatever the last block held.
+        win._show_level()
+        assert meter.lit() == 0.0, "the meter held a level with no audio being made"
+        # And nothing while muted, once what was showing has fallen back:
+        # nothing is going out.
+        win.controls.btnMute.click()
+        blocks(300)
+        win.engine.pluck(2, 1.0)
+        blocks(4)
+        win._show_level()
+        assert meter.lit() == 0.0, "the meter moved while muted"
+        win.controls.btnMute.click()
+        assert not meter.grab().isNull()
+        assert meter.fraction(1.0) == 1.0 and meter.fraction(0.0) == 0.0
+        assert abs(meter.fraction(10 ** (-30 / 20)) - 0.5) < 1e-9, "the scale is decibels"
+
+        # A click plucks the string it is on, once, and only while the
+        # mouse strums.
+        s = win.surface
+        plucked = []
+        win.engine.pluck = lambda string, velocity=1.0, burst=True: plucked.append(
+            (string, velocity, burst))
+        left, none = QtCore.Qt.LeftButton, QtCore.Qt.NoButton
+        press, move, release = (QtCore.QEvent.MouseButtonPress, QtCore.QEvent.MouseMove,
+                                QtCore.QEvent.MouseButtonRelease)
+
+        def send(kind, x, y, button, held):
+            handler = {press: s.mousePressEvent, move: s.mouseMoveEvent,
+                       release: s.mouseReleaseEvent}[kind]
+            at = QtCore.QPointF(x, y)
+            handler(QtGui.QMouseEvent(kind, at, at, button, held, QtCore.Qt.NoModifier))
+
+        assert CLICK_VELOCITY < ModuloKotoSynth.BURST_FROM, "a click is a clean note on the koto"
+        rows, x = s._string_rows(), s.width() / 2
+        # Two pixels inside the reach, measured on the gap the press is in
+        # (rows are whole pixels, so one gap can be a pixel wider than the next).
+        gap = rows[4] - rows[3]
+        reach = int(gap * CLICK_REACH) - 2
+        assert reach >= 1, "the strings are too close together for this test"
+        for hover, strips in ((True, False), (True, True), (False, False)):
+            win.router.hover_strum, s.rest_strips = hover, strips
+            s._last["mouse"] = None
+            win.router.pointer_released("mouse")
+            del plucked[:]
+            send(press, x, rows[4] - reach, left, left)          # beside the line, within reach
+            assert plucked == [(4, CLICK_VELOCITY, False)], (hover, strips, plucked)
+            # Dragging on from the click, over the line it was beside, does
+            # not pluck that string again; the next string down plucks.
+            send(move, x, rows[4] + 3, none, left)
+            assert len(plucked) == 1, \
+                f"the clicked string plucked again on the way off it: {plucked} ({hover}, {strips})"
+            send(move, x, rows[5] + 2, none, left)
+            assert [p[0] for p in plucked] == [4, 5], (hover, strips, plucked)
+            send(release, x, rows[5] + 2, left, none)
+            del plucked[:]
+            send(press, x, rows[2] + gap // 2, left, left)       # between two strings
+            send(release, x, rows[2] + gap // 2, left, none)
+            assert plucked == [], f"a click between two strings plucked {plucked}"
+        # With the rest strips showing, a click in a strip is not on a string.
+        win.router.hover_strum, s.rest_strips = True, True
+        lo, _hi = s._strings_span()
+        send(press, lo / 2, rows[2], left, left)
+        send(release, lo / 2, rows[2], left, none)
+        assert plucked == [], "a click in a rest strip plucked a string"
+        s.rest_strips = None
+        # While the mouse bends the pitch, a click is a bend, not a pluck.
+        win.router.set_mode("MOUSE_PITCH")
+        send(press, x, rows[2], left, left)
+        send(release, x, rows[2], left, none)
+        assert plucked == []
+        del win.engine.pluck
+        win.close()
+    finally:
+        sd.OutputStream = orig
+        audio_engine._device_name = orig_name
+
+
 def test_qt_binding_counts_references_correctly():
     """PySide6 6.12.0 on Python 3.10/3.11 loses a reference to None on every
     Qt call that returns nothing, and the app then crashes. The requirements
@@ -1705,3 +1867,5 @@ if __name__ == "__main__":
     print("test_the_app_says_which_sound_it_got: OK")
     test_the_self_test_notices_a_bank_that_makes_no_sound()
     print("test_the_self_test_notices_a_bank_that_makes_no_sound: OK")
+    test_a_newcomers_first_moves_are_heard()
+    print("test_a_newcomers_first_moves_are_heard: OK")

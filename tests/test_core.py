@@ -755,6 +755,47 @@ def test_keymap_is_the_one_table_the_keyboard_plays_from():
     assert fe.calls == [("damp",)]
 
 
+def test_a_click_on_a_string_plucks_it():
+    """While a device strums, pressing its button on a string plucks that
+    string: at a set strength, since a click has no speed, and once, however
+    the pointer then moves off the line. A press between two strings, or
+    while the device bends the pitch, plucks nothing."""
+    from synthet.input_router import CLICK_REACH, CLICK_VELOCITY
+    fe = FakeEngine(); r = InputRouter(fe, n_strings=6)
+    r.set_mode(Mode.MOUSE_STRUM)
+
+    def plucks():
+        got = [c[1:] for c in fe.calls if c[0] == "pluck"]
+        fe.calls.clear()
+        return got
+
+    line, gap = r.string_y(2), 1.0 / 6
+    assert 0.25 < CLICK_VELOCITY <= 1.0 and 0.0 < CLICK_REACH < 0.5
+    assert r.pointer_pressed("mouse", line) == 2
+    assert plucks() == [(2, CLICK_VELOCITY)]
+    # Within reach on either side it is still that string; beyond, nothing.
+    for side in (-1, 1):
+        r.pointer_released("mouse")
+        assert r.pointer_pressed("mouse", line + side * gap * CLICK_REACH * 0.99) == 2
+        assert plucks() == [(2, CLICK_VELOCITY)]
+        # The gesture starts from the line: going on across it, the way the
+        # press was off it, is not a second pluck.
+        r.pointer_moved("mouse", 0.5, line - side * gap * 0.1, 0.5)
+        assert plucks() == [], "the clicked string plucked again on the way off it"
+        r.pointer_released("mouse")
+        assert r.pointer_pressed("mouse", line + side * gap * CLICK_REACH * 1.01) is None
+        assert plucks() == []
+    # The strings at the edges have reach on both sides too, and no more.
+    assert r.pointer_pressed("mouse", 0.0) is None and r.pointer_pressed("mouse", 1.0) is None
+    assert plucks() == []
+    # A device that is bending the pitch does not pluck by being pressed.
+    r.set_mode(Mode.MOUSE_PITCH)
+    assert r.pointer_pressed("mouse", line) is None and plucks() == []
+    r.set_mode(Mode.DUAL_ANALOG)                 # the pen bends, the mouse strums
+    assert r.pointer_pressed("tablet", line) is None and plucks() == []
+    assert r.pointer_pressed("mouse", line) == 2 and plucks() == [(2, CLICK_VELOCITY)]
+
+
 def test_strum_no_phantom_sweep_on_reentry():
     """Re-entering the surface at the far string must not sweep every string;
     only a continuous in-surface motion strums the lanes it crosses."""
@@ -3021,6 +3062,9 @@ def test_the_windows_build_fills_a_draft_before_anything_is_published():
     assert "release" not in triggers, "the build must not wait for a published release"
     assert "tags:" in triggers and "push:" in triggers, "a pushed version tag starts the build"
     assert "gh release create" in text and "--draft" in text, "the files go on a draft"
+    # The runner has no sound card, so the draft itself asks for the one
+    # check no build can make: a person downloads it and plays it.
+    assert "download the zip from this draft, start it and play it" in text
     # Nothing in the workflow publishes: that step is a person's.
     assert "--draft=false" not in text
 

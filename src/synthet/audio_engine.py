@@ -128,6 +128,25 @@ def _default_system_name():
         return ""
 
 
+def _device_name(device=None):
+    """The name of an output device as the system gives it ("Speakers
+    (Realtek Audio)"), or "" if it cannot be found out. With no device, the
+    one the default stream plays on. Never raises, and tests replace it so
+    that they do not depend on the machine."""
+    try:
+        if device is None:
+            return str(sd.query_devices(kind="output")["name"])
+        return str(sd.query_devices(device)["name"])
+    except Exception:
+        return ""
+
+
+# How fast `AudioEngine.level` falls back after a peak: to this fraction of
+# itself with every block (a block is 5 ms, so 20 dB in about a quarter of a
+# second). Slow enough for a single pluck to be seen on the meter.
+LEVEL_FALL = 0.96
+
+
 def _finite(value):
     """`value` as a float, or None if it is not a finite number. Everything
     that reaches the audio thread as a number goes through here first: a NaN
@@ -227,6 +246,12 @@ class AudioEngine:
         self.underruns = 0
         self.faults = 0
         self.last_fault = ""
+        # What is going to the sound card, for the window to show: the peak
+        # of what was last handed over (after the master volume and the
+        # mute, 0..1, falling back between peaks), and how many blocks have
+        # been made. Written by the audio thread only; the window reads.
+        self.level = 0.0
+        self.blocks = 0
 
         # Recorded blocks taken off the queue, kept until they are written.
         self._take = []
@@ -237,7 +262,8 @@ class AudioEngine:
         self.stream = None
         self.audio_error = ""              # why there is no sound at all
         self.audio_system = ""             # the sound system the stream is on
-        self.latency = None                # the output latency it reports, seconds
+        self.audio_device = ""             # the output device's name, if known
+        self.latency = None               # the output latency it reports, seconds
         self.low_latency_refused = ""      # why the low-latency stream was not used
         self._open_stream(low_latency)
 
@@ -278,6 +304,7 @@ class AudioEngine:
                 continue
             self.stream = stream
             self.audio_system = name or _default_system_name()
+            self.audio_device = _device_name(how.get("device"))
             self.latency = _finite(getattr(stream, "latency", None))
             return
 
@@ -784,6 +811,7 @@ class AudioEngine:
             self._callback(outdata, frames, time, status)
         except Exception as exc:
             outdata.fill(0)
+            self.level = 0.0               # silence is what the card got
             # A take is as long as the time it covers: the silence that was
             # heard goes into it, or everything after would move up.
             take = self._rec_take
@@ -868,6 +896,10 @@ class AudioEngine:
         # puts something after the limiter.
         np.clip(stereo, -1.0, 1.0, out=stereo)
         outdata[:] = stereo
+        # For the window's meter: what the card was just given.
+        peak = float(np.max(np.abs(stereo))) if frames else 0.0
+        self.level = max(peak, self.level * LEVEL_FALL)
+        self.blocks += 1
 
     # -- rendering out ----------------------------------------------------
     def _collect_take(self):

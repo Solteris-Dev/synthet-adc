@@ -33,6 +33,15 @@ def _note_name(midi: int) -> str:
 # that Settings offers, and that a loaded session may ask for.
 PITCH_RANGE_LIMITS = (2.0, 48.0)
 
+# A click on a string plucks it. A click has no speed to take a strength
+# from, so it gets this one: well above a slow sweep's (0.25), and clean on
+# the Modulo Koto like a key press. `CLICK_REACH` is how far from a string's
+# line a click still counts as on it, as a fraction of the gap between two
+# strings: at 0.25, half of the surface is "on a string" and half is between
+# them. Both are first guesses, to be set by feel.
+CLICK_VELOCITY = 0.6
+CLICK_REACH = 0.25
+
 
 class Mode(Enum):
     MOUSE_STRUM = "mouse=strum, keyboard=pitch"
@@ -151,6 +160,23 @@ class InputRouter:
             if self.string_y(s) == ny:
                 self._fire_strum(s, max(0.25, min(1.0, speed)))
         self._last_y[device] = ny
+
+    def pointer_pressed(self, device, ny):
+        """The button went down at height `ny` (0..1) on the strings. While
+        this device strums, a press on a string plucks that string; returns
+        the string, or None when nothing was plucked (the press was between
+        two strings, or the device is bending the pitch).
+
+        The gesture then starts from the string's own line, so moving on
+        from the click in either direction does not pluck the string again."""
+        if self.role_of(device) is not Role.STRUM:
+            return None
+        string = min(range(self.n), key=lambda s: abs(self.string_y(s) - ny))
+        if abs(self.string_y(string) - ny) > CLICK_REACH / self.n:
+            return None
+        self._fire_strum(string, CLICK_VELOCITY, burst=False)
+        self._last_y[device] = self.string_y(string)
+        return string
 
     def string_y(self, string):
         """Where a string sits on the surface, from 0 (top) to 1 (bottom).

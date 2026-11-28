@@ -5,8 +5,10 @@ name: Windows build
 # - Run it by hand ("Run workflow") to get both files as a workflow artifact
 #   without publishing anything.
 # - When a version tag (v0.3.0, v0.3.0b1) is pushed, the same two files are put
-#   on a DRAFT release for that tag. A person then reads the draft, writes its
-#   notes and publishes it. The files have to be there first: with release
+#   on a DRAFT release for that tag. A person then downloads the draft's zip,
+#   starts it and plays it (this runner has no sound card: until then nothing
+#   has heard the build), writes the notes and publishes it. The files have to
+#   be there first: with release
 #   immutability switched on (it was here when v0.2.0 went out), a published
 #   release can never be given files and its tag can never be used again, and
 #   switching the setting off afterwards does not free it. (That is why nothing
@@ -133,7 +135,7 @@ jobs:
             # release candidate (0.3.0b1) is marked as a pre-release from the
             # start, so that publishing it cannot make it the "latest".
             $flags = @('--draft', '--verify-tag', '--title', "synthet-adc $tag",
-                       '--notes', 'Draft made by the Windows build. Write the notes before publishing.')
+                       '--notes', 'Draft made by the Windows build. Before publishing: download the zip from this draft, start it and play it (the build machine has no sound card, so nothing has heard this build yet). Then write the notes.')
             if ($v -match '(a|b|rc)\d+$') { $flags += '--prerelease' }
             gh release create $tag @flags @files
           } elseif ($mine[0].isDraft) {

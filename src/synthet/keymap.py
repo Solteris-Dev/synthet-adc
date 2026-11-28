@@ -60,12 +60,13 @@ RESERVED = ("Esc", "Escape", "F1", "Tab", "Backtab")
 POINTER = {
     PITCH: (("Move the cursor across a string", "Pluck it. Faster is louder. "
              "(Settings can make this need a held button.)"),
+            ("Click a string", "Pluck it, at a set strength"),
             ("The strips at the sides, when the window fills the screen",
              "Move without strumming")),
     STRUM: (("Drag left or right", "Bend the pitch of every string"),
             ("Right-click", "Put the bend back to zero")),
     AUX: (("Tablet pen, left or right", "Bend the pitch of every string"),
-          ("Move the mouse across a string", "Pluck it")),
+          ("Move the mouse across a string, or click one", "Pluck it")),
 }
 ENVELOPE_POINTER = (
     ("Left-drag", "Draw the selected lane"),

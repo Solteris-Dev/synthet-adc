@@ -8,6 +8,7 @@ in `input_router.InputRouter`, so the surface stays a thin, replaceable skin.
 * EnvelopeEditor — draw multi-lane automation; shows the engine's playhead.
 * ControlBar — transport, mode switch, envelope-lane picker, save/load.
 """
+import math
 import time
 
 from PySide6 import QtCore, QtGui, QtWidgets
@@ -240,6 +241,22 @@ class PerformanceSurface(QtWidgets.QWidget):
             self.router.pointer_released(device)
             self._arriving[device] = True
 
+    def _click_pluck(self, pos):
+        """A click on a string plucks it (while the mouse strums; see
+        InputRouter.pointer_pressed). True if it did. The stroke that may
+        follow starts from the string's own row, here as in the router, so a
+        drag on from the click does not pluck the same string again."""
+        lo, hi = self._strings_span()
+        if not lo <= pos.x() <= hi:
+            return False                        # in a rest strip: no strings there
+        string = self.router.pointer_pressed("mouse", self._router_y(pos.y()))
+        if string is None:
+            return False
+        self._last["mouse"] = (pos.x(), float(self._string_rows()[string]),
+                               time.perf_counter())
+        self._arriving["mouse"] = False
+        return True
+
     def mouseMoveEvent(self, ev):
         self._last_device = "mouse"
         self._cursor_nx = ev.position().x() / max(1, self.width())
@@ -278,7 +295,8 @@ class PerformanceSurface(QtWidgets.QWidget):
         self._cursor_nx = ev.position().x() / max(1, self.width())
         if ev.button() == QtCore.Qt.LeftButton:
             self._last["mouse"] = None
-            self._mouse_pointer(ev.position())
+            if not self._click_pluck(ev.position()):
+                self._mouse_pointer(ev.position())
         elif ev.button() == QtCore.Qt.RightButton and \
                 self.router.role_of("mouse") is Role.PITCH:
             self.router.reset_pitch()    # right-click zeroes the bend
@@ -765,6 +783,64 @@ class StatusLabel(QtWidgets.QLabel):
         super().setText(shown)
 
 
+class LevelMeter(QtWidgets.QWidget):
+    """A small bar beside the volume slider: how loud what the app is
+    sending to the sound card is right now. It answers "is the app making
+    sound?" without ears: if the bar moves and nothing is heard, the sound
+    is being lost after the app (the wrong output device, the system's
+    volume), and if it does not move, nothing is being played.
+
+    The scale is decibels, from FLOOR_DB (empty) to full scale (full), so
+    quiet playing still shows."""
+    FLOOR_DB = -60.0
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(56, 12)
+        self._lit = 0                    # pixels of the bar that are lit
+        self.set_output("")
+
+    def fraction(self, amplitude):
+        """Where a peak of `amplitude` (0..1) sits along the bar, 0..1."""
+        if amplitude <= 0.0:
+            return 0.0
+        db = 20.0 * math.log10(amplitude)
+        return min(1.0, max(0.0, 1.0 - db / self.FLOOR_DB))
+
+    def set_level(self, amplitude):
+        lit = int(round(self.fraction(amplitude) * (self.width() - 2)))
+        if lit != self._lit:             # repaint only when it shows something new
+            self._lit = lit
+            self.update()
+
+    def lit(self):
+        """How much of the bar is lit, 0..1."""
+        return self._lit / max(1, self.width() - 2)
+
+    def set_output(self, device, working=True):
+        """Say in the hover text where the sound is going. `working` is
+        False when there is no audio output at all."""
+        if not working:
+            self.setToolTip("No audio output: nothing is being sent to a sound card.")
+            return
+        where = f'"{device}"' if device else "the sound card"
+        self.setToolTip(
+            f"Output level: what synthet-adc is sending to {where} right now.\n"
+            "If this moves and you hear nothing, the sound is leaving the app: "
+            "check that this is the device you listen on, and its volume, in "
+            "your system's sound settings.")
+
+    def paintEvent(self, ev):
+        p = QtGui.QPainter(self)
+        r = self.rect().adjusted(0, 0, -1, -1)
+        p.setPen(QtGui.QColor(70, 70, 84))
+        p.setBrush(QtGui.QColor(16, 16, 20))
+        p.drawRect(r)
+        if self._lit:
+            p.fillRect(QtCore.QRect(1, 1, self._lit, r.height() - 1),
+                       QtGui.QColor(150, 210, 255))
+
+
 def _group(*widgets):
     """Widgets that stay together when the bar wraps."""
     box = QtWidgets.QWidget()
@@ -903,6 +979,8 @@ class ControlBar(QtWidgets.QWidget):
         self.volume.setFocusPolicy(QtCore.Qt.NoFocus)
         self.volume.valueChanged.connect(self._on_volume)
         self.set_volume_display(DEFAULT_MASTER_PERCENT)
+        # What is going out to the sound card; app.py keeps it up to date.
+        self.level = LevelMeter()
 
         self.mode = QtWidgets.QComboBox()
         for m in Mode:
@@ -969,7 +1047,7 @@ class ControlBar(QtWidgets.QWidget):
         self.wrap.setContentsMargins(6, 4, 6, 4)
         label = QtWidgets.QLabel
         for group in (
-            _group(self.btnRec, self.btnMute, label("Vol:"), self.volume),
+            _group(self.btnRec, self.btnMute, label("Vol:"), self.volume, self.level),
             _group(label("Mode:"), self.mode, self.snap),
             _group(label("Synth:"), *self.synths.values(), self.warble, self.btnTuning),
             _group(self.status, self.btnSettings, self.btnSave, self.btnLoad),
@@ -1045,7 +1123,7 @@ def _mode_hint(mode: Mode, keymap) -> str:
         return " ".join(keymap.keys(prefix)) or "(no key)"
 
     if mode is Mode.MOUSE_STRUM:
-        hint = (f"Sweep the cursor across strings to strum · chords: {keys('root_')} · "
+        hint = (f"Sweep the cursor across the strings, or click one · chords: {keys('root_')} · "
                 f"chord type: {keys('quality_')}")
     elif mode is Mode.MOUSE_PITCH:
         hint = (f"Drag left↔right to bend · right-click resets · pluck: {keys('pluck_')} · "

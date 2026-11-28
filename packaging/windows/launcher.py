@@ -52,9 +52,23 @@ def _self_test(report_path):
                 return f"no output here ({engine.audio_error})"
             delay = engine.latency
             said = (engine.audio_system or "default stream") + (
+                f" on {engine.audio_device}" if engine.audio_device else "") + (
                 f", latency {delay * 1000:.0f} ms" if delay else ", latency not reported")
             if engine.low_latency_refused:
                 said += f"; low-latency output refused: {engine.low_latency_refused}"
+            # An open stream is not yet a working one: the sound card has to
+            # come and ask for audio. (Only a real stream says it is running;
+            # a stand-in, as in the tests, is not asked.)
+            if getattr(engine.stream, "active", False):
+                import time
+                waited = 0.0
+                while engine.blocks == 0 and waited < 2.0:
+                    time.sleep(0.05)
+                    waited += 0.05
+                if engine.blocks == 0:
+                    raise RuntimeError(
+                        f"{said}: the stream is running but the sound card never asked for audio")
+                said += f", the sound card is asking for audio (first block after {waited * 1000:.0f} ms)"
             return said
         finally:
             engine.close()
@@ -93,6 +107,15 @@ def _self_test(report_path):
             win.show()
             for _ in range(5):
                 qapp.processEvents()
+            # What a newcomer does first (a slow sweep of the mouse, a click
+            # on a string, a key), played through the window's own handlers
+            # at the volume it opens with: each has to pluck, and to come
+            # out above its floor. Before anything below changes a setting.
+            from synthet import firstsound
+            first = firstsound.measure(win)
+            wrong = firstsound.problems(first)
+            if wrong:
+                raise RuntimeError("a newcomer's first moves: " + "; ".join(wrong))
             # Every voice bank has to make sound, not just be built: a strum is
             # played through the engine's own block routine, which raises here if
             # a bank cannot render (on the sound card's thread it would not).
@@ -136,7 +159,7 @@ def _self_test(report_path):
             if getattr(sys, "_MEIPASS", None) and licenses_dir() is None:
                 raise RuntimeError("the About box cannot find the licence texts")
             return (f"main window and About box built, a strum peaks at {', '.join(heard)}, "
-                    f"recordings go to {folder}")
+                    f"recordings go to {folder}; as the app opens: {firstsound.describe(first)}")
         finally:
             win.close()                  # also when a check above has failed
 

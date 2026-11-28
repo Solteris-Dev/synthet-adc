@@ -197,8 +197,9 @@ class FxPanel(QtWidgets.QDialog):
         self.dropouts.setToolTip("Times the sound card ran out of audio because "
                                  "the computer was too slow to keep up. If this "
                                  "climbs while you play, please report it.\n"
-                                 "Then: the sound system in use, and how long "
-                                 "after a pluck its sound comes out.")
+                                 "Then: the sound system in use, the device the "
+                                 "sound goes to, and how long after a pluck its "
+                                 "sound comes out.")
         btns = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Close)
         btns.rejected.connect(self.close)
         btns.accepted.connect(self.close)
@@ -232,7 +233,9 @@ class FxPanel(QtWidgets.QDialog):
         if self.engine.stream is not None:     # which sound system, and how late it is
             system = self.engine.audio_system or "sound"
             delay = self.engine.latency
-            text += f" · {system}" + (f", {delay * 1000:.0f} ms" if delay else "")
+            device = self.engine.audio_device
+            text += (f" · {system}" + (f", {device}" if device else "")
+                     + (f", {delay * 1000:.0f} ms" if delay else ""))
         if self.engine.faults:             # blocks that could not be made at all
             text += f" · errors: {self.engine.faults} ({self.engine.last_fault})"
         self.dropouts.setText(text)

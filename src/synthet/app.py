@@ -171,11 +171,31 @@ class Main(QtWidgets.QMainWindow):
         opened = self.midi.open()
         ports = MidiIn.available()
         if opened and ports:
-            self.controls.status.setText(f"MIDI: {ports[0]}")
+            midi = f"MIDI: {ports[0]}"
         elif self.midi.error:
-            self.controls.status.setText(f"MIDI: could not open {self.midi.error}")
+            midi = f"MIDI: could not open {self.midi.error}"
         else:
-            self.controls.status.setText("MIDI: none")
+            midi = "MIDI: none"
+        # Where the sound is going, by the device's own name: the first thing
+        # to check when the app is silent is whether that is the device being
+        # listened on. The meter beside Vol says the same when hovered over.
+        # The line is short and shortens long text from the middle, so the
+        # device's name is not made to share it more than it must: "MIDI:
+        # none" is left out beside it, and a MIDI port that would not open
+        # has the line to itself, being a fault to read.
+        device = self.engine.audio_device
+        if self.midi.error or not device:
+            said = midi
+        elif opened and ports:
+            said = f"Sound: {device} · {midi}"
+        else:
+            said = f"Sound: {device}"
+        self.controls.status.setText(said)
+        self.controls.level.set_output(device, working=self.engine.stream is not None)
+        self._blocks_seen = 0
+        self._level_watch = QtCore.QTimer(self)
+        self._level_watch.timeout.connect(self._show_level)
+        self._level_watch.start(60)
 
         # The low-latency sound system is there but could not be used: there
         # is sound, on the old stream, and it is late. Say so, with the
@@ -234,6 +254,16 @@ class Main(QtWidgets.QMainWindow):
             self._faults_seen = faults
             self.controls.status.setText(
                 f"Audio error ({faults} this run): {self.engine.last_fault}")
+
+    def _show_level(self):
+        """Keep the meter beside Vol on what the sound card is being given.
+        If no block has been made since the last look, nothing is going out
+        (no stream, or one that has stopped asking), and the meter is empty
+        whatever the last block held."""
+        blocks = self.engine.blocks
+        moving = blocks != self._blocks_seen
+        self._blocks_seen = blocks
+        self.controls.level.set_level(self.engine.level if moving else 0.0)
 
     def _on_volume(self, percent: int):
         self.engine.set_master(percent)
