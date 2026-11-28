@@ -201,10 +201,16 @@ class Reverb:
         t = self.tuning
         silent_in = float(np.max(np.abs(x))) <= _SILENT_IN
         # Once the input has been silent, and the tank below -120 dB, for as
-        # long as the reverb can remember, stop computing. What is left in
-        # the buffers is inaudible and far from denormal range.
-        if silent_in and self._quiet >= t.memory:
-            self.idle = True
+        # long as the reverb can remember, stop computing, and empty the
+        # tank. Emptying matters: the buffers are longer than the delays in
+        # use, so beyond those delays they still hold sound from earlier,
+        # as loud as it was. Left there, it would be read out (a tail from
+        # nowhere) when the delays were next made longer. An idle tank is an
+        # empty one, so with silence coming in it stays idle whatever the
+        # settings are changed to.
+        if silent_in and (self.idle or self._quiet >= t.memory):
+            if not self.idle:
+                self.reset()
             return out
         self.idle = False
         scale = float(wet) * t.wet

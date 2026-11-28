@@ -32,6 +32,7 @@ Who writes what (each thing has one writer, so nothing needs a lock):
   belong to the GUI thread, which edits them directly. The audio thread only
   reads them, and a curve swaps its points in whole so a read is never torn.
 """
+import math
 import os
 import queue
 import numpy as np
@@ -76,6 +77,17 @@ except Exception:  # pragma: no cover - environment dependent
 # with something that never dies: non-finite samples become silence and the
 # rest is held to this range before the FX chain.
 FX_INPUT_LIMIT = 4.0
+
+
+def _finite(value):
+    """`value` as a float, or None if it is not a finite number. Everything
+    that reaches the audio thread as a number goes through here first: a NaN
+    there can make a voice bank raise, and that would end the sound."""
+    try:
+        value = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return value if math.isfinite(value) else None
 
 
 class AudioEngine:
@@ -149,8 +161,11 @@ class AudioEngine:
         self._reverb_live = True           # the audio thread's copy of reverb_on
         self.board = None                  # a pedalboard plugin chain, see set_vst3
 
-        # Times the sound card ran dry because a block was late (dropouts).
+        # Times the sound card ran dry because a block was late (dropouts),
+        # and blocks that could not be made at all (see _stream_callback).
         self.underruns = 0
+        self.faults = 0
+        self.last_fault = ""
 
         # Recorded blocks taken off the queue, kept until they are written.
         self._take = []
@@ -160,15 +175,21 @@ class AudioEngine:
         # `audio_error` says why. Opening and starting can each fail.
         self.stream = None
         self.audio_error = ""
+        stream = None
         try:
             stream = sd.OutputStream(
                 samplerate=self.sr, blocksize=self.block, channels=self.ch,
-                dtype="float32", callback=self._callback,
+                dtype="float32", callback=self._stream_callback,
             )
             stream.start()
             self.stream = stream
         except Exception as exc:
             self.audio_error = str(exc) or type(exc).__name__
+            if stream is not None:         # it opened but would not start:
+                try:                       # close it, nothing else will
+                    stream.close()
+                except Exception:
+                    pass
 
     # -- command plumbing (called from the GUI thread) --------------------
     def _push(self, kind, payload=None):
@@ -184,19 +205,37 @@ class AudioEngine:
 
     def set_tuning(self, midi_notes):
         """Set the open-string tuning. Records it as the persistent baseline
-        (so it survives chord overrides and synth swaps) and applies it now."""
-        self.tuning = [int(m) for m in midi_notes]
+        (so it survives chord overrides and synth swaps) and applies it now.
+
+        The notes must be MIDI note numbers (0..127); anything else is
+        refused and False returned. Fewer notes than strings are continued
+        upwards in fourths, as the banks do when they are built."""
+        try:
+            notes = [int(m) for m in midi_notes]
+        except (TypeError, ValueError, OverflowError):
+            return False
+        if not notes or any(not 0 <= m <= 127 for m in notes):
+            return False
+        notes = notes[:self.n_strings]
+        while len(notes) < self.n_strings:
+            notes.append(min(127, notes[-1] + 5))
+        self.tuning = notes
         self._push("tuning", list(self.tuning))
+        return True
 
     def restore_tuning(self):
         """Drop any chord override and return the strings to the open tuning."""
         self._push("tuning", list(self.tuning))
 
     def set_bend(self, semitones):
-        self._push("bend", float(semitones))
+        semitones = _finite(semitones)
+        if semitones is not None:
+            self._push("bend", semitones)
 
     def set_param(self, name, value):
-        self._push("param", (str(name), float(value)))
+        value = _finite(value)
+        if value is not None:
+            self._push("param", (str(name), value))
 
     def idle_lanes(self):
         """Lanes that do nothing on the current voice bank (the GUI greys
@@ -240,10 +279,9 @@ class AudioEngine:
         clean = self.factory_lanes(synth)
         if not isinstance(state, dict):
             return clean
-        try:
-            clean["seconds"] = float(state.get("seconds", clean["seconds"]))
-        except (TypeError, ValueError):
-            pass
+        seconds = state.get("seconds")
+        if not isinstance(seconds, bool) and _finite(seconds) is not None:
+            clean["seconds"] = _finite(seconds)
         lanes = state.get("lanes")
         for name, lane in (lanes.items() if isinstance(lanes, dict) else ()):
             if name not in clean["lanes"] or not isinstance(lane, dict):
@@ -251,8 +289,10 @@ class AudioEngine:
             try:
                 points = [(float(t), float(v)) for t, v in lane.get("points", [])]
                 rest = float(lane.get("default", clean["lanes"][name]["default"]))
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 continue
+            if not all(math.isfinite(n) for point in points for n in point + (rest,)):
+                continue                   # NaN or infinity: not a curve
             clean["lanes"][name] = {"points": points, "default": min(1.0, max(0.0, rest))}
         return clean
 
@@ -283,7 +323,10 @@ class AudioEngine:
     def set_lane_rest(self, name, value):
         """Set a lane's resting value: what the parameter is now, and what an
         undrawn lane holds while Play is on. A drawn lane still overrides it."""
-        value = float(np.clip(value, 0.0, 1.0))
+        value = _finite(value)
+        if value is None:
+            return
+        value = min(1.0, max(0.0, value))
         lane = self.automation.lanes.get(name)
         if lane is not None:
             lane.default = value           # the lane itself: the GUI thread's
@@ -551,6 +594,19 @@ class AudioEngine:
             self._apply_commands(self.muted)
             self._follow_play(0)           # nothing moves the playhead: no sound
 
+    def _stream_callback(self, outdata, frames, time, status):
+        """What the sound card calls for each block. If making a block fails,
+        the card is given silence for it and asks again for the next one: an
+        error then costs one block (5 ms), not the sound for the rest of the
+        run, which is what letting the error out of here would cost. It is
+        counted, and the FX panel shows the count."""
+        try:
+            self._callback(outdata, frames, time, status)
+        except Exception as exc:
+            outdata.fill(0)
+            self.faults += 1
+            self.last_fault = f"{type(exc).__name__}: {exc}"
+
     def _callback(self, outdata, frames, time, status):
         if status is not None and getattr(status, "output_underflow", False):
             self.underruns += 1
@@ -576,7 +632,9 @@ class AudioEngine:
         mono = np.nan_to_num(np.asarray(mono, dtype=np.float64),
                              nan=0.0, posinf=0.0, neginf=0.0) * self._trim
         np.clip(mono, -FX_INPUT_LIMIT, FX_INPUT_LIMIT, out=mono)
-        if self._drive_live and pt["drive"] > 0.0:
+        if self._drive_live:
+            # Also at zero: that is when the overdrive lets go of what it
+            # was holding, so that it cannot ring when it is turned up again.
             mono = self.overdrive.process(mono, pt["drive"])
         if self._reverb_live:
             wide = self.reverb.process(mono, pt["reverb"])        # (frames, 2)

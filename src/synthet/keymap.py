@@ -14,6 +14,8 @@ can strum all the strings in one mode and choke them in another.
 Keys are named as the Controls window shows them: "A", "3", "Space", "Up",
 "F5". Pure Python, no Qt.
 """
+import re
+
 PITCH, STRUM, AUX = "pitch", "strum", "aux"
 
 # context: (the mode it belongs to, what the keyboard is for in that mode)
@@ -71,10 +73,18 @@ ENVELOPE_POINTER = (
 )
 
 
+# What a key's name looks like when it is not a single character: a word of
+# letters and digits, or a few of them ("Space", "Up", "F5", "PgDown",
+# "Volume Up"). Anything else is not a name any keyboard event produces.
+_KEY_WORD = re.compile(r"[A-Za-z][A-Za-z0-9]*(?: [A-Za-z0-9]+)*\Z")
+
+
 def normalize_key(key):
     """A key as the table stores it. Accepts the names themselves and also
-    plain typed characters: "w" -> "W", " " -> "Space"."""
-    key = "" if key is None else str(key)
+    plain typed characters: "w" -> "W", " " -> "Space". Anything that is not
+    text (a number or a list from a damaged settings file) is no key: ""."""
+    if not isinstance(key, str):
+        return ""
     if key == " ":
         return "Space"
     if len(key) == 1:
@@ -84,8 +94,12 @@ def normalize_key(key):
 
 def can_bind(key):
     """Whether a key may be given to an action: a real, single key that no
-    fixed control uses."""
-    return bool(key) and "+" not in key[1:] and key not in RESERVED
+    fixed control uses. A combination ("Ctrl+Z") is not a single key."""
+    if not isinstance(key, str) or not key or key in RESERVED:
+        return False
+    if len(key) == 1:
+        return key.isprintable() and not key.isspace()
+    return len(key) <= 24 and _KEY_WORD.match(key) is not None
 
 
 class KeyMap:
@@ -143,7 +157,7 @@ class KeyMap:
         in the table goes back to its default, or to no key if that is taken
         as well."""
         keys = dict(DEFAULT_KEYS)
-        for action, key in dict(bindings).items():
+        for action, key in (bindings.items() if isinstance(bindings, dict) else ()):
             key = normalize_key(key)
             if action in keys and can_bind(key):
                 keys[action] = key

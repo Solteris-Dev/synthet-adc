@@ -552,10 +552,23 @@ def test_keymap_is_the_one_table_the_keyboard_plays_from():
     # Saved keys load back; junk in the saved file is ignored, key by key.
     again = km.KeyMap(k.to_dict())
     assert again.to_dict() == k.to_dict() and not again.is_default()
-    odd = km.KeyMap({"root_1": "P", "no_such": "X", "root_3": "Esc", "root_4": "P", "choke": 7})
+    odd = km.KeyMap({"root_1": "P", "no_such": "X", "root_3": "Esc", "root_4": "P", "choke": "7"})
     assert odd.key("root_1") == "P"
     assert odd.key("root_3") == "D" and odd.key("root_4") == "F"   # refused, and a clash
     assert odd.key("choke") == "7"
+    # A saved value that is not a key at all (the file was edited, or is
+    # damaged) leaves the action on its default instead of on a "key" that
+    # no keyboard can produce.
+    for junk in (["5"], 7, None, {"key": "5"}, "['5']", "", "a+b", True, 1.5, "  "):
+        bad = km.KeyMap({"root_1": junk, "pluck_1": "Up"})
+        assert bad.key("root_1") == km.DEFAULT_KEYS["root_1"], repr(junk)
+        assert bad.action(km.PITCH, km.DEFAULT_KEYS["root_1"]) == "root_1", repr(junk)
+        assert bad.key("pluck_1") == "Up"
+    for not_a_table in ("nonsense", ["root_1", "P"], 5, None):
+        assert km.KeyMap(not_a_table).is_default(), repr(not_a_table)
+    # Names Qt gives to keys without a character are still accepted.
+    for name in ("Up", "F5", "PgDown", "Backspace", "Volume Up", "É", "+", "-", "'"):
+        assert km.can_bind(name), name
     k.reset()
     assert k.is_default()
     # every action belongs to a context that has a description
@@ -857,16 +870,21 @@ def test_engine_starts_without_an_audio_device():
             raise sd.PortAudioError("Error querying device -1")
 
     class WillNotStart:
-        closed = False
+        closed = 0
         def __init__(self, *a, **k): pass
         def start(self):
             raise sd.PortAudioError("Unanticipated host error")
+        def close(self):
+            WillNotStart.closed += 1
 
     try:
         for broken in (NoDevice, WillNotStart):
             sd.OutputStream = broken
             eng = AudioEngine(48000, 256, 2, 6)
             assert eng.stream is None and eng.audio_error, broken.__name__
+            if broken is WillNotStart:
+                # It was opened, so it has to be closed: nothing else will.
+                assert WillNotStart.closed == 1, "an opened stream was left open"
             out = np.zeros((256, 2), dtype=np.float32)
             eng.pluck(0, 1.0)
             eng._callback(out, 256, None, None)      # still works off line
@@ -1214,10 +1232,11 @@ def test_reverb_decay_time_and_idle():
     for _ in range(int(4 * sr / 256)):
         last = fx.process(x, 1.0)
     assert fx.idle and np.array_equal(last, np.zeros((256, 2)))
-    assert fx._loop.any(), "idle leaves the buffers alone rather than clearing them"
+    # An idle tank is an empty one, so nothing old can be read out of it
+    # later (see test_effects_do_not_replay_old_sound).
+    assert not fx._loop.any() and not fx._dif.any() and not fx._pre.any()
     again = fx.process(click, 1.0)                # and wakes up when played
-    # what was left in the buffers is below -120 dB, so the click is all there is
-    assert not fx.idle and abs(again[0, 0] - 1.0) < 1e-5
+    assert not fx.idle and again[0, 0] == 1.0     # the click is all there is
 
 
 def test_reverb_tables_are_well_formed():
@@ -1817,6 +1836,193 @@ def test_a_late_block_cannot_join_the_next_take():
         eng.q_rec.put_nowait((number, np.ones((256, 2), dtype=np.float32)))
         eng._collect_take()
         assert len(eng._take) == 2
+    finally:
+        restore()
+
+
+def test_a_session_is_checked_before_any_of_it_is_applied():
+    """A session file can hold anything (it is JSON, and people edit it).
+    Whatever is in it, loading must not leave half a session applied, and
+    nothing from it may make the audio thread raise: that ends the sound for
+    the rest of the run."""
+    restore = _quiet_stream()
+    try:
+        from synthet.audio_engine import AudioEngine
+        from synthet import storage, keymap as km
+        out = np.zeros((256, 2), dtype=np.float32)
+        nan, inf = float("nan"), float("inf")
+
+        def load(data, synth="strings"):
+            eng = AudioEngine(48000, 256, 2, 6, synth=synth)
+            router = InputRouter(eng, n_strings=6)
+            storage.apply_session(data, router, eng)
+            eng.pluck(0, 1.0)
+            for _ in range(3):
+                eng._callback(out, 256, None, None)      # must not raise
+                assert np.all(np.isfinite(out))
+            return eng, router
+
+        # The two the review found: each made the callback raise.
+        eng, _ = load({"tuning": [100000]})
+        assert eng.tuning == [40, 45, 50, 55, 59, 64], "an impossible tuning was taken"
+        eng, _ = load({"synth": "modulokoto", "params": {"bits": nan}})
+        assert eng.param_targets["bits"] == ModuloKotoSynth.DEFAULTS["bits"]
+        # The one that stopped half-way: the rest of it loads, the bad part is skipped.
+        eng, router = load({"mode": "MOUSE_PITCH", "synth": "strings", "fx": None},
+                           synth="modulokoto")
+        assert router.mode is Mode.MOUSE_PITCH and eng.synth_name == "strings"
+
+        # Not a session at all: refused before anything is touched.
+        for not_a_session in ([1, 2], "session", 5, None):
+            eng = AudioEngine(48000, 256, 2, 6, synth="modulokoto")
+            router = InputRouter(eng, n_strings=6)
+            try:
+                storage.apply_session(not_a_session, router, eng)
+                raise AssertionError(f"{not_a_session!r} was taken for a session")
+            except ValueError:
+                pass
+            assert eng.synth_name == "modulokoto" and router.mode is Mode.MOUSE_STRUM
+            assert eng.q_cmd.empty()
+
+        # Every field, with every kind of nonsense in it: skipped, never raised,
+        # and what is usable beside it is still applied.
+        junk_values = (None, 7, -3.5, nan, inf, "banana", "", [], [nan], ["x", 1],
+                       {}, {"a": 1}, True, [[1, 2], [3]], 1e300)
+        for field in ("mode", "quality", "synth", "warble", "tuning", "params",
+                      "automation", "lanes_by_synth", "fx", "settings", "version"):
+            for junk in junk_values:
+                eng, router = load({field: junk, "settings": {"snap": True}}
+                                   if field != "settings" else {field: junk})
+                assert router.quality in dict(km.QUALITIES), (field, junk)
+                assert len(eng.tuning) == 6 and all(0 <= m <= 127 for m in eng.tuning)
+                assert 2.0 <= router.pitch_range <= 48.0
+                if field != "settings":
+                    assert router.snap is True, (field, junk)
+        for junk in junk_values:
+            for inner in (
+                    {"params": {"gain": junk, "bits": junk, "no_such": junk}},
+                    {"fx": {"overdrive": junk, "reverb": junk}},
+                    {"fx": {"overdrive": {"drive": junk, "tone": junk},
+                            "reverb": {"decay": junk, "size": junk, "on": junk}}},
+                    {"settings": {"hover_strum": junk, "snap": junk, "pitch_range": junk}},
+                    {"lanes_by_synth": {"strings": {"seconds": junk, "lanes": {
+                        "gain": {"points": junk, "default": junk},
+                        "reverb": {"points": [[junk, 0.5], [1.0, junk]], "default": 0.5}}}}},
+                    {"automation": {"seconds": junk, "lanes": junk}}):
+                eng, router = load(inner)
+                assert all(np.isfinite(v) and 0.0 <= v <= 1.0
+                           for v in eng.param_targets.values()), (inner, eng.param_targets)
+                assert all(np.isfinite(v) for v in eng.reverb_params.values())
+                assert all(np.isfinite(v) for v in eng.drive_params.values())
+                assert 2.0 <= router.pitch_range <= 48.0
+                assert 0.5 <= eng.automation.seconds <= 60.0
+                for lane in eng.automation.lanes.values():
+                    assert 0.0 <= lane.default <= 1.0
+                    assert all(np.isfinite(t) and np.isfinite(v) for t, v in lane.points())
+        # Out-of-range numbers that are numbers are brought into range.
+        eng, router = load({"settings": {"pitch_range": 1e9}, "params": {"gain": 5}})
+        assert router.pitch_range == 48.0 and eng.param_targets["gain"] == 1.0
+
+        # The engine's own doors are shut to the same things, whoever knocks.
+        eng = AudioEngine(48000, 256, 2, 6, synth="modulokoto")
+        before = dict(eng.param_targets)
+        for bad in (nan, inf, -inf):
+            eng.set_param("bits", bad); eng.set_lane_rest("gain", bad)
+        assert eng.set_tuning([100000]) is False and eng.set_tuning([]) is False
+        assert eng.set_tuning([40, nan]) is False
+        eng._callback(out, 256, None, None)
+        assert eng.param_targets == before and eng.tuning == [40, 45, 50, 55, 59, 64]
+        assert eng.automation.lanes["gain"].default == ModuloKotoSynth.DEFAULTS["gain"]
+    finally:
+        restore()
+
+
+def test_one_bad_block_does_not_end_the_sound():
+    """If a block cannot be made (a fault in a voice bank, say), the sound
+    card gets silence for that block and is called again for the next one.
+    The fault is counted, not hidden."""
+    restore = _quiet_stream()
+    try:
+        from synthet.audio_engine import AudioEngine
+        eng = AudioEngine(48000, 256, 2, 6)
+        eng.set_master(100)
+        out = np.ones((256, 2), dtype=np.float32)
+        real_render = eng.synth.render
+
+        def broken(frames):
+            raise ValueError("a voice went wrong")
+
+        eng.synth.render = broken
+        eng._stream_callback(out, 256, None, None)       # what the sound card calls
+        assert np.all(out == 0.0) and eng.faults == 1
+        assert "a voice went wrong" in eng.last_fault
+        try:                                             # tests call this one: it still raises
+            eng._callback(out, 256, None, None)
+            raise AssertionError("_callback swallowed an error")
+        except ValueError:
+            pass
+        eng.synth.render = real_render
+        eng.pluck(0, 1.0)
+        eng._stream_callback(out, 256, None, None)
+        assert np.any(out) and eng.faults == 1
+    finally:
+        restore()
+
+
+def test_effects_do_not_replay_old_sound():
+    """An effect that is idle or bypassed holds nothing: changing its
+    settings, or switching it back on, cannot bring back a sound from before."""
+    from synthet import reverb as rv, overdrive as od
+    sr = 48000
+    quiet = np.zeros(256)
+    click = np.zeros(256)
+    click[0] = 1.0
+
+    # Reverb: a short, small room goes idle; then every delay is made longer.
+    fx = rv.Reverb(sr, {"decay": 0.2, "size": 0.3, "diffusion": 0.0, "damping": 1.0,
+                        "low_cut": 1000.0, "level": 6.0})
+    fx.process(click, 1.0)
+    for _ in range(int(6 * sr / 256)):
+        fx.process(quiet, 1.0)
+    assert fx.idle
+    fx.tuning = rv.derive(sr, dict(fx.tuning.params, size=2.0, diffusion=200.0, predelay=200.0))
+    for _ in range(int(2 * sr / 256)):
+        assert not np.any(fx.process(quiet, 1.0)), "an old tail came back out of silence"
+    assert fx.idle, "an idle tank stays idle while nothing is played"
+    # ...and not from an input too quiet to hear either (it wakes the tank).
+    peak = max(float(np.abs(fx.process(np.full(256, 1e-8), 1.0)).max())
+               for _ in range(int(2 * sr / 256)))
+    assert peak < 1e-6, f"near-silence in, {peak:.3g} out"
+
+    # Overdrive: driven, then turned to zero, then back up with silence going in.
+    drive = od.Overdrive(sr)
+    loud = np.full(256, 0.4)
+    for _ in range(16):
+        drive.process(loud, 1.0)
+    assert drive.process(loud, 0.0) is loud                 # zero is a true bypass
+    assert not np.any(drive.process(quiet, 1.0)), "the drive rang with nothing going in"
+
+    # The same through the engine, which is where the lane turns it to zero.
+    restore = _quiet_stream()
+    try:
+        from synthet.audio_engine import AudioEngine
+        out = np.zeros((256, 2), dtype=np.float32)
+        eng = AudioEngine(sr, 256, 2, 6)                     # strings: the drive runs
+        eng.set_master(100)
+        eng.set_reverb_enabled(False)
+        eng.set_lane_rest("drive", 1.0)
+        for i in range(6):
+            eng.pluck(i, 1.0)
+        for _ in range(16):
+            eng._callback(out, 256, None, None)
+        assert np.any(out)
+        eng.set_lane_rest("drive", 0.0)
+        eng._callback(out, 256, None, None)
+        eng.synth.render = lambda frames: np.zeros(frames)   # the strings fall silent
+        eng._callback(out, 256, None, None)
+        eng.set_lane_rest("drive", 1.0)
+        eng._callback(out, 256, None, None)
+        assert not np.any(out), f"peak {np.abs(out).max():.4f} from the drive alone"
     finally:
         restore()
 

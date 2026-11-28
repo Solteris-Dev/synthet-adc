@@ -221,7 +221,10 @@ class FxPanel(QtWidgets.QDialog):
     def _poll(self):
         self.overdrive.poll()
         self.reverb.poll()
-        self.dropouts.setText(f"Audio dropouts this run: {self.engine.underruns}")
+        text = f"Audio dropouts this run: {self.engine.underruns}"
+        if self.engine.faults:             # blocks that could not be made at all
+            text += f" · errors: {self.engine.faults} ({self.engine.last_fault})"
+        self.dropouts.setText(text)
 
     # -- keys: keep the instrument playable while this window is in front --
     def keyPressEvent(self, ev):

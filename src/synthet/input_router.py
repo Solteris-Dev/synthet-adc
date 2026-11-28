@@ -29,6 +29,11 @@ def _note_name(midi: int) -> str:
     return f"{_NOTE_NAMES[int(midi) % 12]}{int(midi) // 12 - 1}"
 
 
+# Semitones the surface can span in mouse-pitch mode: the least and the most
+# that Settings offers, and that a loaded session may ask for.
+PITCH_RANGE_LIMITS = (2.0, 48.0)
+
+
 class Mode(Enum):
     MOUSE_STRUM = "mouse=strum, keyboard=pitch"
     MOUSE_PITCH = "mouse=pitch, keyboard=strum"

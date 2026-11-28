@@ -8,6 +8,7 @@ Add new rows here as more toggles earn their place.
 from PySide6 import QtWidgets
 
 from .about import AboutDialog
+from .input_router import PITCH_RANGE_LIMITS
 
 
 class SettingsDialog(QtWidgets.QDialog):
@@ -36,7 +37,7 @@ class SettingsDialog(QtWidgets.QDialog):
 
         # --- Pitch bend range ---------------------------------------------
         self.bend = QtWidgets.QSpinBox()
-        self.bend.setRange(2, 48)
+        self.bend.setRange(*(int(limit) for limit in PITCH_RANGE_LIMITS))
         self.bend.setSuffix(" semitones")
         self.bend.setValue(int(round(router.pitch_range)))
         self.bend.setToolTip("MOUSE_PITCH: how many semitones span the full "

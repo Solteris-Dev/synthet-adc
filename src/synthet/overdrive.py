@@ -100,9 +100,15 @@ class Overdrive:
 
     def process(self, x, amount):
         """Mono block `x` (n,) -> mono block, driven by `amount` (0..1, the
-        drive lane). At 0 the input is returned as it is."""
+        drive lane). At 0 the input is returned as it is, and the filters
+        forget what they held: left alone they would keep it for as long as
+        the amount stayed at 0 and let it out, as a thump with nothing going
+        in, when it was turned up again."""
         amount = float(min(1.0, max(0.0, amount)))
-        if amount <= 0.0 or x.shape[0] == 0:
+        if x.shape[0] == 0:
+            return x
+        if amount <= 0.0:
+            self.reset()
             return x
         t = self.tuning
         pregain_db = amount * t.drive_db

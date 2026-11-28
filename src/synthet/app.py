@@ -376,24 +376,26 @@ class Main(QtWidgets.QMainWindow):
             self._load_session_from(path)
 
     def _load_session_from(self, path):
-        # Read and check the whole file before anything is changed, so a
-        # broken one cannot leave half a session applied.
+        # apply_session checks the whole file before it changes anything, so
+        # a file that is not a session leaves everything as it was, and one
+        # with an unusable part loads without that part.
+        problem = None
         try:
-            data = storage.load_session(path)
-            if not isinstance(data, dict):
-                raise ValueError("this is not a synthet-adc session")
+            storage.apply_session(storage.load_session(path), self.router, self.engine)
         except Exception as exc:
-            self.controls.status.setText("Session not loaded")
-            self._warn("Could not load the session", f"{path}\n\n{exc}")
-            return False
-        storage.apply_session(data, self.router, self.engine)
+            problem = exc
+        # Whatever happened, the controls show what is really selected.
         self.controls.set_synth_display(self.engine.synth_name)
         self.controls.set_warble_display(self.engine.warble_on)
         self.controls.set_snap_display(self.router.snap)
         self._show_synth_options()
-        self.envelope.clear_history()      # those edits were to the old session
         if self.fx_panel is not None:
             self.fx_panel.refresh()
+        if problem is not None:
+            self.controls.status.setText("Session not loaded")
+            self._warn("Could not load the session", f"{path}\n\n{problem}")
+            return False
+        self.envelope.clear_history()      # those edits were to the old session
         self.controls.status.setText(f"Loaded {os.path.basename(path)}")
         return True
 

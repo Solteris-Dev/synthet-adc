@@ -866,6 +866,20 @@ def test_takes_and_sessions_are_not_lost():
         win._load_session_from(broken)
         assert warned[-1] == "Could not load the session"
         assert (win.engine.synth_name, win.router.mode) == before
+        # A file that is JSON but not a session: the same, and nothing changes.
+        with open(broken, "w", encoding="utf-8") as f:
+            f.write("[1, 2, 3]")
+        assert win._load_session_from(broken) is False and len(warned) == 3
+        assert (win.engine.synth_name, win.router.mode) == before
+        # A session with one unusable part loads without that part (it used
+        # to stop half-way, with the buttons showing the synth it had left).
+        partial = os.path.join(folder, "partial.json")
+        with open(partial, "w", encoding="utf-8") as f:
+            f.write('{"mode": "MOUSE_PITCH", "synth": "strings", "fx": null}')
+        assert win.engine.synth_name == "modulokoto"
+        assert win._load_session_from(partial) is True and len(warned) == 3
+        assert win.engine.synth_name == "strings" == win.controls.synth_name()
+        assert win.router.mode.name == "MOUSE_PITCH"
         win.close()
     finally:
         sd.OutputStream = orig
