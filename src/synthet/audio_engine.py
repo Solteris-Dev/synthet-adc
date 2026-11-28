@@ -160,8 +160,17 @@ class AudioEngine:
         value = float(np.clip(value, 0.0, 1.0))
         lane = self.automation.lanes.get(name)
         if lane is not None:
-            lane.default = value
-        self.set_param(name, value)
+            lane.default = value           # at once, for the GUI
+        # ...and again through the queue, so that it lands after a voice-bank
+        # swap that is still waiting there (a swap resets every lane to the
+        # new bank's defaults when the audio thread carries it out).
+        self._push("rest", (str(name), value, True))
+
+    def restore_lane_rests(self, rests):
+        """Put back lanes' resting values from a loaded session, without
+        touching the live parameter values (the session restores those)."""
+        for name, value in dict(rests).items():
+            self._push("rest", (str(name), float(np.clip(value, 0.0, 1.0)), False))
 
     def set_synth(self, name):
         """Swap the voice bank. The instance is built on the GUI thread and
@@ -298,6 +307,13 @@ class AudioEngine:
                     self.synth, self._trim, self._drive_live = payload
                     self.overdrive.reset()
                     self._apply_synth_defaults()   # sane resting values per bank
+                elif kind == "rest":
+                    name, value, live = payload
+                    lane = self.automation.lanes.get(name)
+                    if lane is not None:
+                        lane.default = value
+                    if live:
+                        self.param_targets[name] = value
                 elif kind == "drive":
                     self.overdrive.tuning = payload
                 elif kind == "warble":

@@ -1072,6 +1072,63 @@ def test_overdrive_bypass_fade_and_level():
         assert lo <= default <= hi, name
 
 
+def test_session_keeps_lane_resting_values():
+    """A lane's resting value (the Amount sliders, a right-drag on an undrawn
+    lane) comes back from a session, even though loading also swaps the voice
+    bank, which resets every lane to that bank's defaults."""
+    import sounddevice as sd
+    orig = sd.OutputStream
+
+    class DummyStream:
+        def __init__(self, *a, **k): pass
+        def start(self): pass
+        def stop(self): pass
+        def close(self): pass
+
+    sd.OutputStream = DummyStream
+    try:
+        from synthet.audio_engine import AudioEngine
+        from synthet import storage
+        from synthet.input_router import InputRouter
+        out = np.zeros((256, 2), dtype=np.float32)
+        eng = AudioEngine(48000, 256, 2, 6)
+        assert eng.set_synth("modulokoto")
+        eng._callback(out, 256, None, None)
+        eng.set_lane_rest("reverb", 0.9)
+        eng.set_lane_rest("sustain", 0.05)
+        eng._callback(out, 256, None, None)
+        assert eng.param_targets["reverb"] == 0.9
+        saved = storage.session_dict(InputRouter(eng, n_strings=6), eng)
+
+        fresh = AudioEngine(48000, 256, 2, 6)           # starts on strings
+        storage.apply_session(saved, InputRouter(fresh, n_strings=6), fresh)
+        fresh._callback(out, 256, None, None)           # the swap lands here
+        assert isinstance(fresh.synth, ModuloKotoSynth)
+        assert fresh.automation.lanes["reverb"].default == 0.9
+        assert fresh.automation.lanes["sustain"].default == 0.05
+        assert fresh.param_targets["reverb"] == 0.9
+        # ...and holds once the envelopes play, with nothing drawn on the lane.
+        fresh.play(True)
+        fresh._callback(out, 256, None, None)
+        assert fresh.param_targets["reverb"] == 0.9
+        # A lane the session never mentions keeps the bank's own default.
+        del saved["automation"]["lanes"]["drive"]
+        again = AudioEngine(48000, 256, 2, 6)
+        storage.apply_session(saved, InputRouter(again, n_strings=6), again)
+        again._callback(out, 256, None, None)
+        assert again.automation.lanes["drive"].default == ModuloKotoSynth.DEFAULTS["drive"]
+
+        # A resting value set right after a synth switch, before the audio
+        # thread has carried the switch out, still wins.
+        eng.set_synth("strings")
+        eng.set_lane_rest("reverb", 0.33)
+        eng._callback(out, 256, None, None)
+        assert eng.automation.lanes["reverb"].default == 0.33
+        assert eng.param_targets["reverb"] == 0.33
+    finally:
+        sd.OutputStream = orig
+
+
 def test_engine_overdrive_is_strings_only():
     import sounddevice as sd
     orig = sd.OutputStream

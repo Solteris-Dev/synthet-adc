@@ -434,6 +434,30 @@ def test_app_constructs_and_wires():
         win._on_undo()
         assert win.controls.status.full_text == "Undo: reverb envelope"
 
+        # The real keys, typed with the play surface in focus: Ctrl+Shift+Z
+        # and Ctrl+Y redo, Ctrl+Z undoes. (Skipped where the platform will not
+        # make the window active, which shortcuts need.)
+        from PySide6.QtTest import QTest
+        win.activateWindow()
+        win.surface.setFocus()
+        for _ in range(5):
+            qapp.processEvents()
+        if QtWidgets.QApplication.activeWindow() is win:
+            ctrl, shift = QtCore.Qt.ControlModifier, QtCore.Qt.ShiftModifier
+            win.controls.status.setText("")
+            QTest.keyClick(win.surface, QtCore.Qt.Key_Z, ctrl | shift)
+            assert win.controls.status.full_text == "Redo: reverb envelope", \
+                "Ctrl+Shift+Z did not reach the redo shortcut"
+            QTest.keyClick(win.surface, QtCore.Qt.Key_Z, ctrl)
+            assert win.controls.status.full_text == "Undo: reverb envelope", \
+                "Ctrl+Z did not reach the undo shortcut"
+            QTest.keyClick(win.surface, QtCore.Qt.Key_Y, ctrl)
+            assert win.controls.status.full_text == "Redo: reverb envelope"
+            QTest.keyClick(win.surface, QtCore.Qt.Key_Z, ctrl)
+            print("  (real Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y key events checked)")
+        else:
+            print("  (window not active on this platform: shortcut keys not checked)")
+
         # Undo and redo while Play is on: the audio thread keeps sampling
         # the lane as it changes under it.
         win.fxbar.btnPlay.setChecked(True)

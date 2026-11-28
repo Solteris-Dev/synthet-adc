@@ -54,6 +54,11 @@ def apply_session(data, router, engine):
         engine.set_param(name, val)
     if "automation" in data:
         engine.automation.load_dict(data["automation"])
+        # The bank swap above is still queued, and resets every lane's
+        # resting value when it happens: queue the session's values behind it.
+        engine.restore_lane_rests(
+            {name: lane.default for name, lane in engine.automation.lanes.items()
+             if name in data["automation"].get("lanes", {})})
     drive = data.get("fx", {}).get("overdrive")
     if isinstance(drive, dict):
         engine.set_drive_params(drive)
