@@ -510,6 +510,58 @@ def test_app_constructs_and_wires():
         assert redone >= undone and np.all(np.isfinite(out))
         win.fxbar.btnPlay.setChecked(False)
 
+        # The mouse wheel changes the loop's length: a second per notch, a
+        # tenth with Ctrl. Time is added to or taken from the end; nothing
+        # is stretched, and points past a shorter end are kept, not deleted.
+        auto = win.engine.automation
+
+        def wheel(notches, ctrl=False):
+            ed.wheelEvent(QtGui.QWheelEvent(
+                QtCore.QPointF(10, 10), QtCore.QPointF(10, 10), QtCore.QPoint(0, 0),
+                QtCore.QPoint(0, int(notches * 120)), QtCore.Qt.NoButton,
+                QtCore.Qt.ControlModifier if ctrl else QtCore.Qt.NoModifier,
+                QtCore.Qt.NoScrollPhase, False))
+
+        ed.reset_lane("reverb")
+        assert auto.seconds == 8.0
+        lane.set_points([(1.0, 0.2), (4.0, 0.5), (7.0, 0.9)])
+        before = lane.points()
+        wheel(+2)
+        assert auto.seconds == 10.0 and lane.points() == before
+        wheel(-1, ctrl=True)
+        assert abs(auto.seconds - 9.9) < 1e-9
+        wheel(-1, ctrl=True); wheel(-1, ctrl=True)   # 9.7, to check no drift builds up
+        wheel(+3, ctrl=True)
+        assert auto.seconds == 10.0
+        wheel(-5)                                    # 5 s: the point at 7 s is out of reach
+        assert auto.seconds == 5.0 and lane.points() == before
+        assert lane.sample(4.0) == 0.5
+        auto.playhead = 9.5                          # where it was on the long loop
+        win.fxbar.btnPlay.setChecked(True)
+        win.engine._callback(out, 256, None, None)
+        assert 0.0 <= auto.playhead < auto.seconds, "the playhead must wrap into a shorter loop"
+        win.fxbar.btnPlay.setChecked(False)
+        # A whole-lane move counts the out-of-reach point too, so its shape
+        # is not squashed while it is out of sight.
+        press(0.5, 0.5, right); drag(0.5, -6.0, right); release(0.5, -6.0, right)
+        raised = lane.points()
+        assert abs(raised[-1][1] - 1.0) < 1e-9 and shape(raised) == shape(before)
+        wheel(+3)                                    # back to 8 s: the same curve, complete
+        assert auto.seconds == 8.0 and shape(lane.points()) == shape(before)
+        wheel(-100)
+        assert auto.seconds == auto.MIN_SECONDS
+        wheel(+1000)
+        assert auto.seconds == auto.MAX_SECONDS
+        auto.set_seconds(8.0)
+        # ...and the length travels with a session.
+        from synthet import storage
+        auto.set_seconds(12.0)
+        saved = storage.session_dict(win.router, win.engine)
+        auto.set_seconds(8.0)
+        storage.apply_session(saved, win.router, win.engine)
+        assert auto.seconds == 12.0
+        auto.set_seconds(8.0)
+
         ed.clear_history()                           # as a session load does
         assert ed.undo() is None and ed.redo() is None
         ed.reset_lane("reverb")

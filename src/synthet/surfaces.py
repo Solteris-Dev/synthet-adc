@@ -304,6 +304,7 @@ class EnvelopeEditor(QtWidgets.QWidget):
       right-click         reset the lane to its default
       right-drag          move the whole lane up or down, keeping its shape
       undo() / redo()     step back and forward through those edits
+    The mouse wheel makes the loop longer or shorter (all lanes share it).
     """
     MOVE_THRESHOLD = 4               # pixels a right-press must travel to be a drag
     HISTORY = 200                    # edits kept for undo
@@ -431,16 +432,37 @@ class EnvelopeEditor(QtWidgets.QWidget):
             if not grab["moved"]:
                 self.reset_lane(grab["state"][0])
 
+    def wheelEvent(self, ev):
+        """Wheel up makes the loop a second longer, wheel down a second
+        shorter; with Ctrl held, a tenth of a second. The curves are not
+        stretched: time is added to, or taken from, the end."""
+        notches = ev.angleDelta().y() / 120.0
+        if notches:
+            step = 0.1 if ev.modifiers() & QtCore.Qt.ControlModifier else 1.0
+            self.change_length(notches * step)
+        ev.accept()
+
+    def change_length(self, seconds):
+        """Lengthen (or, negative, shorten) the loop; returns the new length."""
+        length = round(self.automation.seconds + seconds, 3)
+        return self.automation.set_seconds(length)
+
     def paintEvent(self, ev):
         p = QtGui.QPainter(self)
         p.setRenderHint(QtGui.QPainter.Antialiasing)
         r = self.rect()
         p.fillRect(r, QtGui.QColor(22, 22, 28))
 
-        for i in range(1, 8):                    # time grid
-            x = r.left() + i * r.width() / 8
-            p.setPen(QtGui.QColor(45, 45, 55))
+        # Time grid: a line per second (per 5 s on a long loop), so the
+        # spacing shows the loop's length as the wheel changes it.
+        seconds = self.automation.seconds
+        every = 1 if seconds <= 20 else 5
+        p.setPen(QtGui.QColor(45, 45, 55))
+        tick = every
+        while tick < seconds - 1e-9:
+            x = r.left() + tick / seconds * r.width()
             p.drawLine(int(x), r.top(), int(x), r.bottom())
+            tick += every
 
         for name, curve in self.automation.lanes.items():
             color = LANE_COLORS.get(name, QtGui.QColor(200, 200, 200))
@@ -468,7 +490,8 @@ class EnvelopeEditor(QtWidgets.QWidget):
         p.setPen(LANE_COLORS.get(self.active_lane, QtGui.QColor(220, 220, 220)))
         f = p.font(); f.setPointSize(9); p.setFont(f)
         label = (f"editing: {self.active_lane}  (L-drag draw · R-click reset · "
-                 "R-drag move · Ctrl+Z undo)")
+                 f"R-drag move · Ctrl+Z undo)   loop {self.automation.seconds:g} s "
+                 "(wheel)")
         # Optional per-synth readout of the value under the playhead (e.g. the
         # Bitstring shows the current bit depth on its `bits` lane).
         readout = getattr(self.engine.synth, "lane_readout", None)

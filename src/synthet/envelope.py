@@ -104,12 +104,22 @@ class Automation:
     def lane(self, name) -> Curve:
         return self.lanes.setdefault(name, Curve())
 
+    MIN_SECONDS, MAX_SECONDS = 0.5, 60.0
+
+    def set_seconds(self, seconds):
+        """Change the loop's length. Nothing is stretched or deleted: points
+        beyond a shorter loop's end stay where they are, out of reach, and
+        come back when the loop is lengthened again."""
+        self.seconds = float(min(self.MAX_SECONDS, max(self.MIN_SECONDS, seconds)))
+        return self.seconds
+
     def advance(self, dt):
         if not self.playing:
             return
         self.playhead += dt
         if self.playhead >= self.seconds:
-            self.playhead -= self.seconds
+            # modulo, not one subtraction: the loop may just have been shortened
+            self.playhead %= self.seconds
 
     def sample_all(self):
         return {name: c.sample(self.playhead) for name, c in self.lanes.items()}
