@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "synthet-adc"
-version = "0.1.0"
+version = "0.3.0b1"
 description = "A computer-native instrument: a strum/pitch input matrix, playhead envelopes, and impossible-physics synths"
 readme = "README.md"
 requires-python = ">=3.9"
@@ -28,7 +28,12 @@ dependencies = [
     "numpy>=1.24",
     "sounddevice>=0.4.6",
     "soundfile>=0.12",
-    "PySide6>=6.5",
+    # PySide6 6.12.0 is broken on Python 3.10 and 3.11: every Qt call that
+    # returns nothing gives away a reference to None, and the app soon dies
+    # with "none_dealloc". Python 3.12 and later are not affected. Lift the
+    # cap when a fixed PySide6 is out (the app checks for the fault at start).
+    "PySide6>=6.5; python_version >= '3.12'",
+    "PySide6>=6.5,<6.12; python_version < '3.12'",
 ]
 
 [project.optional-dependencies]

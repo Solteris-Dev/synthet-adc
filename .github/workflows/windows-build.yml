@@ -1,0 +1,144 @@
+name: Windows build
+
+# Builds the Windows download: a portable zip and a per-user installer.
+#
+# - Run it by hand ("Run workflow") to get both files as a workflow artifact
+#   without publishing anything.
+# - When a version tag (v0.3.0, v0.3.0b1) is pushed, the same two files are put
+#   on a DRAFT release for that tag. A person then reads the draft, writes its
+#   notes and publishes it. The files have to be there first: with release
+#   immutability switched on (it was here when v0.2.0 went out), a published
+#   release can never be given files and its tag can never be used again, and
+#   switching the setting off afterwards does not free it. (That is why nothing
+#   here runs on "release published": it would come too late.)
+# - On pull requests that touch the app or the packaging, it builds and
+#   self-tests only. The app's own code is on the list because the exe is
+#   built from it: a change there can break the frozen build (a module the
+#   bundler misses, a file not collected) without touching the packaging, and
+#   the exe's self-test is the only check that plays every voice bank through
+#   the real bundle.
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+  pull_request:
+    paths:
+      - src/**
+      - packaging/**
+      - icons-and-assets/**
+      - .github/workflows/windows-build.yml
+      - pyproject.toml
+      - requirements.txt
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build exe + installer
+    runs-on: windows-latest
+    permissions:
+      contents: write        # put the files on the draft release
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install app and PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          pip install ".[midi]" "pyinstaller>=6.10"
+
+      - name: Read version
+        id: ver
+        shell: pwsh
+        run: |
+          $v = python -c "import synthet; print(synthet.__version__)"
+          "version=$v" >> $env:GITHUB_OUTPUT
+          # The file names carry this version, so a release tag must match it.
+          $tag = '${{ github.ref_name }}'
+          if ('${{ github.ref_type }}' -eq 'tag' -and $tag -ne "v$v") {
+            throw "Tag '$tag' does not match the package version 'v$v'. Bump the version in pyproject.toml and src/synthet/__init__.py, or retag."
+          }
+
+      - name: Build app folder
+        run: pyinstaller --noconfirm packaging/windows/synthet-adc.spec
+
+      # Run the finished exe, not the source: this is the check that the
+      # bundle has its DLLs and can build the main window.
+      - name: Self-test the built exe
+        shell: pwsh
+        env:
+          # Set on purpose: with this variable present sounddevice asks for
+          # the ASIO build of PortAudio, which is not bundled. The exe has to
+          # ignore it, or the app starts without sound on such a machine.
+          SD_ENABLE_ASIO: "1"
+        run: |
+          $report = Join-Path $env:RUNNER_TEMP 'selftest.txt'
+          $p = Start-Process dist\synthet-adc\synthet-adc.exe -ArgumentList '--self-test', "`"$report`"" -Wait -PassThru
+          if (Test-Path $report) { Get-Content $report } else { Write-Host 'the exe wrote no report' }
+          if ($p.ExitCode -ne 0) { throw "self-test failed with exit code $($p.ExitCode)" }
+
+      - name: Portable zip
+        shell: pwsh
+        run: Compress-Archive -Path dist\synthet-adc -DestinationPath "dist\synthet-adc-${{ steps.ver.outputs.version }}-windows-portable.zip"
+
+      - name: Installer (Inno Setup)
+        shell: pwsh
+        run: |
+          # Inno Setup 6 installs under "Program Files (x86)", 7 under
+          # "Program Files"; take whichever is there, newest first.
+          function Find-Iscc {
+            Get-ChildItem "$env:ProgramFiles\Inno Setup *\ISCC.exe", "${env:ProgramFiles(x86)}\Inno Setup *\ISCC.exe" -ErrorAction SilentlyContinue |
+              Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+          }
+          $iscc = Find-Iscc
+          if (-not $iscc) { choco install innosetup --no-progress -y; $iscc = Find-Iscc }
+          if (-not $iscc) { throw 'Inno Setup compiler (ISCC.exe) not found, even after "choco install innosetup"' }
+          Write-Host "Using $iscc"
+          & $iscc "/DAppVersion=${{ steps.ver.outputs.version }}" packaging\windows\installer.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: synthet-adc-windows
+          path: |
+            dist/synthet-adc-*-windows-portable.zip
+            dist/synthet-adc-*-windows-setup.exe
+          if-no-files-found: error
+
+      # Only for a pushed version tag. See the top of this file for why the
+      # files go on a draft and are never added to a published release.
+      - name: Put the files on a draft release
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = '${{ github.ref_name }}'
+          $v = '${{ steps.ver.outputs.version }}'
+          $files = @(Get-ChildItem dist -File | Where-Object { $_.Name -like 'synthet-adc-*-windows-*' } | ForEach-Object FullName)
+          if ($files.Count -ne 2) { throw "expected the zip and the installer, found $($files.Count) file(s)" }
+          # Drafts are in this list too. (Listed, not looked up by tag: a
+          # look-up that finds nothing is an error, and this must tell
+          # "no release yet" apart from "could not ask".)
+          $releases = gh release list --limit 100 --json 'tagName,isDraft' | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { throw "could not list the releases (exit code $LASTEXITCODE)" }
+          $mine = @($releases | Where-Object { $_.tagName -eq $tag })
+          if ($mine.Count -eq 0) {
+            # No release for this tag yet: make the draft. A beta, alpha or
+            # release candidate (0.3.0b1) is marked as a pre-release from the
+            # start, so that publishing it cannot make it the "latest".
+            $flags = @('--draft', '--verify-tag', '--title', "synthet-adc $tag",
+                       '--notes', 'Draft made by the Windows build. Write the notes before publishing.')
+            if ($v -match '(a|b|rc)\d+$') { $flags += '--prerelease' }
+            gh release create $tag @flags @files
+          } elseif ($mine[0].isDraft) {
+            gh release upload $tag @files --clobber
+          } else {
+            throw "Release $tag is already published. This build only fills drafts: use a new version number, or add the files by hand if that release can still be changed."
+          }
+          if ($LASTEXITCODE -ne 0) { throw "could not put the files on the draft release (exit code $LASTEXITCODE)" }

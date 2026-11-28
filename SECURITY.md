@@ -26,8 +26,8 @@ the boundaries they'll respect.
   state or a load that does nothing. Still, only open sessions you obtained honestly.
 - **MIDI input (optional `midi` extra).** Incoming messages only select the input mode
   or trigger notes. They are treated as data, never as shell/host commands.
-- **Rendered audio (`take.wav`, demo renders).** Ordinary file writes to the path you
-  choose or the current directory. Nothing is uploaded anywhere.
+- **Rendered audio (recorded takes, demo renders).** Ordinary file writes: takes go to
+  `Music/synthet-adc`, demo renders to the current directory. Nothing is uploaded anywhere.
 
 ## What there isn't (today)
 

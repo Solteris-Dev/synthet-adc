@@ -19,6 +19,7 @@ surface and calls the audio engine. It holds no Qt types.
 """
 from enum import Enum
 
+from . import keymap as km
 from .synth import MAJOR_SCALE
 
 _NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
@@ -26,6 +27,11 @@ _NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
 
 def _note_name(midi: int) -> str:
     return f"{_NOTE_NAMES[int(midi) % 12]}{int(midi) // 12 - 1}"
+
+
+# Semitones the surface can span in mouse-pitch mode: the least and the most
+# that Settings offers, and that a loaded session may ask for.
+PITCH_RANGE_LIMITS = (2.0, 48.0)
 
 
 class Mode(Enum):
@@ -40,16 +46,15 @@ class Role(Enum):
     AUX = "aux"
 
 
-# Keyboard layouts.
-PITCH_KEYS = "asdfghjk"           # diatonic scale degrees -> chord roots
-STRUM_KEYS = "123456"             # pluck an individual string
-CHORD_QUALITY_KEYS = {"q": "maj", "w": "min", "e": "7", "r": "maj7",
-                      "t": "sus4", "y": "5"}
+# Which part of the key map (keymap.py) the keyboard plays from, by its role.
+_CONTEXT = {Role.PITCH: km.PITCH, Role.STRUM: km.STRUM, Role.AUX: km.AUX}
 
 
 class InputRouter:
-    def __init__(self, engine, n_strings=6, pitch_range=24.0, root_octave=48):
+    def __init__(self, engine, n_strings=6, pitch_range=24.0, root_octave=48,
+                 keymap=None):
         self.engine = engine
+        self.keymap = keymap or km.KeyMap()   # which key does what; see keymap.py
         self.n = n_strings
         self.pitch_range = pitch_range     # semitones swept across the surface (mouse-pitch)
         self.root = root_octave            # MIDI root for the keyboard pitch row (C3)
@@ -63,8 +68,9 @@ class InputRouter:
         self.on_mode_change = None         # optional callback(Mode) for the UI
         self.on_strum = None               # optional callback(string, velocity) for visuals
         self.on_pitch = None               # optional callback(label:str) for visuals
-        # Last string-lane each analog device was in, to detect crossings.
-        self._last_lane = {"mouse": None, "tablet": None}
+        # Last vertical position (0..1) of each analog device, to detect a
+        # string's line being crossed. None = no gesture in progress.
+        self._last_y = {"mouse": None, "tablet": None}
 
     # -- pitch options ----------------------------------------------------
     def set_snap(self, on: bool):
@@ -83,12 +89,18 @@ class InputRouter:
         if isinstance(mode, str):
             mode = Mode[mode]
         self.mode = mode
-        self._last_lane = {"mouse": None, "tablet": None}
+        self._last_y = {"mouse": None, "tablet": None}
         if self.on_mode_change:
             self.on_mode_change(mode)
 
-    def _fire_strum(self, string, vel):
-        self.engine.pluck(string, vel)
+    def _fire_strum(self, string, vel, burst=True):
+        """Pluck a string. A pluck from the pointer has the force of the
+        strum that made it; one from a key has none (`burst=False`), so on
+        the Modulo Koto it is always the clean note."""
+        if burst:
+            self.engine.pluck(string, vel)
+        else:
+            self.engine.pluck(string, vel, burst=False)
         if self.on_strum:
             self.on_strum(string, vel)
 
@@ -122,18 +134,47 @@ class InputRouter:
             self._pitch_pointer(nx, ny)
 
     def pointer_released(self, device):
-        self._last_lane[device] = None
+        self._last_y[device] = None
+
+    def pointer_entered(self, device, nx, ny, speed=0.0):
+        """The pointer has just come onto the strings, over the edge of the
+        surface or out of a rest strip, at (nx, ny). Its gesture starts here.
+
+        If it came in exactly on a string's line it has arrived on that
+        string, so the string is plucked. (Taken only as the start of a
+        gesture, the next move would count as leaving the line, and the
+        string would be passed over in silence.)"""
+        self._last_y[device] = None
+        if self.role_of(device) is not Role.STRUM:
+            return
+        for s in range(self.n):
+            if self.string_y(s) == ny:
+                self._fire_strum(s, max(0.25, min(1.0, speed)))
+        self._last_y[device] = ny
+
+    def string_y(self, string):
+        """Where a string sits on the surface, from 0 (top) to 1 (bottom).
+        The surface draws the strings here and strums fire here, so a string
+        sounds when the pointer reaches the line you can see."""
+        return (string + 0.5) / self.n
 
     def _strum_pointer(self, device, ny, speed):
-        """Dragging across the horizontal string lanes plucks each crossed string."""
-        lane = min(self.n - 1, max(0, int(ny * self.n)))
-        prev = self._last_lane[device]
-        self._last_lane[device] = lane
-        if prev is None or prev == lane:
+        """Moving the pointer across a string's line plucks it.
+
+        The first position after a release (or on entering the surface) only
+        sets where the gesture starts. Arriving on a line plucks it; moving
+        off a line the pointer was resting on does not pluck it again."""
+        prev = self._last_y[device]
+        self._last_y[device] = ny
+        if prev is None or prev == ny:
             return
-        step = 1 if lane > prev else -1
+        if ny > prev:                          # moving down the strings
+            crossed = [s for s in range(self.n) if prev < self.string_y(s) <= ny]
+        else:                                  # moving up, nearest string first
+            crossed = [s for s in reversed(range(self.n))
+                       if ny <= self.string_y(s) < prev]
         vel = max(0.25, min(1.0, speed))       # faster drag -> louder pluck
-        for s in range(prev + step, lane + step, step):
+        for s in crossed:
             self._fire_strum(s, vel)
 
     def _pitch_pointer(self, nx, ny):
@@ -150,43 +191,38 @@ class InputRouter:
 
     # -- keyboard (discrete) events --------------------------------------
     def key_pressed(self, key: str):
-        key = (key or "").lower()
-        role = self.role_of("keyboard")
-        if role is Role.PITCH:
-            self._pitch_key(key)
-        elif role is Role.STRUM:
-            self._strum_key(key)
-        else:
-            self._aux_key(key)
+        """A key went down. `key` is its name ("A", "Space", "Up") or the
+        plain character typed ("a", " "). What it does comes from the key
+        map, in the part that belongs to the keyboard's current role."""
+        action = self.keymap.action(_CONTEXT[self.role_of("keyboard")], key)
+        if action is not None:
+            self.do(action)
 
     def key_released(self, key: str):
         pass  # notes ring out and decay naturally; nothing to release yet
 
-    def _pitch_key(self, key):
-        if key in CHORD_QUALITY_KEYS:
-            self.quality = CHORD_QUALITY_KEYS[key]
-            return
-        if key in PITCH_KEYS:
-            degree = PITCH_KEYS.index(key)
+    def do(self, action):
+        """Carry out one keyboard action from the key map."""
+        kind, _, arg = action.partition("_")
+        if kind == "quality":                  # which chords the root keys play
+            self.quality = arg
+        elif kind == "root":                   # a chord on a note of the scale
+            degree = int(arg) - 1
             root = self.root + MAJOR_SCALE[degree % len(MAJOR_SCALE)]
-            self.engine.set_bend(0.0)          # keyboard pitch is discrete, not bent
+            self.current_bend = 0.0            # keyboard pitch is discrete, not bent
+            self.engine.set_bend(0.0)
             self.engine.set_chord(root, self.quality)
             if self.on_pitch:
                 self.on_pitch(f"{_note_name(root)} {self.quality}")
-
-    def _strum_key(self, key):
-        # "less analog" strumming: number keys pluck strings, space strums all.
-        if key in STRUM_KEYS:
-            self._fire_strum(STRUM_KEYS.index(key), 0.9)
-        elif key == " ":
+        elif kind == "pluck":                  # "less analog" strumming
+            string = int(arg) - 1
+            if string < self.n:
+                self._fire_strum(string, 0.9, burst=False)
+        elif action == "strum_all":
             for s in range(self.n):
-                self._fire_strum(s, 0.85)
-
-    def _aux_key(self, key):
-        # --- DUAL_ANALOG keyboard role: choke / palm-mute ----------------
-        # With both hands on analog devices (tablet=pitch, mouse=strum), the
-        # keyboard becomes the damping hand: space chokes every ringing
-        # string (on the Modulo Koto this is quantum evaporation — a terraced
-        # staircase release). Still open to a richer design; see README.
-        if key == " ":
+                self._fire_strum(s, 0.85, burst=False)
+        elif action == "choke":
+            # DUAL_ANALOG: with both hands on analog devices the keyboard is
+            # the damping hand. On the Modulo Koto this is quantum
+            # evaporation, a terraced staircase release.
             self.engine.damp_all()

@@ -206,10 +206,23 @@ class BitStringSynth:
     # "cap lower and make the editor range more precise, bitstring only").
     BITS_MIN, BITS_MAX = 1.0, 5.0
 
-    # Sane resting values for the 5 automation lanes (0..1): a crunchy low-bit
-    # lattice, a touch of reverb, medium decay.
-    DEFAULTS = {"gain": 0.80, "brightness": 0.60, "reverb": 0.15,
-                "bits": 0.45, "sustain": 0.55}
+    # How the Bitstring comes: the player's own settings, read off a picture
+    # of their envelope editor (2026-11-27) and tidied. Resting values for the
+    # lanes (0..1): quiet, fairly bright, almost dry, and the shortest ring.
+    # `bits` keeps its earlier resting value; the picture shows its envelope,
+    # not where it rests.
+    DEFAULTS = {"gain": 0.32, "brightness": 0.68, "reverb": 0.06,
+                "drive": 0.0, "bits": 0.45, "sustain": 0.0}
+    # With Play on, the bit depth swells three times over a loop of a second
+    # and a half: up from low, a drop to the floor, up again, a dip that
+    # stops short of the floor, up a third time and a slower fall. Drawn by
+    # hand; the wobbles are taken out and the times rounded, the shape kept.
+    DEFAULT_LOOP = 1.5
+    DEFAULT_CURVES = {"bits": [
+        (0.00, 0.15), (0.10, 0.15), (0.24, 1.00), (0.36, 1.00),
+        (0.43, 0.00), (0.50, 0.00), (0.64, 1.00), (0.82, 1.00),
+        (0.93, 0.20), (1.00, 0.20), (1.12, 1.00), (1.30, 1.00),
+        (1.48, 0.00), (1.50, 0.00)]}
 
     def __init__(self, samplerate=48000, n=6, tuning=None):
         self.sr = samplerate
@@ -322,7 +335,8 @@ class BitStringSynth:
 
     # -- articulation -----------------------------------------------------------
     def pluck(self, string: int, velocity: float = 1.0,
-              brightness: float | None = None):
+              brightness: float | None = None, burst: bool = True):
+        """`burst` is for the Modulo Koto (see there); it means nothing here."""
         if not 0 <= string < self.n:
             return
         duty = (0.125 + 0.375 * float(np.clip(brightness, 0.0, 1.0))

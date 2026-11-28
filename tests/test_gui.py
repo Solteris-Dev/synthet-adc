@@ -9,7 +9,16 @@ import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import numpy as np  # noqa: E402
-import sounddevice as sd  # noqa: E402
+from synthet import app as _app  # noqa: E402
+from synthet import audio_engine  # noqa: E402
+from synthet.audio_engine import sd  # noqa: E402
+
+# The app asks for a low-latency sound system where there is one. Whether
+# there is depends on the machine running the tests, so here the app does not
+# ask, except in the test that is about it. (Switched off in the app, not in
+# the engine: this file may share a process with tests/test_core.py, whose
+# engine tests must find the engine as it is.)
+_app.LOW_LATENCY = False
 
 
 class DummyStream:
@@ -32,6 +41,10 @@ def test_app_constructs_and_wires():
         win.show()
         for _ in range(5):
             qapp.processEvents()
+        # Rest strips depend on the window being maximized; pin them off so
+        # the pointer tests below mean the same thing on every machine.
+        assert win.surface.rest_strips is None and win.surface.rest_width() == 0
+        win.surface.rest_strips = False
 
         # ControlBar mode -> router
         win.controls.modeChanged.emit("MOUSE_PITCH")
@@ -44,12 +57,35 @@ def test_app_constructs_and_wires():
         assert win.router.mode.name == "MOUSE_STRUM"
         assert win.controls.mode.currentData() == "MOUSE_STRUM"
 
-        # Synth switch via the combo installs the bitstring bank
-        idx = win.controls.synth.findText("bitstring")
-        win.controls.synth.setCurrentIndex(idx)     # emits synthChanged
+        # The synths are buttons, the Modulo Koto first and the one the app
+        # opens on, the Bitstring right beside it.
+        from synthet.modulokoto import ModuloKotoSynth
+        from synthet.surfaces import DEFAULT_SYNTH, SYNTH_BUTTONS
+        assert [name for name, _label, _tip in SYNTH_BUTTONS][:2] == ["modulokoto", "bitstring"]
+        assert set(win.controls.synths) == set(win.engine.SYNTHS)
+        assert DEFAULT_SYNTH == "modulokoto" == win.controls.synth_name() == win.engine.synth_name
+        assert isinstance(win.engine.synth, ModuloKotoSynth)
+        assert all(b.focusPolicy() == QtCore.Qt.NoFocus and b.toolTip()
+                   for b in win.controls.synths.values())
+
+        def pick_synth(name):
+            win.controls.synths[name].click()       # emits synthChanged
+            win.engine._callback(out, 256, None, None)   # the swap lands here
+
+        # A synth button installs that bank
         out = np.zeros((256, 2), dtype=np.float32)
-        win.engine._callback(out, 256, None, None)  # drain the swap command
+        pick_synth("bitstring")
         assert isinstance(win.engine.synth, BitStringSynth)
+        assert win.controls.synth_name() == "bitstring"
+        # Clicking the synth that is already selected does nothing: the bank
+        # (and anything ringing on it) is left alone.
+        same_bank = win.engine.synth
+        pick_synth("bitstring")
+        assert win.engine.synth is same_bank
+        # ...and a session load can show a synth without re-emitting
+        win.controls.set_synth_display("strings")
+        assert win.controls.synth_name() == "strings" and win.engine.synth_name == "bitstring"
+        win.controls.set_synth_display("bitstring")
 
         # Warble checkbox reaches the synth through the queue
         win.controls.warble.setChecked(True)
@@ -61,17 +97,82 @@ def test_app_constructs_and_wires():
             QtCore.QEvent.KeyPress, QtCore.Qt.Key_A, QtCore.Qt.NoModifier, "a"))
         win.engine._callback(out, 256, None, None)
 
-        # Lane combo includes the new lanes
-        lanes = [win.controls.lane.itemText(i)
-                 for i in range(win.controls.lane.count())]
-        assert "bits" in lanes and "sustain" in lanes
+        # Lane buttons in the strip above the envelopes: one per lane, and
+        # picking one switches the lane the editor works on.
+        from synthet.surfaces import LANE_NAMES
+        assert tuple(win.fxbar.lanes) == LANE_NAMES
+        assert "bits" in LANE_NAMES and "sustain" in LANE_NAMES
+        assert win.fxbar.lane() == win.envelope.active_lane == "gain"
+        win.fxbar.lanes["reverb"].click()
+        assert win.envelope.active_lane == "reverb" and win.fxbar.lane() == "reverb"
+        win.fxbar.lanes["gain"].click()
+        assert all(b.focusPolicy() == QtCore.Qt.NoFocus for b in win.fxbar.lanes.values())
+        assert win.fxbar.wrap.minimumSize().width() < win.fxbar.wrap.sizeHint().width()
+        # Only real options are on show. A lane the synth does not use has no
+        # button and its curve is not drawn: the bitstring has no overdrive,
+        # strings have no bit depth. Warble is there only where it exists.
+        def shown():
+            return [n for n, b in win.fxbar.lanes.items() if not b.isHidden()]
 
-        # Transport
-        win.controls.playToggled.emit(True)
+        assert "drive" not in shown() and "bits" in shown()      # bitstring
+        assert not win.controls.warble.isHidden()
+        win.fxbar.lanes["bits"].click()
+        assert win.envelope.active_lane == "bits"
+        pick_synth("strings")
+        assert "bits" not in shown() and "drive" in shown()
+        assert win.envelope.hidden_lanes == {"bits"}
+        # the lane being edited went away: the editor moves to one that is shown
+        assert win.fxbar.lane() == win.envelope.active_lane == shown()[0] == "gain"
+        assert win.controls.warble.isHidden()
+        pick_synth("modulokoto")
+        assert "drive" not in shown() and "bits" in shown()
+        assert not win.controls.warble.isHidden()
+        pick_synth("bitstring")
+        assert win.envelope.hidden_lanes == {"drive"}
+        win.fxbar.lanes["gain"].click()
+
+        # Transport: Play loops the envelopes, and lives beside them
+        win.fxbar.btnPlay.setChecked(True)
         assert win.engine.automation.playing is True
         win._on_record(True)
         assert win.engine.recording is True
         win._on_record(False)
+        assert win.controls.status.full_text == "Nothing recorded"
+
+        # A take is not lost when saving it fails: the player is asked for
+        # another place, and if they give up it is still kept.
+        import os
+        import tempfile
+        import soundfile as sf
+        folder = tempfile.mkdtemp()
+        real_new_path, real_ask = app_module._new_take_path, win._ask_take_path
+        app_module._new_take_path = lambda: folder          # a folder: cannot be written
+        asked = []
+        try:
+            def record_a_bit():
+                win._on_record(True)
+                win.engine.pluck(0, 1.0)
+                for _ in range(10):
+                    win.engine._callback(out, 256, None, None)
+
+            rescued = os.path.join(folder, "rescued")       # typed without .wav
+            win._ask_take_path = lambda path, exc: asked.append(path) or rescued
+            record_a_bit()
+            win._on_record(False)
+            assert asked == [folder]
+            assert win.controls.status.full_text == f"Saved {rescued}.wav"
+            assert sf.info(rescued + ".wav").frames == 10 * 256
+
+            win._ask_take_path = lambda path, exc: ""       # the player cancels
+            record_a_bit()
+            win._on_record(False)
+            assert win.controls.status.full_text.startswith("Take not saved")
+            assert win.engine.has_take(), "cancelling must not throw the take away"
+            later = os.path.join(folder, "later.wav")
+            win._save_take(later)
+            assert sf.info(later).frames == 10 * 256 and not win.engine.has_take()
+        finally:
+            app_module._new_take_path, win._ask_take_path = real_new_path, real_ask
 
         # Emergency mute wiring + the output actually goes silent
         win.controls.btnMute.setChecked(True)
@@ -81,6 +182,92 @@ def test_app_constructs_and_wires():
         assert np.all(out == 0.0), "muted engine must silence output"
         win.controls.btnMute.setChecked(False)
         assert win.engine.muted is False
+
+        # Master volume: starts at the low default, the slider drives the engine
+        from synthet.levels import DEFAULT_MASTER_PERCENT, master_amp
+        assert win.prefs is None, "tests must not read or write saved settings"
+        assert win.controls.volume.value() == DEFAULT_MASTER_PERCENT
+        assert win.controls.volume.focusPolicy() == QtCore.Qt.NoFocus, \
+            "with focus, the End key would jump the volume to full"
+        assert win.engine.master == master_amp(DEFAULT_MASTER_PERCENT)
+        win.controls.volume.setValue(40)
+        assert win.engine.master == master_amp(40)
+        win.controls.volume.setValue(0)
+        assert win.engine.master == 0.0
+        win.controls.volume.setValue(DEFAULT_MASTER_PERCENT)
+
+        # The control bar wraps instead of forcing the window wide: it needs
+        # less width than one row of everything, and a narrow bar takes rows.
+        wrap = win.controls.wrap
+        assert wrap.minimumSize().width() < wrap.sizeHint().width()
+        assert len(wrap.rows(wrap.sizeHint().width())) == 1
+        assert 1 < len(wrap.rows(wrap.minimumSize().width())) <= wrap.count()
+        assert wrap.heightForWidth(wrap.minimumSize().width()) > \
+            wrap.heightForWidth(wrap.sizeHint().width())
+        # A long status message is shortened, not allowed to widen the bar.
+        long_text = "Saved " + "C:/a/very/long/folder/name" * 12 + "/take.wav"
+        win.controls.status.setText(long_text)
+        assert win.controls.status.full_text == long_text
+        assert len(win.controls.status.text()) < len(long_text)
+        assert win.controls.status.toolTip() == long_text
+        win.controls.status.setText("")
+
+        # FX panel: opens without blocking, one tab per effect, and its
+        # controls drive the engine.
+        from synthet.fx_panel import FxPanel, from_slider, to_slider
+        from synthet import overdrive as drive_fx, reverb as reverb_fx
+        win.fxbar.btnFx.click()
+        panel = win.fx_panel
+        assert isinstance(panel, FxPanel) and not panel.isModal()
+        assert [panel.tabs.tabText(i) for i in range(panel.tabs.count())] == \
+            ["Overdrive", "Reverb"]
+        for tab, module in ((panel.overdrive, drive_fx), (panel.reverb, reverb_fx)):
+            for name, spec in module.PARAMS.items():
+                default, lo, hi = spec[:3]
+                log = name in tab.log_scaled
+                back = from_slider(spec, to_slider(spec, default, log), log)
+                assert abs(back - default) <= (hi - lo) / 400
+                assert tab.sliders[name].focusPolicy() == QtCore.Qt.NoFocus
+        rev = panel.reverb
+        rev.sliders["decay"].setValue(rev.sliders["decay"].maximum())
+        assert win.engine.reverb_params["decay"] == reverb_fx.PARAMS["decay"][2]
+        rev.on.setChecked(False)
+        assert win.engine.reverb_on is False
+        rev.amount.setValue(500)
+        win.engine._callback(out, 256, None, None)
+        assert abs(win.engine.param_targets["reverb"] - 0.5) < 1e-9
+        rev.btnReset.click()
+        assert win.engine.reverb_params == reverb_fx.DEFAULTS
+        rev.on.setChecked(True)
+
+        # Overdrive tab. The bank here is bitstring, where it never runs: the
+        # tab says so and the drive lane's button is greyed.
+        drv = panel.overdrive
+        assert drv.on is None                        # no switch: the lane at 0 is off
+        panel._poll()
+        assert "bitstring" in drv.note.text() and "off" in drv.note.text()
+        assert win.fxbar.lanes["drive"].isHidden()
+        drv.sliders["tone"].setValue(0)
+        assert win.engine.drive_params["tone"] == drive_fx.PARAMS["tone"][1]
+        drv.btnReset.click()
+        assert win.engine.drive_params == drive_fx.DEFAULTS
+        pick_synth("strings")
+        panel._poll()
+        assert "off" not in drv.note.text() and not win.fxbar.lanes["drive"].isHidden()
+        strings_drive = win.engine.SYNTHS["strings"].DEFAULTS["drive"]
+        assert drv.amount.value() == round(strings_drive * 1000)
+        drv.amount.setValue(800)
+        win.engine._callback(out, 256, None, None)
+        assert abs(win.engine.param_targets["drive"] - 0.8) < 1e-9
+        pick_synth("bitstring")
+        assert win.engine.param_targets["drive"] == 0.0
+        # keys typed into the panel still play the instrument
+        before = win.router.quality
+        panel.keyPressEvent(QtGui.QKeyEvent(
+            QtCore.QEvent.KeyPress, QtCore.Qt.Key_W, QtCore.Qt.NoModifier, "w"))
+        assert win.router.quality == "min" != before
+        win.router.quality = before
+        panel.close()
 
         # Snap toggle reaches the router
         win.controls.snap.setChecked(True)
@@ -98,6 +285,97 @@ def test_app_constructs_and_wires():
         win.engine._callback(out, 256, None, None)   # drain the plucks
         assert any(f > 0 for f in win.surface._flash), "hover should strum strings"
 
+        # Coming in over the top edge and sweeping down plucks all six
+        # strings, the first one included.
+        win.surface._flash = [0.0] * win.surface.n
+        top = QtCore.QPointF(40, 0)
+        win.surface.enterEvent(QtGui.QEnterEvent(top, top, top))
+        hover(win.surface.height() - 1)
+        win.engine._callback(out, 256, None, None)
+        assert all(f > 0 for f in win.surface._flash), \
+            "a sweep that starts outside the surface plucks every string"
+
+        # Rest strips: a strip at each side where moving plucks nothing, so a
+        # hover can get from one string to a distant one.
+        from synthet.surfaces import REST_MIN
+        s = win.surface
+        s.rest_strips = True
+        rest = s.rest_width()
+        lo, hi = s._strings_span()
+        assert rest >= REST_MIN and lo == rest and hi == s.width() - rest
+        h = s.height()
+        line = [win.router.string_y(i) * h for i in range(s.n)]
+
+        def move(x, y):
+            s.mouseMoveEvent(QtGui.QMouseEvent(
+                QtCore.QEvent.MouseMove, QtCore.QPointF(x, y),
+                QtCore.Qt.NoButton, QtCore.Qt.NoButton, QtCore.Qt.NoModifier))
+
+        def plucked():
+            got = [i for i, f in enumerate(s._flash) if f > 0]
+            s._flash = [0.0] * s.n
+            return got
+
+        def enter(x, y):
+            s._flash = [0.0] * s.n
+            at = QtCore.QPointF(x, y)
+            s.enterEvent(QtGui.QEnterEvent(at, at, at))
+
+        # Top to bottom inside a strip, either side: silence.
+        for x in (rest / 2, s.width() - rest / 2):
+            enter(x, 1)
+            move(x, h - 1)
+            assert plucked() == [], "moving through a rest strip must not strum"
+
+        # Down the strip to between strings 2 and 3, in over the edge, then
+        # down across string 3: that string alone.
+        between = (line[2] + line[3]) / 2
+        enter(rest / 2, 1)
+        move(rest / 2, between)
+        move(lo + 40, between)
+        assert plucked() == []
+        move(lo + 40, line[3] + 2)
+        assert plucked() == [3]
+        # Back out, up the strip, in above string 0 and across it: string 0
+        # alone, although the pointer passed the height of strings 1 and 2.
+        move(rest / 2, line[3] + 2)
+        move(rest / 2, 1)
+        move(lo + 40, 1)
+        move(lo + 40, line[0] + 2)
+        assert plucked() == [0]
+
+        # One fast diagonal move from the strip in over the strings. A string
+        # whose height it passed while still over the strip is not plucked;
+        # one it reached after crossing the edge is.
+        enter(rest / 2, line[1] - 6)            # just above string 1, in the strip
+        # crosses the edge half way along; string 1's height at a quarter
+        move(lo + (lo - rest / 2), line[1] - 6 + 24)
+        assert plucked() == [], "passed string 1's height over the strip, not over the string"
+        enter(rest / 2, line[4] - 18)
+        # crosses the edge half way along; string 4's height at three quarters
+        move(lo + (lo - rest / 2), line[4] - 18 + 24)
+        assert plucked() == [4], "a quick diagonal entry must not skip the string"
+        # Out over the far strip in one move: the stroke ends at the edge.
+        enter(hi - 10, line[2] - 5)
+        move(hi + 10, line[2] + 5)              # crosses the edge and the line together
+        assert plucked() in ([], [2])           # exactly on the corner: either is right
+        move(hi + 10, h - 1)
+        assert plucked() == [], "nothing plucks once the pointer is out in the strip"
+
+        # Only for hover strumming with the mouse, and off by default here.
+        win.router.hover_strum = False
+        assert s.rest_width() == 0
+        win.router.hover_strum = True
+        win.router.set_mode("MOUSE_PITCH")
+        assert s.rest_width() == 0
+        win.router.set_mode("MOUSE_STRUM")
+        assert s.rest_width() == rest
+        s.rest_strips = None
+        assert s.rest_width() == 0, "an ordinary window has no rest strips"
+        s.rest_strips = False
+        win.router.pointer_released("mouse")
+        s._flash = [0.0] * s.n
+
         # Settings dialog constructs and its controls drive the router live.
         from synthet.settings import SettingsDialog
         dlg = SettingsDialog(win.router)
@@ -105,6 +383,35 @@ def test_app_constructs_and_wires():
         assert win.router.hover_strum is False
         dlg.bend.setValue(7)
         assert win.router.pitch_range == 7.0
+
+        # The About box hangs off Settings and constructs from source.
+        from synthet import __version__
+        from synthet.about import AboutDialog
+        assert hasattr(dlg, "btnAbout")
+        about = AboutDialog(dlg)
+        assert any(__version__ in label.text()
+                   for label in about.findChildren(QtWidgets.QLabel))
+
+        # The logo: shown whole in the About box, and its middle square is
+        # the window icon and the exe's .ico, in every size from one picture.
+        import os
+        import tempfile
+        from synthet import branding
+        logo = branding.logo_path()
+        assert logo and os.path.isfile(logo), "the logo ships in icons-and-assets/"
+        assert about.logo is not None and not about.logo.pixmap().isNull()
+        assert about.logo.pixmap().width() == QtGui.QImage(logo).width()
+        icon = branding.app_icon()
+        assert sorted(s.width() for s in icon.availableSizes()) == list(branding.ICON_SIZES)
+        assert all(s.width() == s.height() for s in icon.availableSizes())
+        ico = os.path.join(tempfile.mkdtemp(), "app.ico")
+        assert branding.write_ico(ico) is True
+        reader = QtGui.QImageReader(ico)
+        assert reader.imageCount() == len(branding.ICON_SIZES)
+        # with no logo there is simply no icon, and nothing is written
+        assert branding.app_icon("no-such-file.png").isNull()
+        assert branding.write_ico(ico + "2", "no-such-file.png") is False
+        assert not os.path.exists(ico + "2")
 
         # With hover-strum off, a bare hover no longer strums.
         win.surface._flash = [0.0] * win.surface.n
@@ -139,11 +446,1262 @@ def test_app_constructs_and_wires():
         assert win.engine.tuning[0] == PRESETS["Drop D (DADGBE)"][0] + 1
         assert tdlg.preset.currentText() == "Custom"  # no longer a named preset
 
+        # --- the Controls window: every control listed, keys changeable ---
+        from PySide6.QtTest import QTest
+        from synthet import keymap as km
+        from synthet.controls import ControlsDialog
+        from synthet.surfaces import _mode_hint
+        keys = win.router.keymap
+        assert keys.is_default()
+        changes = []
+        cd = ControlsDialog(keys, win)
+        cd.changed.connect(lambda: changes.append(1))
+        assert set(cd.buttons) == {a for a, _l, _c, _k in km.ACTIONS}
+        assert cd.buttons["root_1"].text() == "A" and cd.buttons["choke"].text() == "Space"
+        assert all(b.focusPolicy() == QtCore.Qt.NoFocus for b in cd.buttons.values())
+        shown = " ".join(w.text() for w in cd.findChildren(QtWidgets.QLabel))
+        for expected in ("MOUSE_STRUM", "MOUSE_PITCH", "DUAL_ANALOG", "Ctrl+Z", "F1",
+                         "Right-drag", "Mouse wheel", "Esc"):
+            assert expected in shown, f"the Controls window should mention {expected}"
+
+        # Keys go straight to the dialog here. Sent through the application
+        # they would also meet the main window's shortcuts (F1 opens a second,
+        # modal, Controls window), which a real modal dialog is shielded from.
+        def key(code, text=""):
+            cd.keyPressEvent(QtGui.QKeyEvent(
+                QtCore.QEvent.KeyPress, code, QtCore.Qt.NoModifier, text))
+
+        # Click a key's button, press the new key: it is bound, and the key
+        # that was displaced takes the old one.
+        cd.buttons["pluck_1"].click()
+        assert cd.buttons["pluck_1"].text() == "press a key…"
+        key(QtCore.Qt.Key_6, "6")
+        assert keys.key("pluck_1") == "6" and keys.key("pluck_6") == "1"
+        assert cd.buttons["pluck_1"].text() == "6" and cd.buttons["pluck_6"].text() == "1"
+        assert changes == [1] and "Pluck string 6" in cd.note.text()
+        # Space and an arrow key can be bound; Esc cancels; a fixed key is refused.
+        cd.buttons["root_1"].click()
+        key(QtCore.Qt.Key_Space, " ")
+        assert keys.key("root_1") == "Space"
+        cd.buttons["root_2"].click()
+        key(QtCore.Qt.Key_Up)
+        assert keys.key("root_2") == "Up"
+        cd.buttons["root_3"].click()
+        key(QtCore.Qt.Key_Escape)
+        assert keys.key("root_3") == "D" and cd._listening is None
+        cd.buttons["root_3"].click()
+        key(QtCore.Qt.Key_F1)
+        assert keys.key("root_3") == "D" and cd._listening == "root_3"
+        assert "F1" in cd.note.text()
+        key(QtCore.Qt.Key_Shift)                      # a bare modifier: still waiting
+        assert cd._listening == "root_3"
+        key(QtCore.Qt.Key_Escape)
+        assert cd._listening is None
+
+        # The instrument plays with the new keys straight away, and the hint
+        # line on the surface names them.
+        win.router.set_mode("MOUSE_STRUM")
+        hint = _mode_hint(win.router.mode, keys)
+        assert "Space Up D" in hint and "F1" in hint
+        win.surface.setFocus()
+        played = []
+        real_chord = win.engine.set_chord
+        win.engine.set_chord = lambda root, quality="maj": played.append(root)
+        try:
+            QTest.keyClick(win.surface, QtCore.Qt.Key_A)        # no longer bound
+            assert played == []
+            QTest.keyClick(win.surface, QtCore.Qt.Key_Up)       # a key with no character
+            QTest.keyClick(win.surface, QtCore.Qt.Key_Space)
+            assert len(played) == 2 and played[0] != played[1]
+        finally:
+            win.engine.set_chord = real_chord
+
+        # Default keys puts everything back.
+        cd.btnDefaults.click()
+        assert keys.is_default() and cd.buttons["root_1"].text() == "A"
+        assert "A S D F G H J K" in _mode_hint(win.router.mode, keys)
+        assert len(changes) == 4
+        cd.close()
+        # Settings has the way in.
+        opened = []
+        sdlg = SettingsDialog(win.router, on_controls=lambda: opened.append(1))
+        sdlg.btnControls.click()
+        assert opened == [1] and SettingsDialog(win.router).btnControls is None
+
+        # --- on-screen text: optional, and never written across a string ---
+        s, panel_ed = win.surface, win.envelope
+        assert s.show_readout and s.show_hints and panel_ed.show_help
+        assert SettingsDialog(win.router).view == {}          # still usable on its own
+        saved_views = []
+        vdlg = SettingsDialog(win.router, surface=s, envelope=panel_ed,
+                              on_change=lambda: saved_views.append(1))
+        assert set(vdlg.view) == {"readout", "hints", "envelope_help"}
+        metrics = s.fontMetrics()
+        for height in (180, 217, 300, 620):
+            s.resize(s.width(), height)
+            first = win.router.string_y(0) * height
+            last = win.router.string_y(s.n - 1) * height
+            readout_y, hint_y = s._text_lines(metrics, metrics)
+            # A line that cannot fit its gap is left out; one that is drawn
+            # never touches a string. With room, both are there.
+            if readout_y is not None:
+                assert readout_y + metrics.descent() <= first, \
+                    f"at {height} px the readout would sit on the first string"
+            if hint_y is not None:
+                assert hint_y - metrics.ascent() >= last, \
+                    f"at {height} px the hint would sit on the last string"
+                assert hint_y + metrics.descent() <= height + 1
+            if height >= 300:
+                assert readout_y is not None and hint_y is not None
+        for name in ("readout", "hints", "envelope_help"):
+            vdlg.view[name].setChecked(False)
+        assert not s.show_readout and not s.show_hints and not panel_ed.show_help
+        assert len(saved_views) == 3 and s._text_lines(metrics, metrics) == (None, None)
+        assert not s.grab().isNull() and not panel_ed.grab().isNull()   # paints bare
+        for box in vdlg.view.values():
+            box.setChecked(True)
+        assert s.show_readout and s.show_hints and panel_ed.show_help
+
+        # --- envelope editing: draw, move, reset, undo and redo -----------
+        ed = win.envelope
+        win.fxbar.lanes["reverb"].click()
+        lane = win.engine.automation.lane("reverb")
+        ed.reset_lane("reverb")
+        ed.clear_history()
+        w, h = ed.width(), ed.height()
+        left, right = QtCore.Qt.LeftButton, QtCore.Qt.RightButton
+
+        def press(fx, fy, b):
+            ed.mousePressEvent(QtGui.QMouseEvent(
+                QtCore.QEvent.MouseButtonPress, QtCore.QPointF(fx * w, fy * h),
+                b, b, QtCore.Qt.NoModifier))
+
+        def drag(fx, fy, b):
+            ed.mouseMoveEvent(QtGui.QMouseEvent(
+                QtCore.QEvent.MouseMove, QtCore.QPointF(fx * w, fy * h),
+                QtCore.Qt.NoButton, b, QtCore.Qt.NoModifier))
+
+        def release(fx, fy, b):
+            ed.mouseReleaseEvent(QtGui.QMouseEvent(
+                QtCore.QEvent.MouseButtonRelease, QtCore.QPointF(fx * w, fy * h),
+                b, QtCore.Qt.NoButton, QtCore.Qt.NoModifier))
+
+        def same(a, b):
+            return len(a) == len(b) and all(
+                abs(p[0] - q[0]) < 1e-9 and abs(p[1] - q[1]) < 1e-9 for p, q in zip(a, b))
+
+        def shape(points):                           # the curve without its height
+            return [round(v - points[0][1], 9) for _t, v in points]
+
+        # Left-drag draws a ramp.
+        press(0.2, 0.8, left); drag(0.5, 0.5, left); drag(0.8, 0.3, left)
+        release(0.8, 0.3, left)
+        drawn = lane.points()
+        assert len(drawn) == 3 and drawn[0][1] < drawn[-1][1]
+
+        # Holding the right button and dragging moves the whole curve.
+        press(0.5, 0.5, right)
+        drag(0.5, 0.4, right)                        # up by a tenth of the height
+        moved = lane.points()
+        assert shape(moved) == shape(drawn)
+        assert abs((moved[0][1] - drawn[0][1]) - 0.1) < 1e-9
+        # Far past the top: it stops when its highest point meets the edge,
+        # and the shape is untouched.
+        drag(0.5, -6.0, right)
+        top = lane.points()
+        assert abs(max(v for _t, v in top) - 1.0) < 1e-9 and shape(top) == shape(drawn)
+        drag(0.5, 9.0, right)                        # and likewise at the bottom
+        bottom = lane.points()
+        assert abs(min(v for _t, v in bottom)) < 1e-9 and shape(bottom) == shape(drawn)
+        drag(0.5, 0.5, right)                        # back where the drag began
+        assert same(lane.points(), drawn), "dragging back must give the same curve"
+        drag(0.5, 0.4, right)
+        release(0.5, 0.4, right)
+        assert same(lane.points(), moved)
+
+        # Undo steps back one whole gesture at a time, redo forward again.
+        assert ed.undo() == "reverb" and same(lane.points(), drawn)
+        assert ed.undo() == "reverb" and lane.points() == []
+        assert ed.undo() is None
+        assert ed.redo() == "reverb" and same(lane.points(), drawn)
+        assert ed.redo() == "reverb" and same(lane.points(), moved)
+        assert ed.redo() is None
+
+        # A right-click that does not travel resets the lane to the bank's
+        # default, and that too can be undone.
+        win.engine.set_lane_rest("reverb", 0.9)      # as if the Amount slider had moved
+        press(0.3, 0.3, right); drag(0.3, 0.3 + 1.0 / h, right)   # a 1-pixel wobble
+        release(0.3, 0.3 + 1.0 / h, right)
+        assert lane.points() == []
+        assert lane.default == win.engine.lane_default("reverb") != 0.9
+        assert ed.undo() == "reverb" and same(lane.points(), moved) and lane.default == 0.9
+        assert ed.redo() == "reverb" and lane.points() == []
+
+        # With nothing drawn, a right-drag moves the lane's resting value.
+        rest = lane.default
+        press(0.5, 0.5, right); drag(0.5, 0.3, right); release(0.5, 0.3, right)
+        assert lane.points() == [] and abs(lane.default - (rest + 0.2)) < 1e-9
+        win.engine._callback(out, 256, None, None)
+        assert abs(win.engine.param_targets["reverb"] - (rest + 0.2)) < 1e-9
+        assert ed.undo() == "reverb" and abs(lane.default - rest) < 1e-9
+
+        # The window's shortcuts report what they did.
+        win._on_redo()
+        assert win.controls.status.full_text == "Redo: reverb envelope"
+        win._on_undo()
+        assert win.controls.status.full_text == "Undo: reverb envelope"
+
+        # The real keys, typed with the play surface in focus: Ctrl+Shift+Z
+        # and Ctrl+Y redo, Ctrl+Z undoes. (Skipped where the platform will not
+        # make the window active, which shortcuts need.)
+        from PySide6.QtTest import QTest
+        win.activateWindow()
+        win.surface.setFocus()
+        for _ in range(5):
+            qapp.processEvents()
+        if QtWidgets.QApplication.activeWindow() is win:
+            ctrl, shift = QtCore.Qt.ControlModifier, QtCore.Qt.ShiftModifier
+            win.controls.status.setText("")
+            QTest.keyClick(win.surface, QtCore.Qt.Key_Z, ctrl | shift)
+            assert win.controls.status.full_text == "Redo: reverb envelope", \
+                "Ctrl+Shift+Z did not reach the redo shortcut"
+            QTest.keyClick(win.surface, QtCore.Qt.Key_Z, ctrl)
+            assert win.controls.status.full_text == "Undo: reverb envelope", \
+                "Ctrl+Z did not reach the undo shortcut"
+            QTest.keyClick(win.surface, QtCore.Qt.Key_Y, ctrl)
+            assert win.controls.status.full_text == "Redo: reverb envelope"
+            QTest.keyClick(win.surface, QtCore.Qt.Key_Z, ctrl)
+            print("  (real Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y key events checked)")
+        else:
+            print("  (window not active on this platform: shortcut keys not checked)")
+
+        # Undo and redo while Play is on: the audio thread keeps sampling
+        # the lane as it changes under it.
+        win.fxbar.btnPlay.setChecked(True)
+        undone = redone = 0
+        while ed.undo() is not None:
+            undone += 1
+            win.engine._callback(out, 256, None, None)
+        assert undone >= 3 and lane.points() == []
+        while ed.redo() is not None:
+            redone += 1
+            win.engine._callback(out, 256, None, None)
+        # at least everything just undone comes back (plus what was already
+        # waiting to be redone)
+        assert redone >= undone and np.all(np.isfinite(out))
+        win.fxbar.btnPlay.setChecked(False)
+
+        # The mouse wheel changes the loop's length: a second per notch, a
+        # tenth with Ctrl. Time is added to or taken from the end; nothing
+        # is stretched, and points past a shorter end are kept, not deleted.
+        auto = win.engine.automation
+
+        def wheel(notches, ctrl=False):
+            ed.wheelEvent(QtGui.QWheelEvent(
+                QtCore.QPointF(10, 10), QtCore.QPointF(10, 10), QtCore.QPoint(0, 0),
+                QtCore.QPoint(0, int(notches * 120)), QtCore.Qt.NoButton,
+                QtCore.Qt.ControlModifier if ctrl else QtCore.Qt.NoModifier,
+                QtCore.Qt.NoScrollPhase, False))
+
+        ed.reset_lane("reverb")
+        auto.set_seconds(8.0)                        # whatever loop this synth comes with
+        lane.set_points([(1.0, 0.2), (4.0, 0.5), (7.0, 0.9)])
+        before = lane.points()
+        wheel(+2)
+        assert auto.seconds == 10.0 and lane.points() == before
+        wheel(-1, ctrl=True)
+        assert abs(auto.seconds - 9.9) < 1e-9
+        wheel(-1, ctrl=True); wheel(-1, ctrl=True)   # 9.7, to check no drift builds up
+        wheel(+3, ctrl=True)
+        assert auto.seconds == 10.0
+        wheel(-5)                                    # 5 s: the point at 7 s is out of reach
+        assert auto.seconds == 5.0 and lane.points() == before
+        assert lane.sample(4.0) == 0.5
+        auto.playhead = 9.5                          # where it was on the long loop
+        win.fxbar.btnPlay.setChecked(True)
+        win.engine._callback(out, 256, None, None)
+        assert 0.0 <= auto.playhead < auto.seconds, "the playhead must wrap into a shorter loop"
+        win.fxbar.btnPlay.setChecked(False)
+        # A whole-lane move counts the out-of-reach point too, so its shape
+        # is not squashed while it is out of sight.
+        press(0.5, 0.5, right); drag(0.5, -6.0, right); release(0.5, -6.0, right)
+        raised = lane.points()
+        assert abs(raised[-1][1] - 1.0) < 1e-9 and shape(raised) == shape(before)
+        wheel(+3)                                    # back to 8 s: the same curve, complete
+        assert auto.seconds == 8.0 and shape(lane.points()) == shape(before)
+        wheel(-100)
+        assert auto.seconds == auto.MIN_SECONDS
+        wheel(+1000)
+        assert auto.seconds == auto.MAX_SECONDS
+        auto.set_seconds(8.0)
+        # ...and the length travels with a session.
+        from synthet import storage
+        auto.set_seconds(12.0)
+        saved = storage.session_dict(win.router, win.engine)
+        auto.set_seconds(8.0)
+        storage.apply_session(saved, win.router, win.engine)
+        win.engine._callback(out, 256, None, None)   # the lanes land with the bank
+        assert auto.seconds == 12.0
+        auto.set_seconds(8.0)
+
+        # Each synth keeps its own envelopes. Picking another synth shows that
+        # synth's lanes, and coming back shows these again; the undo list is
+        # emptied on the way, since its steps were about the other lanes.
+        win.fxbar.lanes["gain"].click()
+        gain = win.engine.automation.lane("gain")
+        ed.reset_lane("gain")
+        press(0.1, 0.7, left); drag(0.6, 0.2, left); release(0.6, 0.2, left)
+        mine = gain.points()
+        assert len(mine) == 2 and win.engine.synth_name == "bitstring"
+        pick_synth("modulokoto")
+        assert gain.points() == [], "the koto has its own (undrawn) gain lane"
+        assert ed.undo() is None, "undo must not reach into another synth's lanes"
+        press(0.2, 0.5, left); release(0.2, 0.5, left)       # draw a point on the koto
+        koto_points = gain.points()
+        pick_synth("bitstring")
+        assert same(gain.points(), mine)
+        pick_synth("modulokoto")
+        assert same(gain.points(), koto_points)
+        ed.reset_lane("gain")
+        pick_synth("bitstring")
+        # Right-click puts a lane back to the synth's built-in curve, when it
+        # comes with one, not just to flat.
+        BitStringSynth.DEFAULT_CURVES = {"gain": [(0.0, 0.3), (4.0, 0.6)]}
+        try:
+            press(0.3, 0.3, right); release(0.3, 0.3, right)
+            assert gain.points() == [(0.0, 0.3), (4.0, 0.6)]
+            assert gain.default == BitStringSynth.DEFAULTS["gain"]
+        finally:
+            del BitStringSynth.DEFAULT_CURVES
+        ed.reset_lane("gain")
+        assert gain.points() == []
+
+        ed.clear_history()                           # as a session load does
+        assert ed.undo() is None and ed.redo() is None
+        ed.reset_lane("reverb")
+        ed.clear_history()
+        win.fxbar.lanes["gain"].click()
+
+        win.close()
+    finally:
+        sd.OutputStream = orig
+
+
+def test_takes_and_sessions_are_not_lost():
+    """Recordings and sessions survive the ways they could be lost: two takes
+    in one second, closing while recording, a save that fails."""
+    import os
+    import tempfile
+    import soundfile as sf
+
+    class Stream:
+        def __init__(self, *a, **k): pass
+        def start(self): pass
+        def stop(self): pass
+        def close(self): pass
+
+    orig = sd.OutputStream
+    sd.OutputStream = Stream
+    from PySide6 import QtWidgets
+    from synthet import app as app_module
+    real_new_path = app_module._new_take_path
+    folder = tempfile.mkdtemp()
+    fixed = os.path.join(folder, "take-20260101-120000.wav")
+    app_module._new_take_path = lambda: fixed            # the clock stands still
+    try:
+        qapp = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        out = np.zeros((256, 2), dtype=np.float32)
+
+        def record(win, blocks):
+            win._on_record(True)
+            win.engine.pluck(0, 1.0)
+            for _ in range(blocks):
+                win.engine._callback(out, 256, None, None)
+
+        win = app_module.Main()
+        # Two takes stopped in the same second do not share a file.
+        record(win, 4); win._on_record(False)
+        record(win, 7); win._on_record(False)
+        second = os.path.join(folder, "take-20260101-120000-2.wav")
+        assert sf.info(fixed).frames == 4 * 256, "the first take was overwritten"
+        assert sf.info(second).frames == 7 * 256
+        assert win.controls.status.full_text == f"Saved {second}"
+        win._on_record(True); win._on_record(False)        # nothing recorded
+        assert set(os.listdir(folder)) == {os.path.basename(fixed), os.path.basename(second)}, \
+            f"an empty recording must not leave a file: {os.listdir(folder)}"
+
+        # A take whose save failed and was cancelled can be saved by trying again:
+        # pressing Rec offers to save it before a new take replaces it.
+        asked = []
+        target = folder                                    # a folder: cannot be written
+        app_module._new_take_path = lambda: target
+        win._ask_take_path = lambda path, exc: asked.append(path) or ""
+        record(win, 5); win._on_record(False)
+        assert win.engine.has_take() and asked == [folder]
+        rescued = os.path.join(folder, "rescued.wav")
+        win._ask_take_path = lambda path, exc: rescued
+        record(win, 2)                                     # Rec again: the old take first
+        assert sf.info(rescued).frames == 5 * 256, "the unsaved take was dropped"
+        app_module._new_take_path = lambda: os.path.join(folder, "closing.wav")
+        # Closing the window while recording saves the take.
+        win.close()
+        assert sf.info(os.path.join(folder, "closing.wav")).frames == 2 * 256
+        assert not win.engine.has_take()
+
+        # A session save that fails says so and leaves the file alone; a load
+        # of a broken file says so and changes nothing.
+        win = app_module.Main()
+        warned = []
+        win._warn = lambda title, text: warned.append(title)
+        session = os.path.join(folder, "s.json")
+        with open(session, "w", encoding="utf-8") as f:
+            f.write('{"synth": "strings"}')
+        real_save = app_module.storage.save_session
+
+        def failing(path, data):
+            raise OSError("disk full")
+
+        app_module.storage.save_session = failing
+        try:
+            win._save_session_to(session)
+        finally:
+            app_module.storage.save_session = real_save
+        assert warned == ["Could not save the session"]
+        assert open(session, encoding="utf-8").read() == '{"synth": "strings"}'
+        broken = os.path.join(folder, "broken.json")
+        with open(broken, "w", encoding="utf-8") as f:
+            f.write("{ this is not json")
+        before = (win.engine.synth_name, win.router.mode)
+        win._load_session_from(broken)
+        assert warned[-1] == "Could not load the session"
+        assert (win.engine.synth_name, win.router.mode) == before
+        # A file that is JSON but not a session: the same, and nothing changes.
+        with open(broken, "w", encoding="utf-8") as f:
+            f.write("[1, 2, 3]")
+        assert win._load_session_from(broken) is False and len(warned) == 3
+        assert (win.engine.synth_name, win.router.mode) == before
+        # A session with one unusable part loads without that part (it used
+        # to stop half-way, with the buttons showing the synth it had left).
+        partial = os.path.join(folder, "partial.json")
+        with open(partial, "w", encoding="utf-8") as f:
+            f.write('{"mode": "MOUSE_PITCH", "synth": "strings", "fx": null}')
+        assert win.engine.synth_name == "modulokoto"
+        assert win._load_session_from(partial) is True and len(warned) == 3
+        assert win.engine.synth_name == "strings" == win.controls.synth_name()
+        assert win.router.mode.name == "MOUSE_PITCH"
+        win.close()
+    finally:
+        sd.OutputStream = orig
+        app_module._new_take_path = real_new_path
+
+
+def test_strings_pluck_where_they_are_drawn():
+    """A string plucks when the pointer arrives on the line that is drawn,
+    from above or below, anywhere along it; and nothing plucks where no
+    string is drawn, whichever device is strumming."""
+    orig = sd.OutputStream
+    sd.OutputStream = DummyStream
+    try:
+        from PySide6 import QtWidgets, QtCore, QtGui
+        from synthet.audio_engine import AudioEngine
+        from synthet.input_router import InputRouter
+        from synthet.surfaces import PerformanceSurface
+        QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        engine = AudioEngine(n_strings=6)
+        router = InputRouter(engine, n_strings=6)
+        plucked = []
+        engine.pluck = lambda string, velocity=1.0, **kw: plucked.append(string)
+
+        class Pen:                       # a tablet event, as far as the surface looks at it
+            def __init__(self, x, y, kind=QtCore.QEvent.TabletMove):
+                self._at, self._kind = QtCore.QPointF(x, y), kind
+            def position(self): return self._at
+            def pressure(self): return 0.5
+            def type(self): return self._kind
+            def accept(self): pass
+
+        for width, height in ((600, 200), (640, 333), (946, 187), (1280, 401)):
+            size = f"{width}x{height}"
+            s = PerformanceSurface(router, n_strings=6)
+            s.resize(width, height)
+            s.rest_strips = False
+            s.show_readout = s.show_hints = False        # strings only, for the pixel checks
+            rows = s._string_rows()
+            assert rows == sorted(set(rows)) and 0 < rows[0] and rows[-1] < height
+
+            def move(x, y):
+                s.mouseMoveEvent(QtGui.QMouseEvent(
+                    QtCore.QEvent.MouseMove, QtCore.QPointF(x, y),
+                    QtCore.Qt.NoButton, QtCore.Qt.NoButton, QtCore.Qt.NoModifier))
+
+            def fresh():
+                router.pointer_released("mouse")
+                s._last["mouse"] = None
+                plucked.clear()
+
+            image = s.grab().toImage()
+
+            def lit(x, y):
+                return image.pixelColor(x, y).red() > 50
+            for i, row in enumerate(rows):
+                # Drawn on this row and no other, from edge to edge.
+                for x in (0, 2, width // 2, width - 1):
+                    assert lit(x, row), f"{size}: string {i} is not drawn at x={x}"
+                assert not lit(width // 2, row - 1) and not lit(width // 2, row + 1), size
+                # Arriving on the row plucks, from either side, wherever along it.
+                for x in (2, width // 2, width - 3):
+                    for start, before, beyond in ((row - 3, row - 1, row + 1),
+                                                  (row + 3, row + 1, row - 1)):
+                        fresh()
+                        move(x, start); move(x, before)
+                        assert plucked == [], f"{size}: string {i} plucked before its line"
+                        move(x, row)
+                        assert plucked == [i], f"{size}: arriving on string {i} did not pluck it"
+                        move(x, beyond)
+                        assert plucked == [i], f"{size}: leaving string {i} plucked it again"
+
+            # With rest strips the strings stop at the strips, for the pen too
+            # when the pen is strumming (in MOUSE_STRUM both devices strum).
+            s.rest_strips = True
+            lo, hi = s._strings_span()
+            assert 0 < lo < hi < width
+            image = s.grab().toImage()
+            assert lit((lo + hi) // 2, rows[2]) and not lit(lo - 20, rows[2])
+            for x in (2, width - 3):
+                plucked.clear()
+                s.tabletEvent(Pen(x, 1)); s.tabletEvent(Pen(x, height - 1))
+                s.tabletEvent(Pen(x, height - 1, QtCore.QEvent.TabletRelease))
+                assert plucked == [], f"{size}: the pen plucked inside a rest strip"
+            s.tabletEvent(Pen(lo + 40, 1)); s.tabletEvent(Pen(lo + 40, height - 1))
+            s.tabletEvent(Pen(lo + 40, height - 1, QtCore.QEvent.TabletRelease))
+            assert plucked == [0, 1, 2, 3, 4, 5]
+            # In DUAL_ANALOG the pen bends instead, and the whole width is its.
+            router.set_mode("DUAL_ANALOG")
+            assert s.rest_width() > 0
+            s.tabletEvent(Pen(2, height // 2))
+            assert router.current_bend < -0.45 * router.pitch_range
+            router.set_mode("MOUSE_STRUM")
+            router.reset_pitch()
+            s.timer.stop()
+    finally:
+        sd.OutputStream = orig
+
+
+def test_markers_and_gestures_mean_what_they_show():
+    """The pitch readout shows the bend that is sounding (not where the
+    cursor happens to be), and a right-drag across the envelope editor is
+    not a right-click."""
+    orig = sd.OutputStream
+    sd.OutputStream = DummyStream
+    try:
+        from PySide6 import QtWidgets, QtCore, QtGui
+        from synthet.audio_engine import AudioEngine
+        from synthet.input_router import InputRouter
+        from synthet.surfaces import EnvelopeEditor, PerformanceSurface
+        QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        engine = AudioEngine(n_strings=6)
+        router = InputRouter(engine, n_strings=6)
+        left, right, none = QtCore.Qt.LeftButton, QtCore.Qt.RightButton, QtCore.Qt.NoButton
+
+        def send(widget, kind, x, y, button, held):
+            handler = {QtCore.QEvent.MouseButtonPress: widget.mousePressEvent,
+                       QtCore.QEvent.MouseMove: widget.mouseMoveEvent,
+                       QtCore.QEvent.MouseButtonRelease: widget.mouseReleaseEvent}[kind]
+            handler(QtGui.QMouseEvent(kind, QtCore.QPointF(x, y), button, held,
+                                      QtCore.Qt.NoModifier))
+
+        press, move, release = (QtCore.QEvent.MouseButtonPress, QtCore.QEvent.MouseMove,
+                                QtCore.QEvent.MouseButtonRelease)
+
+        # --- the pitch marker --------------------------------------------
+        s = PerformanceSurface(router, n_strings=6)
+        s.resize(600, 300)
+        router.set_mode("MOUSE_PITCH")
+        assert router.pitch_range == 24.0
+        send(s, press, 525, 150, left, left)             # 7/8 of the way across: +9
+        assert router.current_bend == 9.0
+        assert s.pitch_readout().startswith("+9.0 st") and s.pitch_marks() == (9.0, 9.0)
+        send(s, release, 525, 150, left, none)
+        send(s, press, 525, 150, right, right)           # right-click: back to zero
+        send(s, release, 525, 150, right, none)
+        assert router.current_bend == 0.0
+        assert s.pitch_readout().startswith("+0.0 st"), \
+            f"the bend is zero but the surface says {s.pitch_readout()!r}"
+        sounding, cursor = s.pitch_marks()
+        assert sounding == 0.0 and cursor == 9.0         # the cursor has not moved
+        send(s, move, 100, 150, none, none)              # hovering changes nothing you hear
+        assert router.current_bend == 0.0 and s.pitch_readout().startswith("+0.0 st")
+        sounding, cursor = s.pitch_marks()
+        assert sounding == 0.0 and abs(cursor - (100 / 600 - 0.5) * 24.0) < 1e-9
+        assert not s.grab().isNull()
+        # A chord key takes the bend off, and the router's own note of it follows.
+        send(s, press, 525, 150, left, left)
+        send(s, release, 525, 150, left, none)
+        assert router.current_bend == 9.0
+        router.do("root_1")
+        assert router.current_bend == 0.0
+        s.timer.stop()
+
+        # --- right-drag in the envelope editor -----------------------------
+        ed = EnvelopeEditor(engine)
+        ed.resize(600, 200)
+        lane = engine.automation.lane("gain")
+        curve = [(1.0, 0.25), (5.0, 0.75)]
+        lane.set_points(curve)
+        send(ed, press, 100, 100, right, right)
+        for x in range(110, 230, 10):                    # sideways, a pixel of wobble
+            send(ed, move, x, 101, none, right)
+        send(ed, release, 220, 101, right, none)
+        assert lane.points() == curve, "a sideways right-drag reset the lane"
+        assert ed.undo() is None, "and nothing was done, so there is nothing to undo"
+        # A right-click that stays put still resets...
+        send(ed, press, 100, 100, right, right)
+        send(ed, move, 101, 101, none, right)
+        send(ed, release, 101, 101, right, none)
+        assert lane.points() == []
+        assert ed.undo() == "gain" and lane.points() == curve
+        # ...and an up-and-down right-drag still moves the curve.
+        send(ed, press, 100, 100, right, right)
+        send(ed, move, 100, 80, none, right)
+        send(ed, release, 100, 80, right, none)
+        assert [round(v, 9) for _t, v in lane.points()] == [0.35, 0.85]
+        ed.timer.stop()
+    finally:
+        sd.OutputStream = orig
+
+
+def test_keys_always_reach_the_instrument():
+    """The keyboard plays the instrument, so nothing else in the window may
+    take it: not a button that was clicked, not the mode list, not Tab, not
+    the FX panel. And what MIDI asks for is done on the GUI thread."""
+    orig = sd.OutputStream
+    sd.OutputStream = DummyStream
+    try:
+        import threading
+        from PySide6 import QtWidgets, QtCore, QtGui
+        from PySide6.QtTest import QTest
+        from synthet import app as app_module, keymap as km
+        qapp = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        win = app_module.Main()
+        win.show()
+        for _ in range(5):
+            qapp.processEvents()
+        plucked = []
+        win.engine.pluck = lambda string, velocity=1.0, **kw: plucked.append(string)
+
+        # Nothing in the two bars can take the keyboard.
+        for bar in (win.controls, win.fxbar):
+            for kind in (QtWidgets.QAbstractButton, QtWidgets.QComboBox,
+                         QtWidgets.QAbstractSlider):
+                for control in bar.findChildren(kind):
+                    assert control.focusPolicy() == QtCore.Qt.NoFocus, \
+                        f"{type(control).__name__} {getattr(control, 'text', str)()!r} takes the keyboard"
+        win.surface.setFocus()
+        for control in (win.controls.btnMute, win.controls.btnMute, win.controls.snap,
+                        win.controls.snap, win.fxbar.btnPlay, win.fxbar.btnPlay):
+            QTest.mouseClick(control, QtCore.Qt.LeftButton)
+            assert win.focusWidget() is win.surface, f"{control.text()} took the keyboard"
+        assert not win.engine.muted
+
+        # Pick a mode from the list, the way a player does (click it, choose,
+        # the list closes), and that mode's keys play at once.
+        combo = win.controls.mode
+
+        def pick_mode(name):
+            QTest.mouseClick(combo, QtCore.Qt.LeftButton)      # the list drops down
+            qapp.processEvents()
+            view = combo.view()
+            assert view.isVisible(), "the mode list did not open"
+            view.setCurrentIndex(combo.model().index(combo.findData(name), 0))
+            QTest.keyClick(view, QtCore.Qt.Key_Return)         # choose; the list closes
+            qapp.processEvents()
+            assert not view.isVisible() and win.router.mode.name == name
+
+        pick_mode("MOUSE_PITCH")
+        assert win.focusWidget() is win.surface, "the mode list kept the keyboard"
+        QTest.keyClick(win.focusWidget(), QtCore.Qt.Key_1)
+        assert plucked == [0]
+        # The same steps with the list allowed to take the keyboard, as it
+        # was before, do lose it: so the check above can tell the difference.
+        combo.setFocusPolicy(QtCore.Qt.StrongFocus)
+        pick_mode("MOUSE_STRUM"); pick_mode("MOUSE_PITCH")
+        assert win.focusWidget() is combo
+        QTest.keyClick(win.focusWidget(), QtCore.Qt.Key_1)
+        assert plucked == [0], "with the keyboard on the list, 1 should not have plucked"
+        combo.setFocusPolicy(QtCore.Qt.NoFocus)
+        win.surface.setFocus()
+        assert win.router.mode.name == "MOUSE_PITCH"
+        # Space strums; it does not press the button that was clicked last.
+        plucked.clear()
+        QTest.keyClick(win.focusWidget(), QtCore.Qt.Key_Space)
+        assert plucked == [0, 1, 2, 3, 4, 5] and not win.engine.muted
+        # Tab is not a key to play with, and does not move the keyboard away.
+        assert not km.can_bind("Tab") and not km.can_bind("Backtab")
+        QTest.keyClick(win.surface, QtCore.Qt.Key_Tab)
+        assert win.focusWidget() is win.surface
+
+        # In the FX panel Esc is still the kill switch (it used to close the
+        # panel and leave the sound on), and undo still undoes.
+        win._on_fx()
+        panel = win.fx_panel
+
+        def key(k, mods=QtCore.Qt.NoModifier):
+            panel.keyPressEvent(QtGui.QKeyEvent(QtCore.QEvent.KeyPress, k, mods))
+
+        key(QtCore.Qt.Key_Escape)
+        assert win.engine.muted and panel.isVisible()
+        key(QtCore.Qt.Key_Escape)
+        assert not win.engine.muted and panel.isVisible()
+        lane = win.engine.automation.lane(win.envelope.active_lane)
+        before = lane.points()
+        win.envelope._remember(win.envelope.active_lane)
+        lane.set_points([(1.0, 0.5)])
+        key(QtCore.Qt.Key_Z, QtCore.Qt.ControlModifier)
+        assert lane.points() == before
+        plucked.clear()
+        key(QtCore.Qt.Key_2)                              # and the playing keys still play
+        assert plucked == [1]
+        panel.close()
+
+        # MIDI arrives on its own thread; the mode change it asks for (which
+        # redraws the mode list) is carried out on the GUI thread.
+        where = []
+        win.router.on_mode_change = lambda mode: (
+            where.append(threading.current_thread() is threading.main_thread()),
+            win._on_mode_change(mode))
+
+        class Msg:
+            type = "note_on"; note = 2; velocity = 100
+
+        worker = threading.Thread(target=lambda: win.midi.on_message(Msg()))
+        worker.start(); worker.join()
+        assert where == [], "the MIDI thread changed the mode itself"
+        for _ in range(5):
+            qapp.processEvents()
+        assert where == [True] and win.router.mode.name == "DUAL_ANALOG"
+        assert win.controls.mode.currentData() == "DUAL_ANALOG"
+
+        # A block the audio thread could not make costs that block only, so
+        # nothing would be heard of it: the status line says it happened.
+        win._check_audio()
+        assert "Audio error" not in win.controls.status.full_text
+        win.engine.faults, win.engine.last_fault = 3, "ValueError: a voice went wrong"
+        win._check_audio()
+        assert "Audio error" in win.controls.status.full_text
+        assert "a voice went wrong" in win.controls.status.full_text
+        win.controls.status.setText("")
+        win._check_audio()                                # said once per new fault
+        assert win.controls.status.full_text == ""
+
+        # A closed window does nothing more. Its timers (the redraws, the
+        # FX panel's poll, the fault watch) all stop: left running, they keep
+        # calling into a window that is gone, and when Python then frees that
+        # window in the middle of one of those calls, the process dies.
+        ticking = [t for t in win.findChildren(QtCore.QTimer) if t.isActive()]
+        assert len(ticking) >= 4, "expected the redraw, poll and watch timers to be running"
+        assert win.close() is True
+        ticking = [t for t in win.findChildren(QtCore.QTimer) if t.isActive()]
+        assert ticking == [], f"{len(ticking)} timers still running after close"
+        assert not panel.isVisible()
+    finally:
+        sd.OutputStream = orig
+
+
+def test_an_unsaved_take_is_never_dropped_without_asking():
+    """When a take cannot be saved and the player gives up choosing another
+    place, it is still held. Closing the window, or pressing Rec again, then
+    asks before throwing it away, and "no" keeps it."""
+    import os
+    import tempfile
+    orig = sd.OutputStream
+    sd.OutputStream = DummyStream
+    from PySide6 import QtWidgets
+    from synthet import app as app_module
+    real_new_path = app_module._new_take_path
+    folder = tempfile.mkdtemp()
+    app_module._new_take_path = lambda: folder          # a folder: cannot be written
+    try:
+        QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        out = np.zeros((256, 2), dtype=np.float32)
+        win = app_module.Main()
+        win._ask_take_path = lambda path, exc: ""          # the player gives up
+        asked = []
+        answer = [False]
+        win._confirm = lambda title, text: asked.append(title) or answer[0]
+
+        def play(blocks):
+            win.engine.pluck(0, 1.0)
+            for _ in range(blocks):
+                win.engine._callback(out, 256, None, None)
+
+        # Closing while recording, and the save fails.
+        win.controls.btnRec.click()
+        assert win.engine.recording
+        play(3)
+        assert win.close() is False, "the window closed with the take unsaved"
+        assert len(asked) == 1 and win.engine.has_take()
+        assert not win.engine.recording and not win.controls.btnRec.isChecked()
+
+        # Rec again: the save is tried, fails, and "no" means no new recording.
+        win.controls.btnRec.click()
+        assert len(asked) == 2 and win.engine.has_take(), "Rec threw the unsaved take away"
+        assert not win.engine.recording and not win.controls.btnRec.isChecked()
+        assert "not saved" in win.controls.status.full_text.lower()
+
+        # "Yes" does throw it away and record.
+        answer[0] = True
+        win.controls.btnRec.click()
+        assert len(asked) == 3 and win.engine.recording and win.controls.btnRec.isChecked()
+        play(2)
+        # ...and on closing, "yes" closes.
+        assert win.close() is True and len(asked) == 4
+
+        # A take that saves is never asked about.
+        app_module._new_take_path = lambda: os.path.join(folder, "fine.wav")
+        win = app_module.Main()
+        win._confirm = lambda title, text: asked.append(title) or False
+        win.controls.btnRec.click(); play(2)
+        assert win.close() is True and len(asked) == 4
+        assert os.path.isfile(os.path.join(folder, "fine.wav"))
+
+        # Cleaning up after a failed save removes the empty file the app made
+        # to hold the name, and no other: not an empty file of the player's
+        # own that they then pointed the save at.
+        theirs = os.path.join(folder, "mine.wav")
+        open(theirs, "w").close()
+        ours = os.path.join(folder, "take.wav")
+        app_module._new_take_path = lambda: ours
+        win = app_module.Main()
+        win._confirm = lambda title, text: True
+
+        def cannot_write(path):
+            raise OSError("the disk is full")
+
+        win.engine.render_wav = cannot_write
+        offers = iter([theirs, ""])
+        win._ask_take_path = lambda path, exc: next(offers, "")
+        win.controls.btnRec.click(); play(2)
+        win.controls.btnRec.click()                        # stop: save fails twice, then give up
+        assert not os.path.exists(ours), "the app's own empty placeholder was left behind"
+        assert os.path.exists(theirs), "the player's own empty file was deleted"
+        win.close()
+    finally:
+        sd.OutputStream = orig
+        app_module._new_take_path = real_new_path
+
+
+def test_strings_are_plucked_on_the_way_in_and_drags_end_where_they_end():
+    """Coming onto the strings exactly on a string's line is arriving on it:
+    it plucks. And a right-button release far from the press is a drag, even
+    if no move was seen in between."""
+    orig = sd.OutputStream
+    sd.OutputStream = DummyStream
+    try:
+        from PySide6 import QtWidgets, QtCore, QtGui
+        from synthet.audio_engine import AudioEngine
+        from synthet.input_router import InputRouter
+        from synthet.surfaces import EnvelopeEditor, PerformanceSurface
+        QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        engine = AudioEngine(n_strings=6)
+        router = InputRouter(engine, n_strings=6)
+        plucked = []
+        engine.pluck = lambda string, velocity=1.0, **kw: plucked.append(string)
+        none, right = QtCore.Qt.NoButton, QtCore.Qt.RightButton
+
+        s = PerformanceSurface(router, n_strings=6)
+        s.resize(700, 251)
+        rows = s._string_rows()
+
+        def move(x, y):
+            s.mouseMoveEvent(QtGui.QMouseEvent(
+                QtCore.QEvent.MouseMove, QtCore.QPointF(x, y), none, none,
+                QtCore.Qt.NoModifier))
+
+        def enter(x, y):
+            plucked.clear()
+            at = QtCore.QPointF(x, y)
+            s.enterEvent(QtGui.QEnterEvent(at, at, at))
+
+        class Pen:
+            def __init__(self, x, y, kind=QtCore.QEvent.TabletMove):
+                self._at, self._kind = QtCore.QPointF(x, y), kind
+            def position(self): return self._at
+            def pressure(self): return 0.5
+            def type(self): return self._kind
+            def accept(self): pass
+
+        # Over the edge of the surface, exactly at a string's height.
+        s.rest_strips = False
+        enter(0, rows[1])
+        assert plucked == [1], "came in on string 1 and it stayed silent"
+        move(0, rows[1] + 20)
+        assert plucked == [1], "and leaving it does not pluck it again"
+        enter(0, rows[1] + 7)                             # between strings: nothing yet
+        assert plucked == []
+        move(0, rows[2])
+        assert plucked == [2]
+
+        # Out of a rest strip, sideways along a string's line.
+        s.rest_strips = True
+        lo, hi = s._strings_span()
+        enter(lo - 30, rows[3])
+        assert plucked == []                              # still in the strip
+        move(lo + 30, rows[3])
+        assert plucked == [3], "slid in along string 3 and it stayed silent"
+        move(lo + 30, rows[3] + 15)
+        assert plucked == [3]
+        # The reviewer's case: a pen comes in on a slant and reaches the
+        # string's end exactly, then carries on down.
+        plucked.clear()
+        s.tabletEvent(Pen(lo - 10, rows[2] - 10))
+        s.tabletEvent(Pen(lo, rows[2]))
+        s.tabletEvent(Pen(lo, rows[2] + 10))
+        s.tabletEvent(Pen(lo, rows[2] + 10, QtCore.QEvent.TabletRelease))
+        assert plucked == [2], f"a pen arriving on string 2's end plucked {plucked}"
+
+        # Arriving is coming from somewhere else. A pointer that is already
+        # on a string and is clicked, or lifted and nudged along the string,
+        # has not arrived again.
+        left = QtCore.Qt.LeftButton
+
+        def click(x, y):
+            for kind, held in ((QtCore.QEvent.MouseButtonPress, left),
+                               (QtCore.QEvent.MouseButtonRelease, none)):
+                handler = (s.mousePressEvent if kind == QtCore.QEvent.MouseButtonPress
+                           else s.mouseReleaseEvent)
+                handler(QtGui.QMouseEvent(kind, QtCore.QPointF(x, y), left, held,
+                                          QtCore.Qt.NoModifier))
+
+        for strips in (True, False):
+            s.rest_strips = strips
+            x = (lo + 30) if strips else 30
+            enter(x, rows[1] - 9)
+            move(x, rows[1])                              # down onto string 1
+            assert plucked == [1]
+            click(x, rows[1])
+            move(x + 1, rows[1]); move(x + 2, rows[1])
+            assert plucked == [1], \
+                f"one arrival on string 1, a click and a nudge gave {len(plucked)} plucks (strips {strips})"
+        s.timer.stop()
+
+        # A pen has no way to say it has come onto the surface: the first
+        # place it is seen is where it came in. Without rest strips too.
+        pen = PerformanceSurface(router, n_strings=6)
+        pen.resize(700, 251)
+        pen.rest_strips = False
+        plucked.clear()
+        pen.tabletEvent(Pen(0, rows[4]))                  # first seen on string 4, at the edge
+        pen.tabletEvent(Pen(0, rows[4] - 12))
+        assert plucked == [4], f"a pen first seen on string 4 plucked {plucked}"
+        pen.tabletEvent(Pen(0, rows[4] - 12, QtCore.QEvent.TabletRelease))
+        pen.tabletEvent(Pen(3, rows[4] - 12))             # lifted and put down between strings
+        pen.tabletEvent(Pen(3, rows[4] - 5))
+        assert plucked == [4]
+        pen.tabletEvent(Pen(3, rows[4]))                  # and moved back onto it: that is arriving
+        assert plucked == [4, 4]
+        pen.tabletEvent(Pen(3, rows[4], QtCore.QEvent.TabletPress))
+        pen.tabletEvent(Pen(3, rows[4], QtCore.QEvent.TabletRelease))
+        pen.tabletEvent(Pen(4, rows[4]))                  # pressed, lifted, nudged along it
+        assert plucked == [4, 4], "pressing and lifting the pen on a string plucked it again"
+        # The mouse coming onto the surface says nothing about the pen: a pen
+        # resting on a string has not arrived again because of it.
+        at = QtCore.QPointF(300, rows[1] + 15)
+        pen.enterEvent(QtGui.QEnterEvent(at, at, at))
+        pen.tabletEvent(Pen(4, rows[4], QtCore.QEvent.TabletRelease))
+        pen.tabletEvent(Pen(5, rows[4]))
+        assert plucked == [4, 4], "the mouse coming in made the resting pen arrive again"
+        # The pen going off the surface and coming back is arriving.
+        pen.leaveEvent(QtCore.QEvent(QtCore.QEvent.Leave))
+        pen.tabletEvent(Pen(0, rows[2]))
+        assert plucked == [4, 4, 2], "a pen that left and came back on string 2 did not pluck it"
+        # ...and the mouse leaving does not arm the pen.
+        pen.tabletEvent(Pen(0, rows[2], QtCore.QEvent.TabletRelease))
+        move_at = QtCore.QPointF(300, rows[1] + 15)
+        pen.mouseMoveEvent(QtGui.QMouseEvent(
+            QtCore.QEvent.MouseMove, move_at, none, none, QtCore.Qt.NoModifier))
+        pen.leaveEvent(QtCore.QEvent(QtCore.QEvent.Leave))
+        pen.tabletEvent(Pen(1, rows[2]))
+        assert plucked == [4, 4, 2]
+        pen.timer.stop()
+
+        # The envelope editor: press, then a release far away with no move.
+        ed = EnvelopeEditor(engine)
+        ed.resize(600, 200)
+        lane = engine.automation.lane("gain")
+        curve = [(1.0, 0.25), (5.0, 0.75)]
+        lane.set_points(curve)
+
+        def button(kind, x, y, held):
+            handler = (ed.mousePressEvent if kind == QtCore.QEvent.MouseButtonPress
+                       else ed.mouseReleaseEvent)
+            handler(QtGui.QMouseEvent(kind, QtCore.QPointF(x, y), right, held,
+                                      QtCore.Qt.NoModifier))
+
+        for dx, dy in ((50, 0), (0, 50), (-30, 30)):
+            button(QtCore.QEvent.MouseButtonPress, 300, 100, right)
+            button(QtCore.QEvent.MouseButtonRelease, 300 + dx, 100 + dy, none)
+            assert lane.points() == curve, f"a release {dx},{dy} px away reset the lane"
+        button(QtCore.QEvent.MouseButtonPress, 300, 100, right)
+        button(QtCore.QEvent.MouseButtonRelease, 301, 101, none)
+        assert lane.points() == []                        # a real click still resets
+        ed.timer.stop()
+    finally:
+        sd.OutputStream = orig
+
+
+def test_saved_keys_are_checked_against_what_qt_calls_them():
+    """The app drops saved bindings that name no real key, so the action
+    keeps a key that works."""
+    import json
+    orig = sd.OutputStream
+    sd.OutputStream = DummyStream
+    try:
+        from PySide6 import QtWidgets
+        from synthet import app as app_module, keymap as km
+        from synthet.surfaces import is_key_name
+        QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        for name in ("Up", "F5", "PgDown", "Space", "Backspace", "A", "7", "É"):
+            assert is_key_name(name), name
+        for name in ("Banana", "tab", "up", "F99", "", "Ctrl+Z", "Up, Down"):
+            assert not is_key_name(name), name
+
+        class Prefs:                      # as much of QSettings as the app uses
+            def __init__(self, values): self.values = dict(values)
+            def value(self, key): return self.values.get(key)
+            def setValue(self, key, value): self.values[key] = value
+
+        saved = {"root_1": "Banana", "root_2": "tab", "root_3": "Up", "pluck_1": "F5"}
+        win = app_module.Main(prefs=Prefs({app_module.KEYS_KEY: json.dumps(saved)}))
+        keys = win.router.keymap
+        assert keys.key("root_1") == km.DEFAULT_KEYS["root_1"]
+        assert keys.key("root_2") == km.DEFAULT_KEYS["root_2"]
+        assert keys.key("root_3") == "Up" and keys.key("pluck_1") == "F5"
+        assert keys.action(km.PITCH, "A") == "root_1"
+        win.close()
+
+        # Whatever the Controls window can save must come back. The German ß
+        # is the test: its capital is two letters ("SS"), which is not a key.
+        from PySide6 import QtCore, QtGui
+        from synthet.surfaces import key_name
+        sharp_s = QtGui.QKeyEvent(QtCore.QEvent.KeyPress, QtCore.Qt.Key_ssharp,
+                                  QtCore.Qt.NoModifier, "ß")
+        named = key_name(sharp_s)
+        assert len(named) == 1 and is_key_name(named), f"the ß key is called {named!r}"
+        prefs = Prefs({})
+        win = app_module.Main(prefs=prefs)
+        win.router.keymap.bind("root_1", named)
+        win._on_keys_changed()                             # what the Controls window does
+        win.close()
+        again = app_module.Main(prefs=prefs)               # the next run
+        assert again.router.keymap.key("root_1") == named, \
+            f"a binding to ß came back as {again.router.keymap.key('root_1')!r}"
+        chords = []
+        again.engine.set_chord = lambda root, quality="maj": chords.append(root)
+        again.surface.keyPressEvent(sharp_s)
+        assert len(chords) == 1, "and the key no longer played its chord"
+        # Other keys whose name is one typed character, any layout.
+        for typed in ("ä", "é", "ñ", "ø", "я", "+", "#", "ŉ"):
+            ev = QtGui.QKeyEvent(QtCore.QEvent.KeyPress, 0x01000000 - 1,
+                                 QtCore.Qt.NoModifier, typed)
+            name = key_name(ev)
+            assert len(name) == 1 and is_key_name(name) and km.can_bind(name), (typed, name)
+            assert km.normalize_key(typed) == name, (typed, km.normalize_key(typed), name)
+        again.close()
+    finally:
+        sd.OutputStream = orig
+
+
+def test_the_app_says_which_sound_it_got():
+    """The app asks for the low-latency stream. A fallback must not pass for
+    the real thing: when the low-latency system is there but could not be
+    used, the status line says so with the delay; and the FX panel always
+    shows which sound system is in use and its latency."""
+    orig, orig_seam = sd.OutputStream, audio_engine._low_latency_output
+
+    class Stream(DummyStream):
+        refuse = False
+
+        def __init__(self, *a, **k):
+            super().__init__(*a, **k)
+            self.low = "device" in k
+            self.latency = 0.0353 if self.low else 0.1872
+            if self.low and Stream.refuse:
+                raise sd.PortAudioError("Invalid device")
+
+    sd.OutputStream = Stream
+    try:
+        from PySide6 import QtWidgets
+        from synthet import app as app_module
+        QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        app_module.LOW_LATENCY = True                      # as the app ships
+        audio_engine._low_latency_output = lambda: (7, "Windows WASAPI", None)
+
+        win = app_module.Main()
+        assert win.engine.stream.low and win.engine.audio_system == "Windows WASAPI"
+        assert "delay" not in win.controls.status.full_text.lower()
+        win._on_fx()
+        foot = win.fx_panel.dropouts.text()
+        assert "Windows WASAPI" in foot and "35 ms" in foot, foot
+        win.close()
+
+        # Refused: there is sound, on the old stream, and the player is told.
+        Stream.refuse = True
+        win = app_module.Main()
+        assert win.engine.stream is not None and not win.engine.stream.low
+        said = win.controls.status.full_text
+        assert "187 ms" in said and "Invalid device" in said, said
+        assert win.fxbar.btnPlay.isEnabled() and win.controls.btnRec.isEnabled()
+        win._on_fx()
+        assert "187 ms" in win.fx_panel.dropouts.text()
+        win.close()
+
+        # No such sound system on this machine: nothing to say.
+        Stream.refuse = False
+        audio_engine._low_latency_output = lambda: None
+        win = app_module.Main()
+        assert "delay" not in win.controls.status.full_text.lower()
+        assert win.engine.low_latency_refused == ""
+        win.close()
+
+        # Switched off in the app: it does not ask at all.
+        def must_not_be_called():
+            raise AssertionError("the app looked for a low-latency system while switched off")
+
+        audio_engine._low_latency_output = must_not_be_called
+        app_module.LOW_LATENCY = False
+        win = app_module.Main()
+        assert win.engine.stream is not None and not win.engine.stream.low
+        win.close()
+    finally:
+        sd.OutputStream = orig
+        audio_engine._low_latency_output = orig_seam
+        _app.LOW_LATENCY = False
+
+
+def test_the_self_test_notices_a_bank_that_makes_no_sound():
+    """The build's self-test plays a strum on every voice bank. A bank that
+    renders silence must fail it, even right after a bank that rang."""
+    import importlib.util
+    import os
+    import tempfile
+    here = os.path.dirname(os.path.abspath(__file__))
+    path = os.path.join(here, "..", "packaging", "windows", "launcher.py")
+    spec = importlib.util.spec_from_file_location("synthet_launcher", path)
+    launcher = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(launcher)
+    from synthet.modulokoto import ModuloKotoSynth
+    from synthet.synth import StringSynth
+    orig = sd.OutputStream
+    platform = os.environ.get("QT_QPA_PLATFORM")
+
+    def window_line(report):
+        launcher._self_test(report)
+        with open(report, encoding="utf-8") as f:
+            text = f.read()
+        return text[text.index("window"):].splitlines()[0], text
+
+    try:
+        # The self-test also opens the stream the app would get, to report
+        # which sound system and latency the built exe ends up with. Here
+        # that must not touch a real sound card.
+        sd.OutputStream = DummyStream
+        report = os.path.join(tempfile.mkdtemp(), "report.txt")
+        line, text = window_line(report)
+        assert "[OK]   window" in text, f"the self-test fails on a healthy app:\n{text}"
+        assert "[OK]   sound:" in text, f"the self-test does not say which sound it got:\n{text}"
+        for bank in (ModuloKotoSynth, StringSynth):       # the second and the third it plays
+            real = bank.render
+            bank.render = lambda self, frames: np.zeros(frames)
+            try:
+                line, text = window_line(report)
+            finally:
+                bank.render = real
+            assert "[FAIL] window" in text and "no sound" in text, \
+                f"a silent {bank.__name__} passed the self-test: {line}"
+    finally:
+        sd.OutputStream = orig
+        if platform is None:
+            os.environ.pop("QT_QPA_PLATFORM", None)
+        else:
+            os.environ["QT_QPA_PLATFORM"] = platform
+
+
+def test_qt_binding_counts_references_correctly():
+    """PySide6 6.12.0 on Python 3.10/3.11 loses a reference to None on every
+    Qt call that returns nothing, and the app then crashes. The requirements
+    keep that pair apart; this fails loudly if it gets installed anyway."""
+    import sys
+    import PySide6
+    from PySide6 import QtGui, QtWidgets
+    from synthet import app as app_module
+    QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    where = f"PySide6 {PySide6.__version__} on Python {sys.version.split()[0]}"
+    assert not app_module.qt_binding_is_broken(), f"{where} mis-counts references"
+    # the same fault, seen from the calls the envelope editor makes most
+    path = QtGui.QPainterPath()
+    before = sys.getrefcount(None)
+    for _ in range(200):
+        path.lineTo(1.0, 2.0)
+    assert before - sys.getrefcount(None) < 100, f"{where}: lineTo loses None"
+    assert "{pyside}" in app_module.BROKEN_BINDING_HELP
+
+
+def test_app_opens_without_an_audio_device():
+    """With no output device the window still opens, says there is no sound,
+    and switches off the two controls that need one."""
+    class NoDevice:
+        def __init__(self, *a, **k):
+            raise sd.PortAudioError("Error querying device -1")
+
+    orig = sd.OutputStream
+    sd.OutputStream = NoDevice
+    try:
+        from PySide6 import QtWidgets
+        from synthet import app as app_module
+        qapp = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        win = app_module.Main()
+        win.show()
+        for _ in range(5):
+            qapp.processEvents()
+        assert win.engine.audio_error and win.engine.stream is None
+        assert win.controls.status.full_text.startswith("No sound")
+        assert not win.fxbar.btnPlay.isEnabled() and not win.controls.btnRec.isEnabled()
+        assert win.controls.btnMute.isEnabled() and win.fxbar.btnFx.isEnabled()
+        # With no audio thread, a timer carries out what is queued: picking
+        # a synth still changes the bank and shows that synth's lanes.
+        from synthet.bitstring import BitStringSynth
+        win.controls.synths["bitstring"].click()
+        win.engine.run_pending()                     # what the timer calls
+        assert isinstance(win.engine.synth, BitStringSynth)
+        assert win.engine.param_targets["bits"] == BitStringSynth.DEFAULTS["bits"]
+        assert win._idle_timer.isActive()
         win.close()
     finally:
         sd.OutputStream = orig
 
 
 if __name__ == "__main__":
+    test_qt_binding_counts_references_correctly()    # first: the rest would crash
+    print("test_qt_binding_counts_references_correctly: OK")
     test_app_constructs_and_wires()
     print("test_app_constructs_and_wires: OK")
+    test_app_opens_without_an_audio_device()
+    print("test_app_opens_without_an_audio_device: OK")
+    test_takes_and_sessions_are_not_lost()
+    print("test_takes_and_sessions_are_not_lost: OK")
+    test_strings_pluck_where_they_are_drawn()
+    print("test_strings_pluck_where_they_are_drawn: OK")
+    test_markers_and_gestures_mean_what_they_show()
+    print("test_markers_and_gestures_mean_what_they_show: OK")
+    test_keys_always_reach_the_instrument()
+    print("test_keys_always_reach_the_instrument: OK")
+    test_an_unsaved_take_is_never_dropped_without_asking()
+    print("test_an_unsaved_take_is_never_dropped_without_asking: OK")
+    test_strings_are_plucked_on_the_way_in_and_drags_end_where_they_end()
+    print("test_strings_are_plucked_on_the_way_in_and_drags_end_where_they_end: OK")
+    test_saved_keys_are_checked_against_what_qt_calls_them()
+    print("test_saved_keys_are_checked_against_what_qt_calls_them: OK")
+    test_the_app_says_which_sound_it_got()
+    print("test_the_app_says_which_sound_it_got: OK")
+    test_the_self_test_notices_a_bank_that_makes_no_sound()
+    print("test_the_self_test_notices_a_bank_that_makes_no_sound: OK")

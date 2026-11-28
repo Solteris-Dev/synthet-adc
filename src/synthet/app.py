@@ -9,111 +9,409 @@ Wires the pieces together:
 The input mode can be flipped from the ControlBar *or* from MIDI (a separate IO
 device) — see `_on_midi`.
 """
+import json
+import os
 import sys
+import time
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from .audio_engine import AudioEngine
 from .input_router import InputRouter, Mode
-from .surfaces import PerformanceSurface, EnvelopeEditor, ControlBar
+from .surfaces import (PerformanceSurface, EnvelopeEditor, ControlBar, FxBar,
+                       DEFAULT_SYNTH, is_key_name)
 from .settings import SettingsDialog
 from .tuning import TuningDialog
+from .fx_panel import FxPanel
+from .controls import ControlsDialog
+from .keymap import KeyMap
+from . import branding
 from .midi_io import MidiIn
 from . import storage
 
 N_STRINGS = 6
 
 
+def recordings_dir():
+    """Where Rec takes are written: ``<Music>/synthet-adc``.
+
+    Not the current directory: an installed app is started from a shortcut,
+    so its working directory is arbitrary and may not be writable.
+    """
+    music = QtCore.QStandardPaths.writableLocation(
+        QtCore.QStandardPaths.StandardLocation.MusicLocation)
+    return os.path.normpath(
+        os.path.join(music or os.path.expanduser("~"), "synthet-adc"))
+
+
+def _new_take_path():
+    # The engine creates the folder, and only once there is audio to write.
+    return os.path.join(recordings_dir(), time.strftime("take-%Y%m%d-%H%M%S.wav"))
+
+
+def _claim(path):
+    """A file name for a new take that nothing else has. The name is the time
+    to the second, so two takes can ask for the same one (stopped within a
+    second, or from two open copies of the app): the later one gets "-2",
+    "-3"... The file is created empty here, which is what holds the name.
+
+    Returns the name and whether that empty file was made (it is not when
+    the place cannot take one; the save then says why)."""
+    root, ext = os.path.splitext(path)
+    n = 1
+    while True:
+        candidate = path if n == 1 else f"{root}-{n}{ext}"
+        if os.path.isdir(candidate):
+            return candidate, False     # not a place for a file
+        try:
+            os.makedirs(os.path.dirname(candidate) or ".", exist_ok=True)
+            os.close(os.open(candidate, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+            return candidate, True
+        except FileExistsError:
+            n += 1
+        except OSError:
+            return candidate, False     # cannot create it here
+
+
+def _drop_if_empty(path):
+    """Remove the empty file `_claim` made, after a save to it failed."""
+    try:
+        if os.path.isfile(path) and os.path.getsize(path) == 0:
+            os.remove(path)
+    except OSError:
+        pass
+
+
+VOLUME_KEY = "audio/master_percent"
+
+# Whether the app asks for the machine's low-latency sound system (WASAPI on
+# Windows; see AudioEngine._open_stream). On Windows the default stream is
+# about a fifth of a second behind the hands. Here, and not only in the call
+# below, so that the tests can switch it off for the whole app: what a
+# machine has would otherwise decide which path they take.
+LOW_LATENCY = True
+KEYS_KEY = "controls/keys"
+# (setting, the panel it belongs to, the panel's attribute)
+VIEW_KEYS = (("view/readout", "surface", "show_readout"),
+             ("view/hints", "surface", "show_hints"),
+             ("view/envelope_help", "envelope", "show_help"))
+
+
 class Main(QtWidgets.QMainWindow):
-    def __init__(self):
+    # MIDI arrives on its own thread. Emitting this from there hands the
+    # message to the GUI thread, where _on_midi may touch the widgets.
+    midiReceived = QtCore.Signal(object)
+
+    def __init__(self, prefs=None):
+        """`prefs` is a QSettings to remember per-machine choices in (so far:
+        the master volume). Leave it out and nothing is read or saved, which
+        is what the tests and the build self-test want."""
         super().__init__()
         self.setWindowTitle("synthet-adc — computer instrument")
+        self.prefs = prefs
 
-        self.engine = AudioEngine(n_strings=N_STRINGS)
-        self.router = InputRouter(self.engine, n_strings=N_STRINGS)
+        self.engine = AudioEngine(n_strings=N_STRINGS, synth=DEFAULT_SYNTH,
+                                  low_latency=LOW_LATENCY)
+        self.router = InputRouter(self.engine, n_strings=N_STRINGS,
+                                  keymap=self._saved_keymap())
 
         self.surface = PerformanceSurface(self.router, n_strings=N_STRINGS)
         self.envelope = EnvelopeEditor(self.engine)
         self.controls = ControlBar()
+        self.fxbar = FxBar()             # sits between the surface and the envelopes
 
         # Keep the ControlBar's mode combo in sync when the router changes mode
         # from anywhere (UI or MIDI).
         self.router.on_mode_change = self._on_mode_change
 
-        # ControlBar -> app.
-        self.controls.playToggled.connect(self.engine.play)
+        # ControlBar and FxBar -> app.
+        self.fxbar.playToggled.connect(self.engine.play)
+        self.fxbar.laneChanged.connect(self.envelope.set_active_lane)
+        self.fxbar.fxRequested.connect(self._on_fx)
+        self._show_synth_options()
         self.controls.recordToggled.connect(self._on_record)
         self.controls.modeChanged.connect(self.router.set_mode)
-        self.controls.laneChanged.connect(self.envelope.set_active_lane)
         self.controls.synthChanged.connect(self._on_synth)
         self.controls.warbleToggled.connect(self.engine.set_warble)
         self.controls.muteToggled.connect(self._on_mute)
+        self.controls.volumeChanged.connect(self._on_volume)
         self.controls.snapToggled.connect(self.router.set_snap)
         self.controls.settingsRequested.connect(self._on_settings)
         self.controls.tuningRequested.connect(self._on_tuning)
+        self.fx_panel = None
         self.controls.saveRequested.connect(self._on_save)
         self.controls.loadRequested.connect(self._on_load)
 
-        # Esc = panic: toggle the kill switch from anywhere in the window.
-        panic = QtGui.QShortcut(QtGui.QKeySequence(QtCore.Qt.Key_Escape), self)
-        panic.activated.connect(self.controls.btnMute.toggle)
+        # The fixed keys in keymap.py, from anywhere in the window. Esc =
+        # panic: toggle the kill switch. Undo and redo are for envelope edits.
+        self._fixed_keys = [(QtGui.QKeySequence(keys), action) for keys, action in (
+            ("Esc", self.controls.btnMute.toggle),
+            ("Ctrl+Z", self._on_undo), ("Ctrl+Shift+Z", self._on_redo),
+            ("Ctrl+Y", self._on_redo), ("F1", self._on_controls))]
+        for keys, action in self._fixed_keys:
+            QtGui.QShortcut(keys, self).activated.connect(action)
 
         central = QtWidgets.QWidget()
         lay = QtWidgets.QVBoxLayout(central)
         lay.addWidget(self.controls)
         lay.addWidget(self.surface, stretch=3)
+        lay.addWidget(self.fxbar)
         lay.addWidget(self.envelope, stretch=2)
         self.setCentralWidget(central)
-        self.resize(1060, 620)
+        # Wide enough for the control bar on one row where the screen allows;
+        # on a smaller screen the bar wraps onto a second row instead.
+        one_row = self.controls.sizeHint().width() + 24
+        screen = QtGui.QGuiApplication.primaryScreen()
+        room = screen.availableGeometry().width() - 80 if screen else 1200
+        self.resize(max(1060, min(one_row, room)), 620)
 
         # Optional MIDI: notes 0..2 (or any note) cycle/select the mode.
-        self.midi = MidiIn(self._on_midi)
+        self.midiReceived.connect(self._on_midi)
+        self.midi = MidiIn(self.midiReceived.emit)
         opened = self.midi.open()
         ports = MidiIn.available()
-        self.controls.status.setText(
-            f"MIDI: {ports[0]}" if opened and ports else "MIDI: none")
+        if opened and ports:
+            self.controls.status.setText(f"MIDI: {ports[0]}")
+        elif self.midi.error:
+            self.controls.status.setText(f"MIDI: could not open {self.midi.error}")
+        else:
+            self.controls.status.setText("MIDI: none")
+
+        # The low-latency sound system is there but could not be used: there
+        # is sound, on the old stream, and it is late. Say so, with the
+        # number, so it is not mistaken for how the instrument is meant to
+        # feel. (Nothing is said where there is no such system to use.)
+        if self.engine.low_latency_refused and self.engine.stream is not None:
+            delay = self.engine.latency
+            late = f"by about {delay * 1000:.0f} ms" if delay else "more than it should be"
+            self.controls.status.setText(
+                f"Sound is delayed {late}: the low-latency output could not be "
+                f"used ({self.engine.low_latency_refused})")
+
+        # No audio output: the app is still usable to look around, but there
+        # is no sound and nothing drives the playhead, so say so plainly.
+        if self.engine.audio_error:
+            self.controls.status.setText(
+                f"No sound: no audio output ({self.engine.audio_error})")
+            # With no stream nothing would carry out queued commands (a synth
+            # switch, a loaded session's lanes), so a timer does.
+            self._idle_timer = QtCore.QTimer(self)
+            self._idle_timer.timeout.connect(self.engine.run_pending)
+            self._idle_timer.start(50)
+            why = "Needs an audio output device, and none could be opened."
+            for button in (self.fxbar.btnPlay, self.controls.btnRec):
+                button.setEnabled(False)
+                button.setToolTip(why)
+
+        self._load_view()
+
+        # The audio thread carries on after a block it could not make, so it
+        # cannot say anything itself; look once a second and report it.
+        self._faults_seen = 0
+        self._audio_watch = QtCore.QTimer(self)
+        self._audio_watch.timeout.connect(self._check_audio)
+        self._audio_watch.start(1000)
+
+        # The engine starts at the low default volume; a level the player
+        # chose on an earlier run replaces it.
+        if self.prefs is not None:
+            try:
+                saved = int(self.prefs.value(VOLUME_KEY))
+            except (TypeError, ValueError):
+                saved = None
+            if saved is not None and 0 <= saved <= 100:
+                self.engine.set_master(saved)
+                self.controls.set_volume_display(saved)
 
         self.surface.setFocus()
+
+    def _check_audio(self):
+        """Report a block the audio thread could not make (the sound card got
+        silence for it and the sound goes on; see AudioEngine._stream_callback).
+        Said once for each new fault, with the running count."""
+        faults = self.engine.faults
+        if faults != self._faults_seen:
+            self._faults_seen = faults
+            self.controls.status.setText(
+                f"Audio error ({faults} this run): {self.engine.last_fault}")
+
+    def _on_volume(self, percent: int):
+        self.engine.set_master(percent)
+        if self.prefs is not None:
+            self.prefs.setValue(VOLUME_KEY, int(percent))
 
     # -- transport --------------------------------------------------------
     def _on_record(self, rec: bool):
         if rec:
+            # A take whose save failed earlier is still held. Try once more to
+            # save it; a new recording may take its place only if that works
+            # or the player says to throw it away.
+            if self.engine.has_take() and not self._save_take(_new_take_path()) \
+                    and not self._confirm(
+                        "Record over the unsaved take?",
+                        "The last take has still not been saved.\n\n"
+                        "Throw it away and record a new one?"):
+                self.controls.set_rec_display(False)
+                self.controls.status.setText(
+                    "Take not saved. It is still held: press Rec to try saving it again.")
+                return
             self.engine.start_record()
         else:
             self.engine.stop_record()
-            ok = self.engine.render_wav("take.wav")
-            self.controls.status.setText(
-                "Rendered take.wav" if ok else "Nothing recorded")
+            self._save_take(_new_take_path())
+
+    def _save_take(self, path):
+        """Write the take, and do not lose it if that fails: the engine keeps
+        the audio until a write succeeds, and the player is asked for another
+        place to put it. Returns True once it is saved."""
+        if not self.engine.has_take():
+            self.controls.status.setText("Nothing recorded")
+            return False
+        path, made = _claim(path)       # never onto another take's file
+        placeholder = path if made else None
+        while True:
+            try:
+                self.engine.render_wav(path)
+            except Exception as exc:    # the folder, the disk, libsndfile: anything
+                # Tidy away the empty file made to hold the name, and only
+                # that one: the next path is the player's own choice, and a
+                # file already there is theirs.
+                if placeholder is not None:
+                    _drop_if_empty(placeholder)
+                    placeholder = None
+                path = self._ask_take_path(path, exc)
+                if not path:
+                    self.controls.status.setText(
+                        f"Take not saved ({exc}). Press Rec to try saving it again.")
+                    return False
+                if not os.path.splitext(path)[1]:
+                    path += ".wav"
+                continue
+            self.controls.status.setText(f"Saved {path}")
+            return True
+
+    def _ask_take_path(self, failed_path, error):
+        """Saving to `failed_path` did not work: ask where to put the take
+        instead. Returns "" if the player gives up."""
+        desktop = QtCore.QStandardPaths.writableLocation(
+            QtCore.QStandardPaths.StandardLocation.DesktopLocation)
+        suggestion = os.path.join(desktop or os.path.expanduser("~"),
+                                  os.path.basename(failed_path) or "take.wav")
+        path, _ = QtWidgets.QFileDialog.getSaveFileName(
+            self, f"Could not save the take ({error}). Save it somewhere else",
+            suggestion, "WAV (*.wav)")
+        return path
 
     # -- mode sync --------------------------------------------------------
     def _on_mode_change(self, mode: Mode):
         self.controls.set_mode_display(mode)
 
+    def _show_synth_options(self):
+        """Show only what the current synth has: its lanes, and Warble."""
+        unused = self.engine.idle_lanes()
+        self.envelope.set_hidden_lanes(unused)
+        self.fxbar.set_idle_lanes(unused)
+        self.controls.set_warble_available(self.engine.has_warble())
+
     def _on_synth(self, name: str):
+        if name == self.engine.synth_name:
+            return                             # its button was clicked again: nothing to do
         if self.engine.set_synth(name):
-            self.controls.status.setText(f"Voice bank: {name}")
+            self._show_synth_options()
+            self.envelope.clear_history()      # undo steps belonged to the other synth's lanes
+            self.controls.status.setText(f"Synth: {name}")
+
+    # -- envelope undo ----------------------------------------------------
+    def _on_undo(self):
+        lane = self.envelope.undo()
+        self.controls.status.setText(f"Undo: {lane} envelope" if lane else "Nothing to undo")
+
+    def _on_redo(self):
+        lane = self.envelope.redo()
+        self.controls.status.setText(f"Redo: {lane} envelope" if lane else "Nothing to redo")
 
     def _on_settings(self):
-        SettingsDialog(self.router, self).exec()
+        SettingsDialog(self.router, self, on_controls=self._on_controls,
+                       surface=self.surface, envelope=self.envelope,
+                       on_change=self._save_view).exec()
+
+    def _save_view(self):
+        """Remember which on-screen text is switched on."""
+        if self.prefs is not None:
+            for key, panel, attribute in VIEW_KEYS:
+                self.prefs.setValue(key, bool(getattr(getattr(self, panel), attribute)))
+
+    def _load_view(self):
+        if self.prefs is None:
+            return
+        for key, panel, attribute in VIEW_KEYS:
+            saved = self.prefs.value(key)
+            if saved is not None:           # stored as text on some systems
+                on = saved if isinstance(saved, bool) else str(saved).lower() == "true"
+                setattr(getattr(self, panel), attribute, on)
+
+    # -- controls ---------------------------------------------------------
+    def _saved_keymap(self):
+        """The key map, with the player's own keys if any were saved."""
+        saved = None
+        if self.prefs is not None:
+            try:
+                saved = json.loads(self.prefs.value(KEYS_KEY) or "null")
+            except (TypeError, ValueError):
+                saved = None
+        # is_key_name: a saved key that Qt does not know by that name is
+        # dropped, so its action keeps a key that works.
+        return KeyMap(saved if isinstance(saved, dict) else None, is_key=is_key_name)
+
+    def _on_controls(self):
+        """Open the list of every control, where the keys can be changed."""
+        dialog = ControlsDialog(self.router.keymap, self)
+        dialog.changed.connect(self._on_keys_changed)
+        dialog.exec()
+
+    def _on_keys_changed(self):
+        self.surface.update()               # its hint line names the keys
+        if self.prefs is not None:
+            self.prefs.setValue(KEYS_KEY, json.dumps(self.router.keymap.to_dict()))
 
     def _on_tuning(self):
         TuningDialog(self.engine, self).exec()
 
+    def fixed_key(self, ev):
+        """Carry out a fixed control (Esc, undo, redo, F1) if this key event
+        is one; True if it was. For windows of their own, like the FX panel,
+        which the shortcuts above do not reach."""
+        pressed = QtGui.QKeySequence(ev.keyCombination())
+        for keys, action in self._fixed_keys:
+            if pressed.matches(keys) == QtGui.QKeySequence.ExactMatch:
+                if not ev.isAutoRepeat():
+                    action()
+                return True
+        return False
+
+    def _on_fx(self):
+        """Open the FX panel beside the main window. It is not modal, so the
+        instrument stays playable while its sliders are moved."""
+        if self.fx_panel is None:
+            self.fx_panel = FxPanel(self.engine, key_target=self.surface, parent=self,
+                                    fixed_keys=self.fixed_key)
+        self.fx_panel.refresh()
+        self.fx_panel.show()
+        self.fx_panel.raise_()
+
     def _on_mute(self, on: bool):
         """Emergency kill switch: silence output and choke every ringing string
         so nothing blares back when unmuted."""
-        self.engine.set_mute(on)
-        if on:
-            self.engine.damp_all()
+        self.engine.set_mute(on)           # muting kills what is ringing, see there
         self.controls.status.setText("MUTED — press Esc / Mute to resume" if on else "")
 
     def _on_midi(self, msg):
         """A separate IO device drives the mode switch.
 
         note_on maps note number -> mode (mod 3); control_change 80 also cycles.
-        Runs on the MIDI thread; Qt updates are marshalled by set_mode's callback
-        touching only plain Python + a thread-safe combo update, which is fine
-        for this single control. For heavier UI work, post a QTimer/queued call.
+        Runs on the GUI thread: the MIDI thread only emits `midiReceived`,
+        because changing the mode redraws the mode list and no widget may be
+        touched from another thread.
         """
         if msg.type == "note_on" and msg.velocity > 0:
             modes = list(Mode)
@@ -122,34 +420,134 @@ class Main(QtWidgets.QMainWindow):
             self.router.cycle_mode()
 
     # -- session persistence ---------------------------------------------
+    def _warn(self, title, text):
+        """Tell the player something went wrong (a dialog; tests replace it)."""
+        QtWidgets.QMessageBox.warning(self, title, text)
+
+    def _confirm(self, title, text):
+        """Ask the player yes or no (a dialog; tests replace it). The safe
+        answer, No, is the default."""
+        buttons = QtWidgets.QMessageBox.StandardButton
+        return QtWidgets.QMessageBox.question(
+            self, title, text, buttons.Yes | buttons.No, buttons.No) == buttons.Yes
+
     def _on_save(self):
         path, _ = QtWidgets.QFileDialog.getSaveFileName(
             self, "Save session", "session.json", "JSON (*.json)")
         if path:
+            self._save_session_to(path)
+
+    def _save_session_to(self, path):
+        try:
             storage.save_session(path, storage.session_dict(self.router, self.engine))
-            self.controls.status.setText(f"Saved {path.split('/')[-1]}")
+        except Exception as exc:
+            self.controls.status.setText("Session not saved")
+            self._warn("Could not save the session",
+                       f"{path}\n\n{exc}\n\nNothing was changed on disk.")
+            return False
+        self.controls.status.setText(f"Saved {os.path.basename(path)}")
+        return True
 
     def _on_load(self):
         path, _ = QtWidgets.QFileDialog.getOpenFileName(
             self, "Load session", "", "JSON (*.json)")
         if path:
-            data = storage.load_session(path)
-            storage.apply_session(data, self.router, self.engine)
-            self.controls.set_synth_display(self.engine.synth_name)
-            self.controls.set_warble_display(self.engine.warble_on)
-            self.controls.set_snap_display(self.router.snap)
-            self.controls.status.setText(f"Loaded {path.split('/')[-1]}")
+            self._load_session_from(path)
+
+    def _load_session_from(self, path):
+        # apply_session checks the whole file before it changes anything, so
+        # a file that is not a session leaves everything as it was, and one
+        # with an unusable part loads without that part.
+        problem = None
+        try:
+            storage.apply_session(storage.load_session(path), self.router, self.engine)
+        except Exception as exc:
+            problem = exc
+        # Whatever happened, the controls show what is really selected.
+        self.controls.set_synth_display(self.engine.synth_name)
+        self.controls.set_warble_display(self.engine.warble_on)
+        self.controls.set_snap_display(self.router.snap)
+        self._show_synth_options()
+        if self.fx_panel is not None:
+            self.fx_panel.refresh()
+        if problem is not None:
+            self.controls.status.setText("Session not loaded")
+            self._warn("Could not load the session", f"{path}\n\n{problem}")
+            return False
+        self.envelope.clear_history()      # those edits were to the old session
+        self.controls.status.setText(f"Loaded {os.path.basename(path)}")
+        return True
 
     def closeEvent(self, ev):
+        # A recording in progress, or a take still waiting to be saved, is
+        # written before the audio is shut down: closing must not lose it.
+        if self.engine.recording:
+            self.engine.stop_record()
+            self.controls.set_rec_display(False)
+        # If it cannot be saved and the player gives up choosing a place for
+        # it, the window only closes if they say the take may be lost.
+        if self.engine.has_take() and not self._save_take(_new_take_path()) \
+                and not self._confirm(
+                    "Close without saving the take?",
+                    "The take could not be saved.\n\nClose synthet-adc and lose it?"):
+            ev.ignore()
+            return
+        # A closed window does nothing more: the FX panel goes with it, and
+        # everything that ticks stops (the redraws, the panel's poll, the
+        # fault watch). A timer left running would go on calling into a
+        # window that is gone.
+        if self.fx_panel is not None:
+            self.fx_panel.close()
+        for timer in self.findChildren(QtCore.QTimer):
+            timer.stop()
         self.midi.close()
         self.engine.close()
         return super().closeEvent(ev)
 
 
+def qt_binding_is_broken():
+    """True when this PySide6 mis-counts references on this Python.
+
+    PySide6 6.12.0 on Python 3.10 and 3.11 gives away a reference to None on
+    every Qt call that returns nothing. A window repaints with thousands of
+    such calls, so the program dies within seconds ("none_dealloc"). This
+    measures the fault itself instead of trusting version numbers: a healthy
+    binding leaves None's reference count where it was."""
+    probe = QtCore.QObject()
+    before = sys.getrefcount(None)
+    for _ in range(64):
+        probe.setObjectName("probe")
+    return before - sys.getrefcount(None) >= 32
+
+
+BROKEN_BINDING_HELP = (
+    "This copy of PySide6 ({pyside}) does not work with Python {python}: it "
+    "would crash within seconds.\n\n"
+    "Install one that does, then start synthet-adc again:\n\n"
+    '    pip install "PySide6<6.12"\n\n'
+    "(Python 3.12 or later is not affected.)")
+
+
 def main():
     app = QtWidgets.QApplication(sys.argv)
-    win = Main()
+    if qt_binding_is_broken():
+        import PySide6
+        text = BROKEN_BINDING_HELP.format(
+            pyside=PySide6.__version__, python=".".join(map(str, sys.version_info[:3])))
+        print(text, file=sys.stderr)
+        QtWidgets.QMessageBox.critical(None, "synthet-adc cannot start", text)
+        return 1
+    app.setWindowIcon(branding.app_icon())      # every window; empty without a logo
+    win = Main(prefs=QtCore.QSettings("synthet-adc", "synthet-adc"))
     win.show()
+    if win.engine.audio_error:
+        QtWidgets.QMessageBox.warning(
+            win, "synthet-adc: no sound",
+            "No audio output device could be opened, so synthet-adc will be "
+            "silent, and Play and Rec are switched off.\n\n"
+            "Connect or enable speakers or headphones in your sound settings, "
+            "then start synthet-adc again.\n\n"
+            f"Details: {win.engine.audio_error}")
     return app.exec()
 
 

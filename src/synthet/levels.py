@@ -1,0 +1,87 @@
+# levels.py
+"""Output safety: the numbers and maths that keep the app from being too loud.
+
+The audio engine runs three stages just before the sound card: a per-bank
+level trim, a soft limiter, then the master volume. The master comes last so
+it is a true ceiling: nothing a bank, a lane or a loaded session does can
+exceed it. (Moving the master itself is faded over one block, about 5 ms, so
+that it does not click; for that one block the level is on its way from the
+old setting to the new.)
+
+The numbers are provisional. They were chosen from measured levels (hard
+strums of 1-6 strings, single and repeated, across the bits/sustain lanes),
+not by ear, so tune them by listening.
+
+Pure NumPy, no Qt and no audio device, so both the engine and the GUI can
+import it.
+"""
+import numpy as np
+
+# Cut applied to a bank that is much louder than the others, in dB. Measured
+# worst-case RMS at full gain: strings -13 dBFS, modulokoto -14, bitstring -7.
+# Only cuts, no boosts: a boost could push an unmeasured case past the others.
+# (The koto's figure is from before its pluck was changed. A flat-out strum
+# there used to wrap and come out about 5 dB under a medium-hard one; now it
+# is as loud as the koto gets. So the koto is the loudest of the three at
+# full tilt, and a candidate for a small cut when the levels are set by ear.)
+BANK_TRIM_DB = {"bitstring": -6.0}
+
+# Soft limiter: untouched below the knee, eased towards the ceiling above it.
+# The knee sits above the loudest measured playing at each synth's own
+# resting brightness (0.78: a repeated four-string strum on the koto at full
+# gain, at the velocity where its plucks are tallest; the strings reach 0.52
+# and the Bitstring 0.47), so ordinary playing is not reshaped; the limiter
+# is for what goes past that. The koto's margin is thin, and
+# tests/test_core.py fails if any bank's hard playing reaches the knee.
+#
+# One thing does go past it. With the koto's brightness turned down its
+# pulses are narrow, and once the bank has taken the DC out of them they
+# peak up to 1.75 times as high for the same loudness: 0.93 at brightness
+# 0.3 and 1.02 at 0, for that same four-string strum. There the limiter
+# rounds the tips; the ceiling still holds, so this is a matter of tone, not
+# of loudness. A cut big enough to keep even that under the knee (3 dB)
+# would come off everything the koto plays, to guard one corner of one
+# setting; so it is left open for when the levels are set by ear.
+LIMIT_KNEE = 0.8        # -1.9 dBFS
+LIMIT_CEILING = 0.95    # -0.4 dBFS
+
+# Master volume as shown on the 0-100 slider. 100 is full level, each step
+# down is 0.4 dB, 0 is silence. The app starts at 70 (-12 dB) until the
+# player picks a level.
+MASTER_DB_PER_STEP = 0.4
+DEFAULT_MASTER_PERCENT = 70
+
+
+def db_to_amp(db):
+    return float(10.0 ** (db / 20.0))
+
+
+def bank_trim(name):
+    """Linear gain for a voice bank's level trim (1.0 when it has none)."""
+    return db_to_amp(BANK_TRIM_DB.get(name, 0.0))
+
+
+def master_db(percent):
+    """Slider position (1-100) to dB. Position 0 is silence, see master_amp."""
+    return (float(np.clip(percent, 0, 100)) - 100.0) * MASTER_DB_PER_STEP
+
+
+def master_amp(percent):
+    return 0.0 if percent <= 0 else db_to_amp(master_db(percent))
+
+
+def soft_limit(x, knee=LIMIT_KNEE, ceiling=LIMIT_CEILING):
+    """Keep |x| below `ceiling` without the harsh edge of a hard clip.
+
+    Samples below `knee` pass through unchanged; above it they follow a tanh
+    curve that meets the straight part smoothly and levels off at `ceiling`.
+    It has no memory, so it adds no latency and cannot pump.
+    """
+    mag = np.abs(x)
+    over = mag > knee
+    if not over.any():
+        return x
+    span = ceiling - knee
+    out = x.copy()
+    out[over] = np.sign(x[over]) * (knee + span * np.tanh((mag[over] - knee) / span))
+    return out

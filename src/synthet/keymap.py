@@ -1,0 +1,197 @@
+# keymap.py
+"""Every control in one table.
+
+The router plays from it, the Controls window lists it and changes it, and
+the hint line on the play surface is written from it, so the three cannot
+disagree with one another.
+
+What the keyboard does depends on the mode, because the keyboard is always
+the counterpart of the pointer: it picks chords while the mouse strums,
+plucks while the mouse bends the pitch, and damps in dual-analog mode. Each
+of those is a "context" here. A key may be used once per context, so Space
+can strum all the strings in one mode and choke them in another.
+
+Keys are named as the Controls window shows them: "A", "3", "Space", "Up",
+"F5". Pure Python, no Qt.
+"""
+import re
+
+PITCH, STRUM, AUX = "pitch", "strum", "aux"
+
+# context: (the mode it belongs to, what the keyboard is for in that mode)
+CONTEXTS = {
+    PITCH: ("MOUSE_STRUM", "The mouse strums and the keyboard picks the chord"),
+    STRUM: ("MOUSE_PITCH", "The mouse bends the pitch and the keyboard plucks"),
+    AUX: ("DUAL_ANALOG", "The tablet bends, the mouse strums and the keyboard damps"),
+}
+
+QUALITIES = (("maj", "Major"), ("min", "Minor"), ("7", "Dominant 7th"),
+             ("maj7", "Major 7th"), ("sus4", "Suspended 4th"), ("5", "Fifths only"))
+
+# (action, what it does, context, default key). The action's name is what the
+# router acts on: "root_3" is the chord on the third note of the scale,
+# "quality_min" switches to minor chords, "pluck_2" plucks the second string.
+ACTIONS = tuple(
+    [(f"root_{n}", f"Chord on note {n} of the scale", PITCH, key)
+     for n, key in enumerate("ASDFGHJK", start=1)]
+    + [(f"quality_{name}", f"{label} chords", PITCH, key)
+       for (name, label), key in zip(QUALITIES, "QWERTY")]
+    + [(f"pluck_{n}", f"Pluck string {n}", STRUM, str(n)) for n in range(1, 7)]
+    + [("strum_all", "Strum all the strings", STRUM, "Space"),
+       ("choke", "Choke the strings", AUX, "Space")]
+)
+CONTEXT_OF = {action: context for action, _label, context, _key in ACTIONS}
+LABEL_OF = {action: label for action, label, _context, _key in ACTIONS}
+DEFAULT_KEYS = {action: key for action, _label, _context, key in ACTIONS}
+
+# Controls that cannot be changed. They are listed in the Controls window so
+# that it shows everything, and their keys cannot be given to anything else.
+FIXED_KEYS = (
+    ("Esc", "Mute or unmute. Muting kills every sound at once."),
+    ("Ctrl+Z", "Undo the last envelope edit"),
+    ("Ctrl+Shift+Z or Ctrl+Y", "Redo it"),
+    ("F1", "Open the list of controls"),
+)
+# Tab is here because it moves between controls in every window, so it
+# would never arrive as a key to play with.
+RESERVED = ("Esc", "Escape", "F1", "Tab", "Backtab")
+
+# What the pointer does, per context. Not changeable; shown for reference.
+POINTER = {
+    PITCH: (("Move the cursor across a string", "Pluck it. Faster is louder. "
+             "(Settings can make this need a held button.)"),
+            ("The strips at the sides, when the window fills the screen",
+             "Move without strumming")),
+    STRUM: (("Drag left or right", "Bend the pitch of every string"),
+            ("Right-click", "Put the bend back to zero")),
+    AUX: (("Tablet pen, left or right", "Bend the pitch of every string"),
+          ("Move the mouse across a string", "Pluck it")),
+}
+ENVELOPE_POINTER = (
+    ("Left-drag", "Draw the selected lane"),
+    ("Right-click", "Reset the lane to the synth's default"),
+    ("Right-drag", "Move the whole lane up or down"),
+    ("Mouse wheel", "Make the loop longer or shorter (hold Ctrl for fine steps)"),
+)
+
+
+# What a key's name looks like when it is not a single character: a word of
+# letters and digits, or a few of them ("Space", "Up", "F5", "PgDown",
+# "Volume Up"). Anything else is not a name any keyboard event produces.
+_KEY_WORD = re.compile(r"[A-Za-z][A-Za-z0-9]*(?: [A-Za-z0-9]+)*\Z")
+
+
+def normalize_key(key):
+    """A key as the table stores it. Accepts the names themselves and also
+    plain typed characters: "w" -> "W", " " -> "Space". Anything that is not
+    text (a number or a list from a damaged settings file) is no key: ""."""
+    if not isinstance(key, str):
+        return ""
+    if key == " ":
+        return "Space"
+    if len(key) == 1:
+        return typed_key(key)
+    return key
+
+
+def typed_key(char):
+    """The name of the key that types `char`: the character, as a capital
+    where its capital is one character too ("w" -> "W"). A few letters have
+    no single capital (the capital of "ß" is "SS"); those keep their own
+    form, so a key that types one character always has a one-character
+    name, and the same one every time it is written or read."""
+    upper = char.upper()
+    return upper if len(upper) == 1 else char
+
+
+def can_bind(key):
+    """Whether a key may be given to an action: a real, single key that no
+    fixed control uses. A combination ("Ctrl+Z") is not a single key."""
+    if not isinstance(key, str) or not key or key in RESERVED:
+        return False
+    if len(key) == 1:
+        return key.isprintable() and not key.isspace()
+    return len(key) <= 24 and _KEY_WORD.match(key) is not None
+
+
+class KeyMap:
+    def __init__(self, bindings=None, is_key=None):
+        self._key = dict(DEFAULT_KEYS)
+        if bindings:
+            self.load(bindings, is_key)
+
+    def key(self, action):
+        """The key for an action, or "" if it has none."""
+        return self._key.get(action, "")
+
+    def action(self, context, key):
+        """What `key` does in `context`, or None."""
+        key = normalize_key(key)
+        if not key:
+            return None
+        for action, bound in self._key.items():
+            if bound == key and CONTEXT_OF[action] == context:
+                return action
+        return None
+
+    def bind(self, action, key):
+        """Give `action` the key `key`. If another action in the same context
+        had that key, the two swap, so nothing is left without one. Returns
+        that other action, or None. Raises ValueError for a key that cannot
+        be used."""
+        key = normalize_key(key)
+        if action not in self._key:
+            raise ValueError(f"no such control: {action}")
+        if not can_bind(key):
+            raise ValueError(f"{key or 'that key'} cannot be used for a control")
+        other = self.action(CONTEXT_OF[action], key)
+        if other == action:
+            return None
+        if other is not None:
+            self._key[other] = self._key[action]
+        self._key[action] = key
+        return other
+
+    def reset(self):
+        self._key = dict(DEFAULT_KEYS)
+
+    def is_default(self):
+        return self._key == DEFAULT_KEYS
+
+    def to_dict(self):
+        return dict(self._key)
+
+    def load(self, bindings, is_key=None):
+        """Take saved bindings, all at once (one at a time, a saved swap of
+        two keys would look like a clash half way through). Anything unknown
+        or unusable is ignored and that action keeps its default. If two
+        actions in one context still end up on the same key, the later one
+        in the table goes back to its default, or to no key if that is taken
+        as well.
+
+        `is_key(name)` says whether a name of more than one character is a
+        real key's name, exactly as the app writes it. This module cannot
+        know that (it has no Qt), so the app passes Qt's answer; without it,
+        any name of the right shape is taken. It matters because a binding
+        to a key that does not exist ("Banana", or "tab" for "Tab") takes
+        the action off the key that worked."""
+        keys = dict(DEFAULT_KEYS)
+        for action, key in (bindings.items() if isinstance(bindings, dict) else ()):
+            key = normalize_key(key)
+            if action in keys and can_bind(key) and (
+                    is_key is None or len(key) == 1 or is_key(key)):
+                keys[action] = key
+        taken = set()
+        for action, _label, context, default in ACTIONS:
+            if (context, keys[action]) in taken:
+                in_use = {keys[a] for a in keys if a != action and CONTEXT_OF[a] == context}
+                keys[action] = default if default not in in_use else ""
+            if keys[action]:
+                taken.add((context, keys[action]))
+        self._key = keys
+
+    def keys(self, prefix):
+        """The keys of every action whose name starts with `prefix`, in table
+        order, for writing hints: keys("root_") -> ["A", "S", ...]."""
+        return [self._key[a] for a, _l, _c, _k in ACTIONS
+                if a.startswith(prefix) and self._key[a]]
