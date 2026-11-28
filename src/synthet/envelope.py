@@ -7,6 +7,49 @@ directly descended from the reference project's `gestures.Curve` but hardened.
 engine parameters (master gain, brightness, reverb, ...).
 """
 import bisect
+import math
+
+
+def _plain_number(value):
+    """`value` as a float if it is a plain finite number (not true/false,
+    not text, not NaN or infinity), else None."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        value = float(value)
+    except OverflowError:                # an integer too large for a float
+        return None
+    return value if math.isfinite(value) else None
+
+
+def saved_lane(lane):
+    """A lane as a session file holds it -> (breakpoints, resting value).
+
+    The resting value is None when the file gives none. The result is None
+    when the lane cannot be used at all: the breakpoints must be a list of
+    [time, value] pairs of plain finite numbers, and the resting value, if
+    there is one, a plain finite number. Reading them any more loosely has
+    let odd things through (the two characters of an object's key were once
+    taken for a time and a value)."""
+    if not isinstance(lane, dict):
+        return None
+    raw = lane.get("points", [])
+    if not isinstance(raw, (list, tuple)):
+        return None
+    points = []
+    for point in raw:
+        if not isinstance(point, (list, tuple)) or len(point) != 2:
+            return None
+        t, v = _plain_number(point[0]), _plain_number(point[1])
+        if t is None or v is None:
+            return None
+        points.append((t, v))
+    rest = None
+    if "default" in lane:
+        rest = _plain_number(lane["default"])
+        if rest is None:
+            return None
+    return points, rest
 
 
 class Curve:

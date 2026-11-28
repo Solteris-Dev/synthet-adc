@@ -130,6 +130,22 @@ class InputRouter:
     def pointer_released(self, device):
         self._last_y[device] = None
 
+    def pointer_entered(self, device, nx, ny, speed=0.0):
+        """The pointer has just come onto the strings, over the edge of the
+        surface or out of a rest strip, at (nx, ny). Its gesture starts here.
+
+        If it came in exactly on a string's line it has arrived on that
+        string, so the string is plucked. (Taken only as the start of a
+        gesture, the next move would count as leaving the line, and the
+        string would be passed over in silence.)"""
+        self._last_y[device] = None
+        if self.role_of(device) is not Role.STRUM:
+            return
+        for s in range(self.n):
+            if self.string_y(s) == ny:
+                self._fire_strum(s, max(0.25, min(1.0, speed)))
+        self._last_y[device] = ny
+
     def string_y(self, string):
         """Where a string sits on the surface, from 0 (top) to 1 (bottom).
         The surface draws the strings here and strums fire here, so a string

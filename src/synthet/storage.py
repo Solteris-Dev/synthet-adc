@@ -16,6 +16,7 @@ import tempfile
 
 from . import overdrive as drive_fx
 from . import reverb as reverb_fx
+from .envelope import saved_lane
 from .input_router import PITCH_RANGE_LIMITS, Mode
 from .synth import CHORD_SHAPES
 
@@ -107,6 +108,20 @@ def _tuning(value):
     return [int(n) for n in notes]
 
 
+def _lanes_with_a_rest(state):
+    """The lanes, in one synth's saved state, that give a usable resting
+    value (judged as the engine judges them, with envelope.saved_lane)."""
+    lanes = state.get("lanes") if isinstance(state, dict) else None
+    if not isinstance(lanes, dict):
+        return set()
+    given = set()
+    for name, lane in lanes.items():
+        usable = saved_lane(lane)
+        if usable is not None and usable[1] is not None:
+            given.add(name)
+    return given
+
+
 def clean_session(data, synths, lanes):
     """Check a loaded session and return only what can be used from it.
 
@@ -188,12 +203,14 @@ def apply_session(data, router, engine):
         engine.set_warble(data["warble"])
     if "tuning" in data:
         engine.set_tuning(data["tuning"])
-    # Each lane carries its parameter's resting value. "params" is only what
-    # the values happened to be at the moment of saving (part-way along an
-    # envelope, if Play was on), so it is used only by a session that has no
-    # lanes, and then as the resting values.
-    if lanes is None:
-        for name, value in data["params"].items():
+    # A lane carries its parameter's resting value, and that is what counts.
+    # "params" is only what the values happened to be at the moment of saving
+    # (part-way along an envelope, if Play was on). It fills in, as a resting
+    # value, for any lane the session gives no resting value for: an older
+    # or hand-written file may have none, or only some.
+    given = _lanes_with_a_rest(lanes.get(synth)) if lanes is not None else set()
+    for name, value in data["params"].items():
+        if name not in given:
             engine.set_lane_rest(name, value)
     if "overdrive" in data:
         engine.set_drive_params(data["overdrive"])

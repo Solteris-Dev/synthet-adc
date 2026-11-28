@@ -1188,6 +1188,260 @@ def test_keys_always_reach_the_instrument():
         sd.OutputStream = orig
 
 
+def test_an_unsaved_take_is_never_dropped_without_asking():
+    """When a take cannot be saved and the player gives up choosing another
+    place, it is still held. Closing the window, or pressing Rec again, then
+    asks before throwing it away, and "no" keeps it."""
+    import os
+    import tempfile
+    orig = sd.OutputStream
+    sd.OutputStream = DummyStream
+    from PySide6 import QtWidgets
+    from synthet import app as app_module
+    real_new_path = app_module._new_take_path
+    folder = tempfile.mkdtemp()
+    app_module._new_take_path = lambda: folder          # a folder: cannot be written
+    try:
+        QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        out = np.zeros((256, 2), dtype=np.float32)
+        win = app_module.Main()
+        win._ask_take_path = lambda path, exc: ""          # the player gives up
+        asked = []
+        answer = [False]
+        win._confirm = lambda title, text: asked.append(title) or answer[0]
+
+        def play(blocks):
+            win.engine.pluck(0, 1.0)
+            for _ in range(blocks):
+                win.engine._callback(out, 256, None, None)
+
+        # Closing while recording, and the save fails.
+        win.controls.btnRec.click()
+        assert win.engine.recording
+        play(3)
+        assert win.close() is False, "the window closed with the take unsaved"
+        assert len(asked) == 1 and win.engine.has_take()
+        assert not win.engine.recording and not win.controls.btnRec.isChecked()
+
+        # Rec again: the save is tried, fails, and "no" means no new recording.
+        win.controls.btnRec.click()
+        assert len(asked) == 2 and win.engine.has_take(), "Rec threw the unsaved take away"
+        assert not win.engine.recording and not win.controls.btnRec.isChecked()
+        assert "not saved" in win.controls.status.full_text.lower()
+
+        # "Yes" does throw it away and record.
+        answer[0] = True
+        win.controls.btnRec.click()
+        assert len(asked) == 3 and win.engine.recording and win.controls.btnRec.isChecked()
+        play(2)
+        # ...and on closing, "yes" closes.
+        assert win.close() is True and len(asked) == 4
+
+        # A take that saves is never asked about.
+        app_module._new_take_path = lambda: os.path.join(folder, "fine.wav")
+        win = app_module.Main()
+        win._confirm = lambda title, text: asked.append(title) or False
+        win.controls.btnRec.click(); play(2)
+        assert win.close() is True and len(asked) == 4
+        assert os.path.isfile(os.path.join(folder, "fine.wav"))
+
+        # Cleaning up after a failed save removes the empty file the app made
+        # to hold the name, and no other: not an empty file of the player's
+        # own that they then pointed the save at.
+        theirs = os.path.join(folder, "mine.wav")
+        open(theirs, "w").close()
+        ours = os.path.join(folder, "take.wav")
+        app_module._new_take_path = lambda: ours
+        win = app_module.Main()
+        win._confirm = lambda title, text: True
+
+        def cannot_write(path):
+            raise OSError("the disk is full")
+
+        win.engine.render_wav = cannot_write
+        offers = iter([theirs, ""])
+        win._ask_take_path = lambda path, exc: next(offers, "")
+        win.controls.btnRec.click(); play(2)
+        win.controls.btnRec.click()                        # stop: save fails twice, then give up
+        assert not os.path.exists(ours), "the app's own empty placeholder was left behind"
+        assert os.path.exists(theirs), "the player's own empty file was deleted"
+        win.close()
+    finally:
+        sd.OutputStream = orig
+        app_module._new_take_path = real_new_path
+
+
+def test_strings_are_plucked_on_the_way_in_and_drags_end_where_they_end():
+    """Coming onto the strings exactly on a string's line is arriving on it:
+    it plucks. And a right-button release far from the press is a drag, even
+    if no move was seen in between."""
+    orig = sd.OutputStream
+    sd.OutputStream = DummyStream
+    try:
+        from PySide6 import QtWidgets, QtCore, QtGui
+        from synthet.audio_engine import AudioEngine
+        from synthet.input_router import InputRouter
+        from synthet.surfaces import EnvelopeEditor, PerformanceSurface
+        QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        engine = AudioEngine(n_strings=6)
+        router = InputRouter(engine, n_strings=6)
+        plucked = []
+        engine.pluck = lambda string, velocity=1.0: plucked.append(string)
+        none, right = QtCore.Qt.NoButton, QtCore.Qt.RightButton
+
+        s = PerformanceSurface(router, n_strings=6)
+        s.resize(700, 251)
+        rows = s._string_rows()
+
+        def move(x, y):
+            s.mouseMoveEvent(QtGui.QMouseEvent(
+                QtCore.QEvent.MouseMove, QtCore.QPointF(x, y), none, none,
+                QtCore.Qt.NoModifier))
+
+        def enter(x, y):
+            plucked.clear()
+            at = QtCore.QPointF(x, y)
+            s.enterEvent(QtGui.QEnterEvent(at, at, at))
+
+        class Pen:
+            def __init__(self, x, y, kind=QtCore.QEvent.TabletMove):
+                self._at, self._kind = QtCore.QPointF(x, y), kind
+            def position(self): return self._at
+            def pressure(self): return 0.5
+            def type(self): return self._kind
+            def accept(self): pass
+
+        # Over the edge of the surface, exactly at a string's height.
+        s.rest_strips = False
+        enter(0, rows[1])
+        assert plucked == [1], "came in on string 1 and it stayed silent"
+        move(0, rows[1] + 20)
+        assert plucked == [1], "and leaving it does not pluck it again"
+        enter(0, rows[1] + 7)                             # between strings: nothing yet
+        assert plucked == []
+        move(0, rows[2])
+        assert plucked == [2]
+
+        # Out of a rest strip, sideways along a string's line.
+        s.rest_strips = True
+        lo, hi = s._strings_span()
+        enter(lo - 30, rows[3])
+        assert plucked == []                              # still in the strip
+        move(lo + 30, rows[3])
+        assert plucked == [3], "slid in along string 3 and it stayed silent"
+        move(lo + 30, rows[3] + 15)
+        assert plucked == [3]
+        # The reviewer's case: a pen comes in on a slant and reaches the
+        # string's end exactly, then carries on down.
+        plucked.clear()
+        s.tabletEvent(Pen(lo - 10, rows[2] - 10))
+        s.tabletEvent(Pen(lo, rows[2]))
+        s.tabletEvent(Pen(lo, rows[2] + 10))
+        s.tabletEvent(Pen(lo, rows[2] + 10, QtCore.QEvent.TabletRelease))
+        assert plucked == [2], f"a pen arriving on string 2's end plucked {plucked}"
+        s.timer.stop()
+
+        # The envelope editor: press, then a release far away with no move.
+        ed = EnvelopeEditor(engine)
+        ed.resize(600, 200)
+        lane = engine.automation.lane("gain")
+        curve = [(1.0, 0.25), (5.0, 0.75)]
+        lane.set_points(curve)
+
+        def button(kind, x, y, held):
+            handler = (ed.mousePressEvent if kind == QtCore.QEvent.MouseButtonPress
+                       else ed.mouseReleaseEvent)
+            handler(QtGui.QMouseEvent(kind, QtCore.QPointF(x, y), right, held,
+                                      QtCore.Qt.NoModifier))
+
+        for dx, dy in ((50, 0), (0, 50), (-30, 30)):
+            button(QtCore.QEvent.MouseButtonPress, 300, 100, right)
+            button(QtCore.QEvent.MouseButtonRelease, 300 + dx, 100 + dy, none)
+            assert lane.points() == curve, f"a release {dx},{dy} px away reset the lane"
+        button(QtCore.QEvent.MouseButtonPress, 300, 100, right)
+        button(QtCore.QEvent.MouseButtonRelease, 301, 101, none)
+        assert lane.points() == []                        # a real click still resets
+        ed.timer.stop()
+    finally:
+        sd.OutputStream = orig
+
+
+def test_saved_keys_are_checked_against_what_qt_calls_them():
+    """The app drops saved bindings that name no real key, so the action
+    keeps a key that works."""
+    import json
+    orig = sd.OutputStream
+    sd.OutputStream = DummyStream
+    try:
+        from PySide6 import QtWidgets
+        from synthet import app as app_module, keymap as km
+        from synthet.surfaces import is_key_name
+        QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        for name in ("Up", "F5", "PgDown", "Space", "Backspace", "A", "7", "É"):
+            assert is_key_name(name), name
+        for name in ("Banana", "tab", "up", "F99", "", "Ctrl+Z", "Up, Down"):
+            assert not is_key_name(name), name
+
+        class Prefs:                      # as much of QSettings as the app uses
+            def __init__(self, values): self.values = dict(values)
+            def value(self, key): return self.values.get(key)
+            def setValue(self, key, value): self.values[key] = value
+
+        saved = {"root_1": "Banana", "root_2": "tab", "root_3": "Up", "pluck_1": "F5"}
+        win = app_module.Main(prefs=Prefs({app_module.KEYS_KEY: json.dumps(saved)}))
+        keys = win.router.keymap
+        assert keys.key("root_1") == km.DEFAULT_KEYS["root_1"]
+        assert keys.key("root_2") == km.DEFAULT_KEYS["root_2"]
+        assert keys.key("root_3") == "Up" and keys.key("pluck_1") == "F5"
+        assert keys.action(km.PITCH, "A") == "root_1"
+        win.close()
+    finally:
+        sd.OutputStream = orig
+
+
+def test_the_self_test_notices_a_bank_that_makes_no_sound():
+    """The build's self-test plays a strum on every voice bank. A bank that
+    renders silence must fail it, even right after a bank that rang."""
+    import importlib.util
+    import os
+    import tempfile
+    here = os.path.dirname(os.path.abspath(__file__))
+    path = os.path.join(here, "..", "packaging", "windows", "launcher.py")
+    spec = importlib.util.spec_from_file_location("synthet_launcher", path)
+    launcher = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(launcher)
+    from synthet.modulokoto import ModuloKotoSynth
+    from synthet.synth import StringSynth
+    orig = sd.OutputStream
+    platform = os.environ.get("QT_QPA_PLATFORM")
+
+    def window_line(report):
+        launcher._self_test(report)
+        with open(report, encoding="utf-8") as f:
+            text = f.read()
+        return text[text.index("window"):].splitlines()[0], text
+
+    try:
+        report = os.path.join(tempfile.mkdtemp(), "report.txt")
+        line, text = window_line(report)
+        assert "[OK]   window" in text, f"the self-test fails on a healthy app:\n{text}"
+        for bank in (ModuloKotoSynth, StringSynth):       # the second and the third it plays
+            real = bank.render
+            bank.render = lambda self, frames: np.zeros(frames)
+            try:
+                line, text = window_line(report)
+            finally:
+                bank.render = real
+            assert "[FAIL] window" in text and "no sound" in text, \
+                f"a silent {bank.__name__} passed the self-test: {line}"
+    finally:
+        sd.OutputStream = orig
+        if platform is None:
+            os.environ.pop("QT_QPA_PLATFORM", None)
+        else:
+            os.environ["QT_QPA_PLATFORM"] = platform
+
+
 def test_qt_binding_counts_references_correctly():
     """PySide6 6.12.0 on Python 3.10/3.11 loses a reference to None on every
     Qt call that returns nothing, and the app then crashes. The requirements
@@ -1257,3 +1511,11 @@ if __name__ == "__main__":
     print("test_markers_and_gestures_mean_what_they_show: OK")
     test_keys_always_reach_the_instrument()
     print("test_keys_always_reach_the_instrument: OK")
+    test_an_unsaved_take_is_never_dropped_without_asking()
+    print("test_an_unsaved_take_is_never_dropped_without_asking: OK")
+    test_strings_are_plucked_on_the_way_in_and_drags_end_where_they_end()
+    print("test_strings_are_plucked_on_the_way_in_and_drags_end_where_they_end: OK")
+    test_saved_keys_are_checked_against_what_qt_calls_them()
+    print("test_saved_keys_are_checked_against_what_qt_calls_them: OK")
+    test_the_self_test_notices_a_bank_that_makes_no_sound()
+    print("test_the_self_test_notices_a_bank_that_makes_no_sound: OK")

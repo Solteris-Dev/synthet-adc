@@ -60,7 +60,7 @@ except Exception as _exc:              # pragma: no cover - environment dependen
 from .synth import StringSynth
 from .bitstring import BitStringSynth
 from .modulokoto import ModuloKotoSynth
-from .envelope import Automation
+from .envelope import Automation, saved_lane
 from .levels import DEFAULT_MASTER_PERCENT, bank_trim, master_amp, soft_limit
 from . import overdrive as drive_fx
 from . import reverb as reverb_fx
@@ -128,6 +128,13 @@ class AudioEngine:
         self._last_chord = None            # (root, quality) of the last chord fretted
         self._warble_live = False
         self._was_playing = False          # Play, as of the last block
+        # Synth switches asked for (counted by the GUI thread) and carried
+        # out (by the audio thread). While the two differ, the lanes are
+        # already the next synth's but the bank is not, and the audio thread
+        # leaves the lanes alone (see set_synth and _follow_play).
+        self._switches_asked = 0
+        self._switches_done = 0
+        self._block_taped = False          # this block has gone into the take
 
         # Output safety (see the constants at the top of this file).
         self._trim = bank_trim(self.synth_name)
@@ -284,15 +291,14 @@ class AudioEngine:
             clean["seconds"] = _finite(seconds)
         lanes = state.get("lanes")
         for name, lane in (lanes.items() if isinstance(lanes, dict) else ()):
-            if name not in clean["lanes"] or not isinstance(lane, dict):
+            if name not in clean["lanes"]:
                 continue
-            try:
-                points = [(float(t), float(v)) for t, v in lane.get("points", [])]
-                rest = float(lane.get("default", clean["lanes"][name]["default"]))
-            except (TypeError, ValueError, OverflowError):
-                continue
-            if not all(math.isfinite(n) for point in points for n in point + (rest,)):
-                continue                   # NaN or infinity: not a curve
+            usable = saved_lane(lane)
+            if usable is None:
+                continue                   # not a lane: this one stays as built in
+            points, rest = usable
+            if rest is None:
+                rest = clean["lanes"][name]["default"]
             clean["lanes"][name] = {"points": points, "default": min(1.0, max(0.0, rest))}
         return clean
 
@@ -350,16 +356,22 @@ class AudioEngine:
         skips the keeping, for a session load that has just replaced them."""
         if name not in self.SYNTHS:
             return False
+        inst = self.SYNTHS[name](samplerate=self.sr, n=self.n_strings)
         if keep_current:
             self._lane_memory[self.synth_name] = self.current_lanes()
         lanes = self._lane_memory.pop(name, None) or self.factory_lanes(name)
+        # From here until the audio thread has carried the switch out, the
+        # lanes are the next synth's while the bank is still this one. The
+        # count tells the audio thread to leave the lanes alone for that
+        # long (see _follow_play). Without it, with Play on, the old bank
+        # would play a block or two with the next synth's envelope values.
+        self._switches_asked += 1
         self._apply_lanes(lanes)
-        inst = self.SYNTHS[name](samplerate=self.sr, n=self.n_strings)
         self.synth_name = name
         # The trim, the overdrive gate and the resting values travel with
         # the bank, so the audio thread changes all of them in one block.
         self._push("synth", (inst, bank_trim(name), name in drive_fx.BANKS,
-                             self._rests(lanes)))
+                             self._rests(lanes), self._switches_asked))
         return True
 
     def set_warble(self, on: bool):
@@ -512,21 +524,40 @@ class AudioEngine:
             bank.set_warble(self._warble_live)
         self.synth = bank
 
+    def _rest_after_play(self):
+        """Audio thread: when Play has just gone off, every parameter returns
+        to its resting value. Done before a block's commands as well as after
+        them, so that a string plucked in the same block as the stop is made
+        with the resting brightness, not with the envelope's last value (a
+        note keeps the brightness it was plucked with for as long as it
+        rings)."""
+        if not self._was_playing or self.automation.playing \
+                or self._switches_done != self._switches_asked:
+            return
+        for name, lane in self.automation.lanes.items():
+            if name in self.param_targets:
+                self.param_targets[name] = lane.default
+        self._was_playing = False
+
     def _follow_play(self, frames):
         """Audio thread: move the playhead on and let drawn envelopes drive
         the parameters. A lane overrides its resting value while Play is on,
-        and only then: when Play goes off, everything returns to rest."""
+        and only then: when Play goes off, everything returns to rest.
+
+        While a synth switch is on its way the lanes are not read at all:
+        they are already the next synth's, and this bank must go on playing
+        with the values it has."""
         playing = self.automation.playing
         self.automation.advance(frames / self.sr)
+        if self._switches_done != self._switches_asked:
+            return
         if playing:
             for name, val in self.automation.sample_all().items():
                 if name in self.param_targets:
                     self.param_targets[name] = val
-        elif self._was_playing:
-            for name, lane in self.automation.lanes.items():
-                if name in self.param_targets:
-                    self.param_targets[name] = lane.default
-        self._was_playing = playing
+            self._was_playing = True
+        else:
+            self._rest_after_play()
 
     def _apply_commands(self, muted=False):
         try:
@@ -556,7 +587,7 @@ class AudioEngine:
                     name, value = payload
                     self.param_targets[name] = float(np.clip(value, 0.0, 1.0))
                 elif kind == "synth":
-                    bank, self._trim, self._drive_live, rests = payload
+                    bank, self._trim, self._drive_live, rests, number = payload
                     self._hand_over(bank)
                     self.overdrive.reset()
                     # This synth's own resting values. A playing envelope
@@ -564,6 +595,7 @@ class AudioEngine:
                     for name, value in rests.items():
                         if name in self.param_targets:
                             self.param_targets[name] = value
+                    self._switches_done = number   # the lanes are this bank's again
                 elif kind == "rest":
                     name, value = payload
                     if name in self.param_targets:
@@ -600,10 +632,20 @@ class AudioEngine:
         error then costs one block (5 ms), not the sound for the rest of the
         run, which is what letting the error out of here would cost. It is
         counted, and the FX panel shows the count."""
+        self._block_taped = False
         try:
             self._callback(outdata, frames, time, status)
         except Exception as exc:
             outdata.fill(0)
+            # A take is as long as the time it covers: the silence that was
+            # heard goes into it, or everything after would move up.
+            take = self._rec_take
+            if take is not None and not self._block_taped:
+                try:
+                    self.q_rec.put_nowait(
+                        (take, np.zeros((frames, self.ch), dtype=np.float32)))
+                except queue.Full:
+                    pass
             self.faults += 1
             self.last_fault = f"{type(exc).__name__}: {exc}"
 
@@ -611,6 +653,7 @@ class AudioEngine:
         if status is not None and getattr(status, "output_underflow", False):
             self.underruns += 1
         muted = self.muted                 # one read, the same for the whole block
+        self._rest_after_play()            # before any pluck in this block: see there
         self._apply_commands(muted)
 
         self._follow_play(frames)
@@ -665,6 +708,7 @@ class AudioEngine:
         if take is not None:
             try:
                 self.q_rec.put_nowait((take, stereo.copy()))
+                self._block_taped = True
             except queue.Full:
                 pass
 
@@ -704,14 +748,15 @@ class AudioEngine:
         self._retire_take()
 
     def _retire_take(self):
-        """The take is finished with (written, or thrown away): empty it and
-        move on to a new number, so a block of it that is still on its way
-        from the audio thread is dropped instead of starting a take of its
-        own. A recording still running carries on under the new number."""
+        """The take is finished with (written, or thrown away): empty it.
+        If the recording has stopped, move on to a new number as well, so a
+        block of it that is still on its way from the audio thread is dropped
+        instead of starting a take of its own. A recording still running
+        keeps its number: the blocks made since are the start of what it
+        records next, and none of them is lost."""
         self._take = []
-        self._take_id += 1
-        if self._rec_take is not None:
-            self._rec_take = self._take_id
+        if self._rec_take is None:
+            self._take_id += 1
 
     def render_wav(self, path):
         """Write the take to `path`. Returns False when nothing was recorded.

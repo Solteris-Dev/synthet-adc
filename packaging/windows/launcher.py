@@ -52,7 +52,9 @@ def _self_test(report_path):
         return f"backend loaded, inputs: {midi_io.mido.get_input_names()}"
 
     def window():
-        import sounddevice as sd
+        # The engine's own handle on sounddevice (a stand-in where there is
+        # no PortAudio; the "portaudio" check is the one that tests the DLL).
+        from synthet.audio_engine import sd
 
         class StubStream:
             def __init__(self, *a, **k): pass
@@ -74,6 +76,9 @@ def _self_test(report_path):
         import numpy as np
         out = np.zeros((256, 2), dtype="float32")
         win.engine.set_master(100)
+        # Reverb off for this: with it on, a bank that made no sound would be
+        # credited with the tail of the bank played before it.
+        win.engine.set_reverb_enabled(False)
         heard = []
         for name in ("bitstring", "modulokoto", "strings"):
             if not win.engine.set_synth(name):
@@ -91,6 +96,7 @@ def _self_test(report_path):
             if peak <= 0.0:
                 raise RuntimeError(f"voice bank {name} made no sound")
             heard.append(f"{name} {peak:.2f}")
+        win.engine.set_reverb_enabled(True)
         folder = app_module.recordings_dir()
         if win.prefs is not None:
             raise RuntimeError("the self-test must not touch saved settings")

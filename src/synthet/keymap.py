@@ -105,10 +105,10 @@ def can_bind(key):
 
 
 class KeyMap:
-    def __init__(self, bindings=None):
+    def __init__(self, bindings=None, is_key=None):
         self._key = dict(DEFAULT_KEYS)
         if bindings:
-            self.load(bindings)
+            self.load(bindings, is_key)
 
     def key(self, action):
         """The key for an action, or "" if it has none."""
@@ -151,17 +151,25 @@ class KeyMap:
     def to_dict(self):
         return dict(self._key)
 
-    def load(self, bindings):
+    def load(self, bindings, is_key=None):
         """Take saved bindings, all at once (one at a time, a saved swap of
         two keys would look like a clash half way through). Anything unknown
         or unusable is ignored and that action keeps its default. If two
         actions in one context still end up on the same key, the later one
         in the table goes back to its default, or to no key if that is taken
-        as well."""
+        as well.
+
+        `is_key(name)` says whether a name of more than one character is a
+        real key's name, exactly as the app writes it. This module cannot
+        know that (it has no Qt), so the app passes Qt's answer; without it,
+        any name of the right shape is taken. It matters because a binding
+        to a key that does not exist ("Banana", or "tab" for "Tab") takes
+        the action off the key that worked."""
         keys = dict(DEFAULT_KEYS)
         for action, key in (bindings.items() if isinstance(bindings, dict) else ()):
             key = normalize_key(key)
-            if action in keys and can_bind(key):
+            if action in keys and can_bind(key) and (
+                    is_key is None or len(key) == 1 or is_key(key)):
                 keys[action] = key
         taken = set()
         for action, _label, context, default in ACTIONS:

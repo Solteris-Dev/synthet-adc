@@ -166,6 +166,12 @@ class PerformanceSurface(QtWidgets.QWidget):
     def _emit_pointer(self, device, pos, extra_speed=0.0):
         self._send(device, pos.x(), pos.y(), self._speed(device, pos, extra_speed))
 
+    def _enter(self, device, x, y, speed=0.0):
+        """The pointer has come onto the strings at (x, y), in pixels: its
+        stroke starts here, and a string it came in on is plucked."""
+        self.router.pointer_entered(device, x / max(1, self.width()),
+                                    self._router_y(y), speed)
+
     def _pointer(self, device, pos, extra_speed=0.0):
         """A move of the mouse or the pen. While the rest strips are showing
         they are strips for whichever device is strumming; a device that
@@ -200,8 +206,7 @@ class PerformanceSurface(QtWidgets.QWidget):
             self.router.pointer_released(device)
             return
         if not started_over:                    # coming in: the stroke starts here
-            self.router.pointer_released(device)
-            self._send(device, x0 + (x1 - x0) * a, y0 + (y1 - y0) * a, 0.0)
+            self._enter(device, x0 + (x1 - x0) * a, y0 + (y1 - y0) * a, speed)
         self._send(device, x0 + (x1 - x0) * b, y0 + (y1 - y0) * b, speed)
         if b < 1.0:                             # went out into a strip
             self.router.pointer_released(device)
@@ -224,10 +229,15 @@ class PerformanceSurface(QtWidgets.QWidget):
         self._last["mouse"] = None
         self.router.pointer_released("mouse")
         # A hover strum starts where the cursor came in, so a sweep from
-        # outside the surface plucks the first string it meets too.
+        # outside the surface plucks the first string it meets too, and one
+        # that comes in exactly on a string plucks that string.
         if self.router.role_of("mouse") is Role.STRUM and self.router.hover_strum \
                 and hasattr(ev, "position"):
-            self._mouse_pointer(ev.position())
+            pos = ev.position()
+            if self.rest_width() > 0:           # over a strip, or straight onto the strings
+                self._strum_move("mouse", pos)
+            else:
+                self._enter("mouse", pos.x(), pos.y(), self._speed("mouse", pos))
 
     def mousePressEvent(self, ev):
         self.setFocus()
@@ -535,7 +545,11 @@ class EnvelopeEditor(QtWidgets.QWidget):
         self._stroke_t = None
         if ev.button() == QtCore.Qt.RightButton and self._grab is not None:
             grab, self._grab = self._grab, None
-            if grab["click"]:
+            # Where the button came up counts too: a release far from the
+            # press is a drag even if no move was seen in between.
+            dx = ev.position().x() - grab["x"]
+            dy = ev.position().y() - grab["y"]
+            if grab["click"] and max(abs(dx), abs(dy)) < self.MOVE_THRESHOLD:
                 self.reset_lane(grab["state"][0])
 
     def wheelEvent(self, ev):
@@ -932,7 +946,8 @@ class ControlBar(QtWidgets.QWidget):
         level = "silent" if percent <= 0 else f"{master_db(percent):+.0f} dB"
         self.volume.setToolTip(f"Output volume: {percent}% ({level}). "
                                "Applies after everything else, so nothing "
-                               "plays louder than this.")
+                               "plays louder than this. A change fades in "
+                               "over a few milliseconds.")
 
     def _on_volume(self, percent: int):
         self._volume_tip(percent)
@@ -945,6 +960,13 @@ class ControlBar(QtWidgets.QWidget):
         self.volume.setValue(int(percent))
         self.volume.blockSignals(False)
         self._volume_tip(self.volume.value())
+
+    def set_rec_display(self, on: bool):
+        """Show Rec as on or off without emitting recordToggled (the app
+        stopped the recording itself, or would not start one)."""
+        self.btnRec.blockSignals(True)
+        self.btnRec.setChecked(bool(on))
+        self.btnRec.blockSignals(False)
 
     def set_mode_display(self, mode: Mode):
         """Reflect a mode change that came from elsewhere (e.g. MIDI) without
@@ -1001,6 +1023,20 @@ def _mode_hint(mode: Mode, keymap) -> str:
 _NOT_A_KEY = (QtCore.Qt.Key_Shift, QtCore.Qt.Key_Control, QtCore.Qt.Key_Alt,
               QtCore.Qt.Key_AltGr, QtCore.Qt.Key_Meta, QtCore.Qt.Key_CapsLock,
               QtCore.Qt.Key_NumLock, QtCore.Qt.Key_ScrollLock, QtCore.Qt.Key_unknown)
+
+
+def is_key_name(name) -> bool:
+    """Whether `name` is what key_name() gives for some key. Used on saved
+    bindings: one that names no key ("Banana"), or names a key the way the
+    app never writes it ("tab" for "Tab"), would leave its action on a key
+    that cannot be pressed."""
+    if not isinstance(name, str) or not name:
+        return False
+    if len(name) == 1:
+        return name.isprintable() and not name.isspace()
+    keys = QtGui.QKeySequence.fromString(name)
+    return (keys.count() == 1 and keys.toString() == name
+            and keys[0].keyboardModifiers() == QtCore.Qt.NoModifier)
 
 
 def key_name(ev) -> str:

@@ -19,7 +19,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from .audio_engine import AudioEngine
 from .input_router import InputRouter, Mode
 from .surfaces import (PerformanceSurface, EnvelopeEditor, ControlBar, FxBar,
-                       DEFAULT_SYNTH)
+                       DEFAULT_SYNTH, is_key_name)
 from .settings import SettingsDialog
 from .tuning import TuningDialog
 from .fx_panel import FxPanel
@@ -53,21 +53,24 @@ def _claim(path):
     """A file name for a new take that nothing else has. The name is the time
     to the second, so two takes can ask for the same one (stopped within a
     second, or from two open copies of the app): the later one gets "-2",
-    "-3"... The file is created empty here, which is what holds the name."""
+    "-3"... The file is created empty here, which is what holds the name.
+
+    Returns the name and whether that empty file was made (it is not when
+    the place cannot take one; the save then says why)."""
     root, ext = os.path.splitext(path)
     n = 1
     while True:
         candidate = path if n == 1 else f"{root}-{n}{ext}"
         if os.path.isdir(candidate):
-            return candidate            # not a place for a file: let the save say so
+            return candidate, False     # not a place for a file
         try:
             os.makedirs(os.path.dirname(candidate) or ".", exist_ok=True)
             os.close(os.open(candidate, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
-            return candidate
+            return candidate, True
         except FileExistsError:
             n += 1
         except OSError:
-            return candidate            # cannot create it here: the save will report why
+            return candidate, False     # cannot create it here
 
 
 def _drop_if_empty(path):
@@ -221,10 +224,18 @@ class Main(QtWidgets.QMainWindow):
     # -- transport --------------------------------------------------------
     def _on_record(self, rec: bool):
         if rec:
-            # A take whose save failed earlier is still held: try once more to
-            # save it before a new recording takes its place.
-            if self.engine.has_take():
-                self._save_take(_new_take_path())
+            # A take whose save failed earlier is still held. Try once more to
+            # save it; a new recording may take its place only if that works
+            # or the player says to throw it away.
+            if self.engine.has_take() and not self._save_take(_new_take_path()) \
+                    and not self._confirm(
+                        "Record over the unsaved take?",
+                        "The last take has still not been saved.\n\n"
+                        "Throw it away and record a new one?"):
+                self.controls.set_rec_display(False)
+                self.controls.status.setText(
+                    "Take not saved. It is still held: press Rec to try saving it again.")
+                return
             self.engine.start_record()
         else:
             self.engine.stop_record()
@@ -237,12 +248,18 @@ class Main(QtWidgets.QMainWindow):
         if not self.engine.has_take():
             self.controls.status.setText("Nothing recorded")
             return False
-        path = _claim(path)             # never onto another take's file
+        path, made = _claim(path)       # never onto another take's file
+        placeholder = path if made else None
         while True:
             try:
                 self.engine.render_wav(path)
             except Exception as exc:    # the folder, the disk, libsndfile: anything
-                _drop_if_empty(path)
+                # Tidy away the empty file made to hold the name, and only
+                # that one: the next path is the player's own choice, and a
+                # file already there is theirs.
+                if placeholder is not None:
+                    _drop_if_empty(placeholder)
+                    placeholder = None
                 path = self._ask_take_path(path, exc)
                 if not path:
                     self.controls.status.setText(
@@ -323,7 +340,9 @@ class Main(QtWidgets.QMainWindow):
                 saved = json.loads(self.prefs.value(KEYS_KEY) or "null")
             except (TypeError, ValueError):
                 saved = None
-        return KeyMap(saved if isinstance(saved, dict) else None)
+        # is_key_name: a saved key that Qt does not know by that name is
+        # dropped, so its action keeps a key that works.
+        return KeyMap(saved if isinstance(saved, dict) else None, is_key=is_key_name)
 
     def _on_controls(self):
         """Open the list of every control, where the keys can be changed."""
@@ -386,6 +405,13 @@ class Main(QtWidgets.QMainWindow):
         """Tell the player something went wrong (a dialog; tests replace it)."""
         QtWidgets.QMessageBox.warning(self, title, text)
 
+    def _confirm(self, title, text):
+        """Ask the player yes or no (a dialog; tests replace it). The safe
+        answer, No, is the default."""
+        buttons = QtWidgets.QMessageBox.StandardButton
+        return QtWidgets.QMessageBox.question(
+            self, title, text, buttons.Yes | buttons.No, buttons.No) == buttons.Yes
+
     def _on_save(self):
         path, _ = QtWidgets.QFileDialog.getSaveFileName(
             self, "Save session", "session.json", "JSON (*.json)")
@@ -438,8 +464,15 @@ class Main(QtWidgets.QMainWindow):
         # written before the audio is shut down: closing must not lose it.
         if self.engine.recording:
             self.engine.stop_record()
-        if self.engine.has_take():
-            self._save_take(_new_take_path())
+            self.controls.set_rec_display(False)
+        # If it cannot be saved and the player gives up choosing a place for
+        # it, the window only closes if they say the take may be lost.
+        if self.engine.has_take() and not self._save_take(_new_take_path()) \
+                and not self._confirm(
+                    "Close without saving the take?",
+                    "The take could not be saved.\n\nClose synthet-adc and lose it?"):
+            ev.ignore()
+            return
         self.midi.close()
         self.engine.close()
         return super().closeEvent(ev)

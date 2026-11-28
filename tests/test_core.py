@@ -1563,13 +1563,17 @@ def test_each_synth_keeps_its_own_envelopes():
         older["synth"] = "bitstring"
         older["automation"] = {"seconds": 6.0, "lanes": {
             "gain": {"points": [[0.5, 0.3], [3.0, 0.6]], "default": 0.7}}}
+        # Its "params" stand in for lanes it has no resting value for (see
+        # test_session_values_come_from_the_lanes_then_from_params).
+        older["params"] = {"gain": 0.2, "sustain": 0.15}
         old = AudioEngine(48000, 256, 2, 6)
         storage.apply_session(older, InputRouter(old, n_strings=6), old)
         old._callback(out, 256, None, None)
         assert old.synth_name == "bitstring" and old.automation.seconds == 6.0
         assert old.automation.lanes["gain"].points() == [(0.5, 0.3), (3.0, 0.6)]
-        assert old.automation.lanes["gain"].default == 0.7
-        assert old.automation.lanes["bits"].default == BitStringSynth.DEFAULTS["bits"]
+        assert old.automation.lanes["gain"].default == 0.7              # the lane's own
+        assert old.automation.lanes["sustain"].default == 0.15          # from params
+        assert old.automation.lanes["bits"].default == BitStringSynth.DEFAULTS["bits"]  # built in
         switch(old, "strings")
         assert old.automation.lanes["gain"].points() == [] and old.automation.seconds == 8.0
 
@@ -2027,6 +2031,219 @@ def test_effects_do_not_replay_old_sound():
         assert not np.any(out), f"peak {np.abs(out).max():.4f} from the drive alone"
     finally:
         restore()
+
+
+def test_a_switch_on_its_way_does_not_reach_the_sounding_bank():
+    """Between a synth switch being asked for and the audio thread carrying
+    it out, the lanes are already the next synth's but the bank is not. A
+    block made in that gap (building a bank takes longer than a block) must
+    play the old bank with the old bank's values, not the next synth's."""
+    restore = _quiet_stream()
+    try:
+        from synthet.audio_engine import AudioEngine
+        out = np.zeros((256, 2), dtype=np.float32)
+        eng = AudioEngine(48000, 256, 2, 6)                     # strings, playing quietly
+        eng.automation.lanes["gain"].set_points([(0.0, 0.11), (8.0, 0.11)])
+        eng.automation.lanes["brightness"].set_points([(0.0, 0.2), (8.0, 0.2)])
+        eng.play(True)
+        eng._callback(out, 256, None, None)
+        assert abs(eng.param_targets["gain"] - 0.11) < 1e-9
+        loud = eng.factory_lanes("modulokoto")                  # the koto's own lanes: loud
+        loud["lanes"]["gain"]["points"] = [(0.0, 0.98), (8.0, 0.98)]
+        eng._lane_memory["modulokoto"] = loud
+
+        # The audio thread gets a block in at every point of the switch: as
+        # each lane is changed, and before the bank is handed over.
+        seen = []
+
+        def block():
+            eng._callback(out, 256, None, None)
+            seen.append((type(eng.synth).__name__, round(eng.param_targets["gain"], 9),
+                         round(eng.param_targets["brightness"], 9)))
+
+        real_points = {}
+        for name, lane in eng.automation.lanes.items():
+            real_points[name] = lane.set_points
+            lane.set_points = (lambda pts, real=lane.set_points: (real(pts), block())[0])
+        real_push = eng._push
+        eng._push = lambda kind, payload=None: (block(), real_push(kind, payload))[1]
+        eng.set_synth("modulokoto")
+        eng._push = real_push
+        for name, lane in eng.automation.lanes.items():
+            lane.set_points = real_points[name]
+        assert len(seen) >= 2
+        assert set(seen) == {("StringSynth", 0.11, 0.2)}, \
+            f"the strings played with the koto's values during the switch: {sorted(set(seen))}"
+        eng._callback(out, 256, None, None)                     # the switch lands
+        assert isinstance(eng.synth, ModuloKotoSynth)
+        assert abs(eng.param_targets["gain"] - 0.98) < 1e-9
+        # Two switches asked for before either lands: still nothing early.
+        eng.set_synth("strings"); eng.set_synth("bitstring")
+        assert isinstance(eng.synth, ModuloKotoSynth)
+        eng._callback(out, 256, None, None)
+        assert isinstance(eng.synth, BitStringSynth)
+        assert eng.param_targets["gain"] == BitStringSynth.DEFAULTS["gain"]
+    finally:
+        restore()
+
+
+def test_a_pluck_just_after_play_stops_uses_resting_values():
+    """Play goes off and a string is plucked before the audio thread has made
+    its next block: the note is made with the resting brightness, not with
+    the last value the envelope had (a note keeps its brightness as it rings)."""
+    restore = _quiet_stream()
+    try:
+        from synthet.audio_engine import AudioEngine
+        out = np.zeros((256, 2), dtype=np.float32)
+        eng = AudioEngine(48000, 256, 2, 6)
+        rest = StringSynth.DEFAULTS["brightness"]
+        eng.automation.lanes["brightness"].set_points([(0.0, 0.05), (8.0, 0.05)])
+        eng.play(True); eng._callback(out, 256, None, None)
+        eng.pluck(1, 1.0); eng._callback(out, 256, None, None)
+        assert abs(eng.synth.voices[1].brightness - 0.05) < 1e-9     # while it plays: the lane
+        eng.play(False); eng.pluck(0, 1.0)
+        eng._callback(out, 256, None, None)
+        assert eng.synth.voices[0].brightness == rest, \
+            f"plucked after Stop with brightness {eng.synth.voices[0].brightness}, rest is {rest}"
+        # A resting value changed in that same block is the one that counts.
+        eng.play(True); eng._callback(out, 256, None, None)
+        eng.play(False); eng.set_lane_rest("brightness", 0.33); eng.pluck(2, 1.0)
+        eng._callback(out, 256, None, None)
+        assert eng.synth.voices[2].brightness == 0.33
+    finally:
+        restore()
+
+
+def test_recording_keeps_its_length_whatever_happens():
+    """A take is as long as the time it covers. A block the audio thread
+    could not make is silence in the take too, and saving while Rec is still
+    on loses none of the blocks made during the save."""
+    restore = _quiet_stream()
+    try:
+        import os
+        import tempfile
+        import soundfile as sf
+        from synthet import audio_engine
+        from synthet.audio_engine import AudioEngine
+        out = np.zeros((256, 2), dtype=np.float32)
+        folder = tempfile.mkdtemp()
+
+        # Two of four blocks fail while recording.
+        eng = AudioEngine(48000, 256, 2, 6)
+        eng.set_master(100)
+        eng.start_record()
+        eng.pluck(0, 1.0)
+        real_render = eng.synth.render
+        for fails in (False, True, True, False):
+            eng.synth.render = (lambda frames: 1 / 0) if fails else real_render
+            eng._stream_callback(out, 256, None, None)
+        eng.stop_record()
+        assert eng.faults == 2
+        eng._collect_take()
+        assert sum(len(b) for b in eng._take) == 4 * 256, \
+            f"{sum(len(b) for b in eng._take)} frames recorded over four blocks"
+        assert np.any(eng._take[0]) and not np.any(eng._take[1]) and not np.any(eng._take[2])
+        assert all(b.shape == (256, 2) and b.dtype == np.float32 for b in eng._take)
+
+        # Saving while the recording is still running.
+        eng = AudioEngine(48000, 256, 2, 6)
+        eng.start_record()
+        eng._callback(out, 256, None, None); eng._callback(out, 256, None, None)
+        real_write = audio_engine.sf.write
+
+        def slow_write(path, data, samplerate):
+            eng._callback(out, 256, None, None)          # two blocks are made
+            eng._callback(out, 256, None, None)          # while the file is written
+            return real_write(path, data, samplerate)
+
+        audio_engine.sf.write = slow_write
+        try:
+            first = os.path.join(folder, "first.wav")
+            assert eng.render_wav(first) is True
+        finally:
+            audio_engine.sf.write = real_write
+        assert sf.info(first).frames == 2 * 256
+        assert eng.recording is True
+        eng._callback(out, 256, None, None)
+        eng.stop_record()
+        rest = os.path.join(folder, "rest.wav")
+        assert eng.render_wav(rest) is True
+        assert sf.info(rest).frames == 3 * 256, \
+            f"{sf.info(rest).frames // 256} blocks after the save; 3 were made"
+    finally:
+        restore()
+
+
+def test_session_values_come_from_the_lanes_then_from_params():
+    """A lane's resting value comes from the session's lanes where they give
+    one. Where they do not (an older or hand-written file), `params` gives
+    it. And a list of breakpoints is a list of [time, value] pairs: nothing
+    else is read as one."""
+    restore = _quiet_stream()
+    try:
+        from synthet.audio_engine import AudioEngine
+        from synthet import storage
+        out = np.zeros((256, 2), dtype=np.float32)
+
+        def load(data):
+            eng = AudioEngine(48000, 256, 2, 6)
+            storage.apply_session(data, InputRouter(eng, n_strings=6), eng)
+            eng._callback(out, 256, None, None)
+            return eng
+
+        # Lanes there, but empty: the values named in params are used.
+        eng = load({"params": {"gain": 0.237, "bits": 0.31}, "automation": {"lanes": {}}})
+        assert eng.param_targets["gain"] == 0.237 and eng.param_targets["bits"] == 0.31
+        assert eng.automation.lanes["gain"].default == 0.237
+        # A lane that gives a resting value wins over params; one that does not, does not.
+        eng = load({"params": {"gain": 0.237, "reverb": 0.9, "sustain": 0.2},
+                    "lanes_by_synth": {"strings": {"lanes": {
+                        "reverb": {"points": [], "default": 0.4},
+                        "sustain": {"points": [[1, 0.5]]}}}}})
+        assert eng.param_targets["reverb"] == 0.4 and eng.param_targets["gain"] == 0.237
+        assert eng.automation.lanes["sustain"].default == 0.2
+        assert eng.automation.lanes["sustain"].points() == [(1.0, 0.5)]
+        # The other synths' lanes are not this synth's: params still fill in.
+        eng = load({"synth": "strings", "params": {"gain": 0.3},
+                    "lanes_by_synth": {"bitstring": {"lanes": {"gain": {"points": [], "default": 0.9}}}}})
+        assert eng.param_targets["gain"] == 0.3
+
+        # Breakpoints.
+        factory = AudioEngine(48000, 256, 2, 6).factory_lanes("strings")["lanes"]
+        odd = {"gain": {"12": 1, "34": 2},              # an object: its keys are not points
+               "reverb": ["12", "34"],                  # nor are two-character strings
+               "drive": [[1, 0.5, 9]],                  # nor a triple
+               "sustain": [[True, 0.5]],                # nor true/false as a time
+               "brightness": [[1, 0.5], "x"]}           # one bad point spoils the list
+        eng = load({"lanes_by_synth": {"strings": {"lanes": {
+            name: {"points": points, "default": 0.123} for name, points in odd.items()}}}})
+        for name in odd:
+            lane = eng.automation.lanes[name]
+            assert lane.points() == [], f"{name}: {odd[name]!r} was read as {lane.points()}"
+            assert lane.default == factory[name]["default"], name
+        eng = load({"lanes_by_synth": {"strings": {"lanes": {
+            "gain": {"points": [[2, 0.5], (1, 0.25)], "default": 0.6}}}}})
+        assert eng.automation.lanes["gain"].points() == [(1.0, 0.25), (2.0, 0.5)]
+    finally:
+        restore()
+
+
+def test_saved_keys_must_be_real_key_names():
+    """Saved bindings are checked against what the keyboard can produce,
+    when the caller can tell (the app asks Qt): "Banana", or "tab" for "Tab",
+    would leave an action on a key that does not exist."""
+    from synthet import keymap as km
+    real = {"Up", "F5", "PgDown", "Tab"}
+    k = km.KeyMap({"root_1": "Banana", "root_2": "tab", "root_3": "Up", "root_4": "Tab",
+                   "root_5": "p", "pluck_1": "F5"}, is_key=lambda name: name in real)
+    assert k.key("root_1") == km.DEFAULT_KEYS["root_1"]          # not a key
+    assert k.key("root_2") == km.DEFAULT_KEYS["root_2"]          # not how Tab is written
+    assert k.key("root_3") == "Up" and k.key("pluck_1") == "F5"
+    assert k.key("root_4") == km.DEFAULT_KEYS["root_4"]          # a real key, but reserved
+    assert k.key("root_5") == "P"                                # a typed character needs no asking
+    assert k.action(km.PITCH, km.DEFAULT_KEYS["root_1"]) == "root_1"
+    # Without a way to ask, any plausible name is taken, as before.
+    assert km.KeyMap({"root_1": "Banana"}).key("root_1") == "Banana"
 
 
 def test_engine_overdrive_is_strings_only():
