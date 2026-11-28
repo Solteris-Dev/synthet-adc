@@ -778,6 +778,100 @@ def test_app_constructs_and_wires():
         sd.OutputStream = orig
 
 
+def test_takes_and_sessions_are_not_lost():
+    """Recordings and sessions survive the ways they could be lost: two takes
+    in one second, closing while recording, a save that fails."""
+    import os
+    import tempfile
+    import soundfile as sf
+
+    class Stream:
+        def __init__(self, *a, **k): pass
+        def start(self): pass
+        def stop(self): pass
+        def close(self): pass
+
+    orig = sd.OutputStream
+    sd.OutputStream = Stream
+    from PySide6 import QtWidgets
+    from synthet import app as app_module
+    real_new_path = app_module._new_take_path
+    folder = tempfile.mkdtemp()
+    fixed = os.path.join(folder, "take-20260101-120000.wav")
+    app_module._new_take_path = lambda: fixed            # the clock stands still
+    try:
+        qapp = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        out = np.zeros((256, 2), dtype=np.float32)
+
+        def record(win, blocks):
+            win._on_record(True)
+            win.engine.pluck(0, 1.0)
+            for _ in range(blocks):
+                win.engine._callback(out, 256, None, None)
+
+        win = app_module.Main()
+        # Two takes stopped in the same second do not share a file.
+        record(win, 4); win._on_record(False)
+        record(win, 7); win._on_record(False)
+        second = os.path.join(folder, "take-20260101-120000-2.wav")
+        assert sf.info(fixed).frames == 4 * 256, "the first take was overwritten"
+        assert sf.info(second).frames == 7 * 256
+        assert win.controls.status.full_text == f"Saved {second}"
+        win._on_record(True); win._on_record(False)        # nothing recorded
+        assert set(os.listdir(folder)) == {os.path.basename(fixed), os.path.basename(second)}, \
+            f"an empty recording must not leave a file: {os.listdir(folder)}"
+
+        # A take whose save failed and was cancelled can be saved by trying again:
+        # pressing Rec offers to save it before a new take replaces it.
+        asked = []
+        target = folder                                    # a folder: cannot be written
+        app_module._new_take_path = lambda: target
+        win._ask_take_path = lambda path, exc: asked.append(path) or ""
+        record(win, 5); win._on_record(False)
+        assert win.engine.has_take() and asked == [folder]
+        rescued = os.path.join(folder, "rescued.wav")
+        win._ask_take_path = lambda path, exc: rescued
+        record(win, 2)                                     # Rec again: the old take first
+        assert sf.info(rescued).frames == 5 * 256, "the unsaved take was dropped"
+        app_module._new_take_path = lambda: os.path.join(folder, "closing.wav")
+        # Closing the window while recording saves the take.
+        win.close()
+        assert sf.info(os.path.join(folder, "closing.wav")).frames == 2 * 256
+        assert not win.engine.has_take()
+
+        # A session save that fails says so and leaves the file alone; a load
+        # of a broken file says so and changes nothing.
+        win = app_module.Main()
+        warned = []
+        win._warn = lambda title, text: warned.append(title)
+        session = os.path.join(folder, "s.json")
+        with open(session, "w", encoding="utf-8") as f:
+            f.write('{"synth": "strings"}')
+        real_save = app_module.storage.save_session
+
+        def failing(path, data):
+            raise OSError("disk full")
+
+        app_module.storage.save_session = failing
+        try:
+            win._save_session_to(session)
+        finally:
+            app_module.storage.save_session = real_save
+        assert warned == ["Could not save the session"]
+        assert open(session, encoding="utf-8").read() == '{"synth": "strings"}'
+        broken = os.path.join(folder, "broken.json")
+        with open(broken, "w", encoding="utf-8") as f:
+            f.write("{ this is not json")
+        before = (win.engine.synth_name, win.router.mode)
+        win._load_session_from(broken)
+        assert warned[-1] == "Could not load the session"
+        assert (win.engine.synth_name, win.router.mode) == before
+        win.close()
+    finally:
+        sd.OutputStream = orig
+        app_module._new_take_path = real_new_path
+
+
 def test_qt_binding_counts_references_correctly():
     """PySide6 6.12.0 on Python 3.10/3.11 loses a reference to None on every
     Qt call that returns nothing, and the app then crashes. The requirements
@@ -839,3 +933,5 @@ if __name__ == "__main__":
     print("test_app_constructs_and_wires: OK")
     test_app_opens_without_an_audio_device()
     print("test_app_opens_without_an_audio_device: OK")
+    test_takes_and_sessions_are_not_lost()
+    print("test_takes_and_sessions_are_not_lost: OK")

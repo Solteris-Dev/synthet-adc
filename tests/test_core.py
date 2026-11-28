@@ -881,6 +881,98 @@ def test_engine_starts_without_an_audio_device():
         restore()
 
 
+def test_midi_is_optional_and_idles_quietly():
+    """A MIDI port that is listed but will not open must not stop the app,
+    and a port with nothing coming in must not keep a CPU core busy."""
+    import threading
+    from synthet import midi_io
+    if not midi_io._HAVE_MIDI:
+        return                                   # nothing to open without mido
+    real_names, real_open = midi_io.mido.get_input_names, midi_io.mido.open_input
+
+    def gone(name):
+        raise OSError("the port has gone")
+
+    midi_io.mido.get_input_names = lambda: ["Ghost port"]
+    midi_io.mido.open_input = gone
+    try:
+        m = midi_io.MidiIn(lambda msg: None)
+        assert m.open() is False and m.port is None
+        assert "Ghost port" in m.error
+        m.close()                                # harmless with nothing open
+    finally:
+        midi_io.mido.get_input_names, midi_io.mido.open_input = real_names, real_open
+
+    class EmptyPort:
+        polls = 0
+        def iter_pending(self):
+            EmptyPort.polls += 1
+            return iter(())
+        def close(self): pass
+
+    got = []
+
+    class OnePort(EmptyPort):
+        sent = False
+        def iter_pending(self):
+            EmptyPort.polls += 1
+            if not OnePort.sent:
+                OnePort.sent = True
+                return iter(["hello"])
+            return iter(())
+
+    m = midi_io.MidiIn(got.append)
+    m.port = OnePort()
+    worker = threading.Thread(target=m._loop, daemon=True)
+    worker.start()
+    time.sleep(0.25)
+    m._stop = True
+    worker.join(1.0)
+    assert not worker.is_alive()
+    assert got == ["hello"], "messages still arrive"
+    assert EmptyPort.polls < 1000, f"{EmptyPort.polls} polls in 0.25 s with nothing coming in"
+
+
+def test_session_save_cannot_damage_the_file_it_replaces():
+    import json
+    import os
+    import tempfile
+    from synthet import storage
+    folder = tempfile.mkdtemp()
+    path = os.path.join(folder, "session.json")
+    storage.save_session(path, {"good": 1})
+
+    # Something in the data cannot be written as JSON.
+    try:
+        storage.save_session(path, {"a": 1, "bad": object()})
+    except Exception:
+        pass
+    else:
+        raise AssertionError("unwritable data should raise")
+    assert json.load(open(path, encoding="utf-8")) == {"good": 1}
+
+    # The disk fails part way through the write.
+    real_replace = os.replace
+
+    def fail(src, dst):
+        raise OSError("disk full")
+
+    os.replace = fail
+    try:
+        storage.save_session(path, {"new": 2})
+    except OSError:
+        pass
+    else:
+        raise AssertionError("a failed write should raise")
+    finally:
+        os.replace = real_replace
+    assert json.load(open(path, encoding="utf-8")) == {"good": 1}
+    assert os.listdir(folder) == ["session.json"], "no half-written file left behind"
+
+    storage.save_session(path, {"new": 2})       # and a good save still replaces it
+    assert storage.load_session(path) == {"new": 2}
+
+
 def test_take_survives_a_failed_save():
     """Whatever makes the write fail, the audio is kept until one succeeds."""
     import os

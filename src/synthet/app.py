@@ -49,6 +49,36 @@ def _new_take_path():
     return os.path.join(recordings_dir(), time.strftime("take-%Y%m%d-%H%M%S.wav"))
 
 
+def _claim(path):
+    """A file name for a new take that nothing else has. The name is the time
+    to the second, so two takes can ask for the same one (stopped within a
+    second, or from two open copies of the app): the later one gets "-2",
+    "-3"... The file is created empty here, which is what holds the name."""
+    root, ext = os.path.splitext(path)
+    n = 1
+    while True:
+        candidate = path if n == 1 else f"{root}-{n}{ext}"
+        if os.path.isdir(candidate):
+            return candidate            # not a place for a file: let the save say so
+        try:
+            os.makedirs(os.path.dirname(candidate) or ".", exist_ok=True)
+            os.close(os.open(candidate, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+            return candidate
+        except FileExistsError:
+            n += 1
+        except OSError:
+            return candidate            # cannot create it here: the save will report why
+
+
+def _drop_if_empty(path):
+    """Remove the empty file `_claim` made, after a save to it failed."""
+    try:
+        if os.path.isfile(path) and os.path.getsize(path) == 0:
+            os.remove(path)
+    except OSError:
+        pass
+
+
 VOLUME_KEY = "audio/master_percent"
 KEYS_KEY = "controls/keys"
 # (setting, the panel it belongs to, the panel's attribute)
@@ -125,8 +155,12 @@ class Main(QtWidgets.QMainWindow):
         self.midi = MidiIn(self._on_midi)
         opened = self.midi.open()
         ports = MidiIn.available()
-        self.controls.status.setText(
-            f"MIDI: {ports[0]}" if opened and ports else "MIDI: none")
+        if opened and ports:
+            self.controls.status.setText(f"MIDI: {ports[0]}")
+        elif self.midi.error:
+            self.controls.status.setText(f"MIDI: could not open {self.midi.error}")
+        else:
+            self.controls.status.setText("MIDI: none")
 
         # No audio output: the app is still usable to look around, but there
         # is no sound and nothing drives the playhead, so say so plainly.
@@ -166,6 +200,10 @@ class Main(QtWidgets.QMainWindow):
     # -- transport --------------------------------------------------------
     def _on_record(self, rec: bool):
         if rec:
+            # A take whose save failed earlier is still held: try once more to
+            # save it before a new recording takes its place.
+            if self.engine.has_take():
+                self._save_take(_new_take_path())
             self.engine.start_record()
         else:
             self.engine.stop_record()
@@ -174,21 +212,26 @@ class Main(QtWidgets.QMainWindow):
     def _save_take(self, path):
         """Write the take, and do not lose it if that fails: the engine keeps
         the audio until a write succeeds, and the player is asked for another
-        place to put it."""
+        place to put it. Returns True once it is saved."""
+        if not self.engine.has_take():
+            self.controls.status.setText("Nothing recorded")
+            return False
+        path = _claim(path)             # never onto another take's file
         while True:
             try:
-                ok = self.engine.render_wav(path)
+                self.engine.render_wav(path)
             except Exception as exc:    # the folder, the disk, libsndfile: anything
+                _drop_if_empty(path)
                 path = self._ask_take_path(path, exc)
                 if not path:
                     self.controls.status.setText(
-                        f"Take not saved ({exc}). It is kept until you record again.")
-                    return
+                        f"Take not saved ({exc}). Press Rec to try saving it again.")
+                    return False
                 if not os.path.splitext(path)[1]:
                     path += ".wav"
                 continue
-            self.controls.status.setText(f"Saved {path}" if ok else "Nothing recorded")
-            return
+            self.controls.status.setText(f"Saved {path}")
+            return True
 
     def _ask_take_path(self, failed_path, error):
         """Saving to `failed_path` did not work: ask where to put the take
@@ -305,29 +348,62 @@ class Main(QtWidgets.QMainWindow):
             self.router.cycle_mode()
 
     # -- session persistence ---------------------------------------------
+    def _warn(self, title, text):
+        """Tell the player something went wrong (a dialog; tests replace it)."""
+        QtWidgets.QMessageBox.warning(self, title, text)
+
     def _on_save(self):
         path, _ = QtWidgets.QFileDialog.getSaveFileName(
             self, "Save session", "session.json", "JSON (*.json)")
         if path:
+            self._save_session_to(path)
+
+    def _save_session_to(self, path):
+        try:
             storage.save_session(path, storage.session_dict(self.router, self.engine))
-            self.controls.status.setText(f"Saved {path.split('/')[-1]}")
+        except Exception as exc:
+            self.controls.status.setText("Session not saved")
+            self._warn("Could not save the session",
+                       f"{path}\n\n{exc}\n\nNothing was changed on disk.")
+            return False
+        self.controls.status.setText(f"Saved {os.path.basename(path)}")
+        return True
 
     def _on_load(self):
         path, _ = QtWidgets.QFileDialog.getOpenFileName(
             self, "Load session", "", "JSON (*.json)")
         if path:
+            self._load_session_from(path)
+
+    def _load_session_from(self, path):
+        # Read and check the whole file before anything is changed, so a
+        # broken one cannot leave half a session applied.
+        try:
             data = storage.load_session(path)
-            storage.apply_session(data, self.router, self.engine)
-            self.controls.set_synth_display(self.engine.synth_name)
-            self.controls.set_warble_display(self.engine.warble_on)
-            self.controls.set_snap_display(self.router.snap)
-            self._show_synth_options()
-            self.envelope.clear_history()      # those edits were to the old session
-            if self.fx_panel is not None:
-                self.fx_panel.refresh()
-            self.controls.status.setText(f"Loaded {path.split('/')[-1]}")
+            if not isinstance(data, dict):
+                raise ValueError("this is not a synthet-adc session")
+        except Exception as exc:
+            self.controls.status.setText("Session not loaded")
+            self._warn("Could not load the session", f"{path}\n\n{exc}")
+            return False
+        storage.apply_session(data, self.router, self.engine)
+        self.controls.set_synth_display(self.engine.synth_name)
+        self.controls.set_warble_display(self.engine.warble_on)
+        self.controls.set_snap_display(self.router.snap)
+        self._show_synth_options()
+        self.envelope.clear_history()      # those edits were to the old session
+        if self.fx_panel is not None:
+            self.fx_panel.refresh()
+        self.controls.status.setText(f"Loaded {os.path.basename(path)}")
+        return True
 
     def closeEvent(self, ev):
+        # A recording in progress, or a take still waiting to be saved, is
+        # written before the audio is shut down: closing must not lose it.
+        if self.engine.recording:
+            self.engine.stop_record()
+        if self.engine.has_take():
+            self._save_take(_new_take_path())
         self.midi.close()
         self.engine.close()
         return super().closeEvent(ev)

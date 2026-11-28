@@ -5,11 +5,30 @@ A session captures the current input mode, the string tuning, and every drawn
 automation lane so a performance patch can be recalled.
 """
 import json
+import os
+import tempfile
 
 
 def save_session(path, data):
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2)
+    """Write a session so that a failure cannot damage a file already there.
+
+    The JSON is produced in full first (so data that cannot be written fails
+    before any file is touched), written to a new file beside the destination,
+    and only then moved over it in one step. Any error is raised, with the
+    old file as it was and nothing half-written left behind."""
+    text = json.dumps(data, indent=2)
+    folder = os.path.dirname(os.path.abspath(path))
+    handle, temp = tempfile.mkstemp(prefix=".synthet-", suffix=".tmp", dir=folder)
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(temp, path)
+    except BaseException:
+        try:
+            os.remove(temp)
+        except OSError:
+            pass
+        raise
 
 
 def load_session(path):
