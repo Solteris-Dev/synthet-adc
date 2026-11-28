@@ -4,7 +4,12 @@ name: Windows build
 #
 # - Run it by hand ("Run workflow") to get both files as a workflow artifact
 #   without publishing anything.
-# - When a GitHub Release is published, the same two files are attached to it.
+# - When a version tag (v0.3.0, v0.3.0b1) is pushed, the same two files are put
+#   on a DRAFT release for that tag. A person then reads the draft, writes its
+#   notes and publishes it. The files have to be there first: this repository's
+#   releases are immutable once published, so a published release can never be
+#   given files, and its tag can never be used again. (That is why nothing here
+#   runs on "release published": it would come too late.)
 # - On pull requests that touch the app or the packaging, it builds and
 #   self-tests only. The app's own code is on the list because the exe is
 #   built from it: a change there can break the frozen build (a module the
@@ -14,8 +19,8 @@ name: Windows build
 
 on:
   workflow_dispatch:
-  release:
-    types: [published]
+  push:
+    tags: ['v*']
   pull_request:
     paths:
       - src/**
@@ -33,7 +38,7 @@ jobs:
     name: Build exe + installer
     runs-on: windows-latest
     permissions:
-      contents: write        # attach the files to the release
+      contents: write        # put the files on the draft release
     steps:
       - uses: actions/checkout@v4
 
@@ -53,9 +58,9 @@ jobs:
           $v = python -c "import synthet; print(synthet.__version__)"
           "version=$v" >> $env:GITHUB_OUTPUT
           # The file names carry this version, so a release tag must match it.
-          $tag = '${{ github.event.release.tag_name }}'
-          if ('${{ github.event_name }}' -eq 'release' -and $tag -ne "v$v") {
-            throw "Release tag '$tag' does not match the package version 'v$v'. Bump the version in pyproject.toml and src/synthet/__init__.py, or retag."
+          $tag = '${{ github.ref_name }}'
+          if ('${{ github.ref_type }}' -eq 'tag' -and $tag -ne "v$v") {
+            throw "Tag '$tag' does not match the package version 'v$v'. Bump the version in pyproject.toml and src/synthet/__init__.py, or retag."
           }
 
       - name: Build app folder
@@ -104,11 +109,35 @@ jobs:
             dist/synthet-adc-*-windows-setup.exe
           if-no-files-found: error
 
-      - name: Attach to the release
-        if: github.event_name == 'release'
+      # Only for a pushed version tag. See the top of this file for why the
+      # files go on a draft and are never added to a published release.
+      - name: Put the files on a draft release
+        if: github.event_name == 'push' && github.ref_type == 'tag'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $files = Get-ChildItem dist -File | Where-Object { $_.Name -like 'synthet-adc-*-windows-*' }
-          gh release upload "${{ github.event.release.tag_name }}" @($files.FullName) --clobber
+          $tag = '${{ github.ref_name }}'
+          $v = '${{ steps.ver.outputs.version }}'
+          $files = @(Get-ChildItem dist -File | Where-Object { $_.Name -like 'synthet-adc-*-windows-*' } | ForEach-Object FullName)
+          if ($files.Count -ne 2) { throw "expected the zip and the installer, found $($files.Count) file(s)" }
+          # Drafts are in this list too. (Listed, not looked up by tag: a
+          # look-up that finds nothing is an error, and this must tell
+          # "no release yet" apart from "could not ask".)
+          $releases = gh release list --limit 100 --json 'tagName,isDraft' | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { throw "could not list the releases (exit code $LASTEXITCODE)" }
+          $mine = @($releases | Where-Object { $_.tagName -eq $tag })
+          if ($mine.Count -eq 0) {
+            # No release for this tag yet: make the draft. A beta, alpha or
+            # release candidate (0.3.0b1) is marked as a pre-release from the
+            # start, so that publishing it cannot make it the "latest".
+            $flags = @('--draft', '--verify-tag', '--title', "synthet-adc $tag",
+                       '--notes', 'Draft made by the Windows build. Write the notes before publishing.')
+            if ($v -match '(a|b|rc)\d+$') { $flags += '--prerelease' }
+            gh release create $tag @flags @files
+          } elseif ($mine[0].isDraft) {
+            gh release upload $tag @files --clobber
+          } else {
+            throw "Release $tag is already published, and a published release cannot be given files. Use a new version number."
+          }
+          if ($LASTEXITCODE -ne 0) { throw "could not put the files on the draft release (exit code $LASTEXITCODE)" }

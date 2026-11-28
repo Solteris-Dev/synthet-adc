@@ -29,7 +29,7 @@ Three pillars:
 synthet-adc's code is **substantially AI-generated** — mostly-to-entirely, by design and
 out in the open; we'd rather say so than pretend otherwise. The author mostly worked with Claude models/GPT-5.6/Gemini/Cursor models.
 We stand behind it and test
-what matters (81 headless tests, bit-exact DSP equivalence checks, a human in the loop),
+what matters (82 headless tests, bit-exact DSP equivalence checks, a human in the loop),
 and we treat AI-written code as first-class — but it is provided **as-is, with no
 guarantees** (see [`LICENSE`](LICENSE) and [`SECURITY.md`](SECURITY.md)). Run it at your
 own risk, and if something's off, [open an issue](../../issues/new/choose). 
@@ -145,7 +145,7 @@ window uses it yet.)
 
 ```bash
 python examples/render_demo.py        # renders a ~30 s audio tour to a WAV
-python tests/test_core.py             # 69 headless self-tests (no pytest needed)
+python tests/test_core.py             # 70 headless self-tests (no pytest needed)
 python tests/test_gui.py              # 12 more: the whole window, built off-screen
 ```
 
@@ -344,7 +344,7 @@ out of audio this run, and names the sound system in use and its delay.
 | `src/synthet/midi_io.py` / `storage.py` | optional MIDI; JSON sessions, checked when loaded |
 | `packaging/windows/` | the Windows download: PyInstaller spec, a launcher with a self-test, the Inno Setup installer |
 | `run.py` · `requirements.txt` · `pyproject.toml` | launch from source · deps · package/install config |
-| `tests/` | 81 headless tests, incl. **bit-exact** equivalence of both banks' chunk-vectorised loops against naive per-sample references, and the effects' block versions against per-sample ones |
+| `tests/` | 82 headless tests, incl. **bit-exact** equivalence of both banks' chunk-vectorised loops against naive per-sample references, and the effects' block versions against per-sample ones |
 | `examples/render_demo.py` | offline audio tour, no device needed |
 | `examples/defaults_from_session.py` | turns a saved session into built-in defaults for the synths |
 

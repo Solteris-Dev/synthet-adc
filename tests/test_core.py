@@ -3000,6 +3000,29 @@ def test_the_version_is_the_same_everywhere():
     assert re.fullmatch(r"\d+\.\d+\.\d+((a|b|rc)\d+)?", synthet.__version__), synthet.__version__
 
 
+def test_the_windows_build_fills_a_draft_before_anything_is_published():
+    """This repository's releases are immutable: once one is published, no
+    file can be added to it and its tag can never be used again. The first
+    release made here was published first and built afterwards, so it has no
+    downloads and never will. The build therefore runs when a version tag is
+    pushed and puts its files on a draft, which a person publishes; it must
+    not wait for "release published", which is always too late."""
+    import os
+    here = os.path.dirname(os.path.abspath(__file__))
+    path = os.path.join(here, os.pardir, ".github", "workflows", "windows-build.yml")
+    if not os.path.exists(path):                 # running from an installed copy
+        return
+    with open(path, encoding="utf-8") as f:
+        lines = [line.split("#")[0].rstrip() for line in f]      # comments aside
+    text = "\n".join(lines)
+    triggers = text[text.index("\non:"):text.index("\npermissions:")]
+    assert "release" not in triggers, "the build must not wait for a published release"
+    assert "tags:" in triggers and "push:" in triggers, "a pushed version tag starts the build"
+    assert "gh release create" in text and "--draft" in text, "the files go on a draft"
+    # Nothing in the workflow publishes: that step is a person's.
+    assert "--draft=false" not in text
+
+
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for fn in fns:
