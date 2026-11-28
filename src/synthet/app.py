@@ -183,6 +183,13 @@ class Main(QtWidgets.QMainWindow):
 
         self._load_view()
 
+        # The audio thread carries on after a block it could not make, so it
+        # cannot say anything itself; look once a second and report it.
+        self._faults_seen = 0
+        self._audio_watch = QtCore.QTimer(self)
+        self._audio_watch.timeout.connect(self._check_audio)
+        self._audio_watch.start(1000)
+
         # The engine starts at the low default volume; a level the player
         # chose on an earlier run replaces it.
         if self.prefs is not None:
@@ -195,6 +202,16 @@ class Main(QtWidgets.QMainWindow):
                 self.controls.set_volume_display(saved)
 
         self.surface.setFocus()
+
+    def _check_audio(self):
+        """Report a block the audio thread could not make (the sound card got
+        silence for it and the sound goes on; see AudioEngine._stream_callback).
+        Said once for each new fault, with the running count."""
+        faults = self.engine.faults
+        if faults != self._faults_seen:
+            self._faults_seen = faults
+            self.controls.status.setText(
+                f"Audio error ({faults} this run): {self.engine.last_fault}")
 
     def _on_volume(self, percent: int):
         self.engine.set_master(percent)

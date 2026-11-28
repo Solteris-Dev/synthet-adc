@@ -1094,11 +1094,34 @@ def test_keys_always_reach_the_instrument():
             assert win.focusWidget() is win.surface, f"{control.text()} took the keyboard"
         assert not win.engine.muted
 
-        # Pick a mode from the list, and its keys play at once.
-        win.controls.mode.setCurrentIndex(win.controls.mode.findData("MOUSE_PITCH"))
-        assert win.router.mode.name == "MOUSE_PITCH"
+        # Pick a mode from the list, the way a player does (click it, choose,
+        # the list closes), and that mode's keys play at once.
+        combo = win.controls.mode
+
+        def pick_mode(name):
+            QTest.mouseClick(combo, QtCore.Qt.LeftButton)      # the list drops down
+            qapp.processEvents()
+            view = combo.view()
+            assert view.isVisible(), "the mode list did not open"
+            view.setCurrentIndex(combo.model().index(combo.findData(name), 0))
+            QTest.keyClick(view, QtCore.Qt.Key_Return)         # choose; the list closes
+            qapp.processEvents()
+            assert not view.isVisible() and win.router.mode.name == name
+
+        pick_mode("MOUSE_PITCH")
+        assert win.focusWidget() is win.surface, "the mode list kept the keyboard"
         QTest.keyClick(win.focusWidget(), QtCore.Qt.Key_1)
         assert plucked == [0]
+        # The same steps with the list allowed to take the keyboard, as it
+        # was before, do lose it: so the check above can tell the difference.
+        combo.setFocusPolicy(QtCore.Qt.StrongFocus)
+        pick_mode("MOUSE_STRUM"); pick_mode("MOUSE_PITCH")
+        assert win.focusWidget() is combo
+        QTest.keyClick(win.focusWidget(), QtCore.Qt.Key_1)
+        assert plucked == [0], "with the keyboard on the list, 1 should not have plucked"
+        combo.setFocusPolicy(QtCore.Qt.NoFocus)
+        win.surface.setFocus()
+        assert win.router.mode.name == "MOUSE_PITCH"
         # Space strums; it does not press the button that was clicked last.
         plucked.clear()
         QTest.keyClick(win.focusWidget(), QtCore.Qt.Key_Space)
@@ -1148,6 +1171,18 @@ def test_keys_always_reach_the_instrument():
             qapp.processEvents()
         assert where == [True] and win.router.mode.name == "DUAL_ANALOG"
         assert win.controls.mode.currentData() == "DUAL_ANALOG"
+
+        # A block the audio thread could not make costs that block only, so
+        # nothing would be heard of it: the status line says it happened.
+        win._check_audio()
+        assert "Audio error" not in win.controls.status.full_text
+        win.engine.faults, win.engine.last_fault = 3, "ValueError: a voice went wrong"
+        win._check_audio()
+        assert "Audio error" in win.controls.status.full_text
+        assert "a voice went wrong" in win.controls.status.full_text
+        win.controls.status.setText("")
+        win._check_audio()                                # said once per new fault
+        assert win.controls.status.full_text == ""
         win.close()
     finally:
         sd.OutputStream = orig
