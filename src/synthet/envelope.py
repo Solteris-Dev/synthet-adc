@@ -13,24 +13,45 @@ class Curve:
     """A time -> value curve with linear segments. Times in seconds, values 0..1."""
 
     def __init__(self, default=0.5):
-        self.t = []
-        self.v = []
+        # (times, values) as one pair of tuples. Every edit builds a new pair
+        # and swaps it in whole: the audio thread samples the curve while the
+        # GUI edits it, and must never see times and values of different
+        # lengths (an edit in place could show it exactly that).
+        self._pts = ((), ())
         self.default = float(default)
 
+    @property
+    def t(self):
+        return self._pts[0]
+
+    @property
+    def v(self):
+        return self._pts[1]
+
+    def points(self):
+        """The breakpoints as a list of (time, value)."""
+        t, v = self._pts
+        return list(zip(t, v))
+
+    def set_points(self, points):
+        """Replace every breakpoint at once (undo, moving the whole curve)."""
+        pts = sorted((max(0.0, float(t)), max(0.0, min(1.0, float(v))))
+                     for t, v in points)
+        self._pts = (tuple(p[0] for p in pts), tuple(p[1] for p in pts))
+
     def clear(self):
-        self.t.clear()
-        self.v.clear()
+        self._pts = ((), ())
 
     def add_point(self, t, v):
         t = max(0.0, float(t))
         v = max(0.0, min(1.0, float(v)))
-        i = bisect.bisect_left(self.t, t)
+        ts, vs = self._pts
+        i = bisect.bisect_left(ts, t)
         # Replace a point at (nearly) the same time instead of stacking them.
-        if i < len(self.t) and abs(self.t[i] - t) < 1e-4:
-            self.v[i] = v
+        if i < len(ts) and abs(ts[i] - t) < 1e-4:
+            self._pts = (ts, vs[:i] + (v,) + vs[i + 1:])
         else:
-            self.t.insert(i, t)
-            self.v.insert(i, v)
+            self._pts = (ts[:i] + (t,) + ts[i:], vs[:i] + (v,) + vs[i:])
 
     def remove_range(self, t0, t1):
         """Delete breakpoints strictly inside (t0, t1). Used by the editor to
@@ -38,25 +59,26 @@ class Curve:
         added, so dragging follows the cursor instead of tangling old points."""
         if t1 < t0:
             t0, t1 = t1, t0
-        kept = [(t, v) for t, v in zip(self.t, self.v) if not (t0 < t < t1)]
-        self.t = [t for t, _ in kept]
-        self.v = [v for _, v in kept]
+        ts, vs = self._pts
+        kept = [(t, v) for t, v in zip(ts, vs) if not (t0 < t < t1)]
+        self._pts = (tuple(t for t, _ in kept), tuple(v for _, v in kept))
 
     def sample(self, t):
-        if not self.t:
+        ts, vs = self._pts              # one read: a consistent pair
+        if not ts:
             return self.default
-        if t <= self.t[0]:
-            return self.v[0]
-        if t >= self.t[-1]:
-            return self.v[-1]
-        i = bisect.bisect_right(self.t, t) - 1
-        t0, v0 = self.t[i], self.v[i]
-        t1, v1 = self.t[i + 1], self.v[i + 1]
+        if t <= ts[0]:
+            return vs[0]
+        if t >= ts[-1]:
+            return vs[-1]
+        i = bisect.bisect_right(ts, t) - 1
+        t0, v0 = ts[i], vs[i]
+        t1, v1 = ts[i + 1], vs[i + 1]
         k = (t - t0) / max(1e-6, (t1 - t0))
         return v0 + k * (v1 - v0)
 
     def to_dict(self):
-        return {"points": list(zip(self.t, self.v)), "default": self.default}
+        return {"points": self.points(), "default": self.default}
 
     def load_dict(self, d):
         self.clear()
@@ -69,10 +91,8 @@ class Automation:
     """Named automation lanes sharing one looping playhead.
 
     The engine advances `playhead` in its audio callback and reads each lane
-    with `sample()`; the GUI edits the same `Curve` objects. Editing a Python
-    list while the audio thread reads it is benign here (append/replace of
-    floats) and mirrors the reference's simple approach — good enough for a
-    single-user instrument, and easy to snapshot later if needed.
+    with `sample()`; the GUI edits the same `Curve` objects. That is safe
+    because a `Curve` swaps its points in whole on every edit (see `Curve`).
     """
 
     def __init__(self, seconds=8.0, lanes=("gain", "brightness", "reverb")):

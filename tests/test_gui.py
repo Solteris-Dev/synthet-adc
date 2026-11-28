@@ -65,13 +65,29 @@ def test_app_constructs_and_wires():
             QtCore.QEvent.KeyPress, QtCore.Qt.Key_A, QtCore.Qt.NoModifier, "a"))
         win.engine._callback(out, 256, None, None)
 
-        # Lane combo includes the new lanes
-        lanes = [win.controls.lane.itemText(i)
-                 for i in range(win.controls.lane.count())]
-        assert "bits" in lanes and "sustain" in lanes
+        # Lane buttons in the strip above the envelopes: one per lane, and
+        # picking one switches the lane the editor works on.
+        from synthet.surfaces import LANE_NAMES
+        assert tuple(win.fxbar.lanes) == LANE_NAMES
+        assert "bits" in LANE_NAMES and "sustain" in LANE_NAMES
+        assert win.fxbar.lane() == win.envelope.active_lane == "gain"
+        win.fxbar.lanes["reverb"].click()
+        assert win.envelope.active_lane == "reverb" and win.fxbar.lane() == "reverb"
+        win.fxbar.lanes["gain"].click()
+        assert all(b.focusPolicy() == QtCore.Qt.NoFocus for b in win.fxbar.lanes.values())
+        assert win.fxbar.wrap.minimumSize().width() < win.fxbar.wrap.sizeHint().width()
+        # A lane the bank ignores is greyed and says so: strings have no bit depth.
+        assert "bits" not in win.fxbar._idle             # bitstring uses it
+        win.controls.synth.setCurrentIndex(win.controls.synth.findText("strings"))
+        assert "bits" in win.fxbar._idle
+        assert "Does nothing" in win.fxbar.lanes["bits"].toolTip()
+        win.controls.synth.setCurrentIndex(win.controls.synth.findText("bitstring"))
+        win.engine._callback(out, 256, None, None)
+        assert "bits" not in win.fxbar._idle
+        assert "Does nothing" not in win.fxbar.lanes["bits"].toolTip()
 
-        # Transport
-        win.controls.playToggled.emit(True)
+        # Transport: Play loops the envelopes, and lives beside them
+        win.fxbar.btnPlay.setChecked(True)
         assert win.engine.automation.playing is True
         win._on_record(True)
         assert win.engine.recording is True
@@ -118,7 +134,7 @@ def test_app_constructs_and_wires():
         # Reverb panel: opens without blocking, and its controls drive the engine.
         from synthet.fx_panel import ReverbPanel, from_slider, to_slider
         from synthet import reverb as reverb_fx
-        win.controls.btnFx.click()
+        win.fxbar.btnFx.click()
         panel = win.fx_panel
         assert isinstance(panel, ReverbPanel) and not panel.isModal()
         for name, (default, lo, hi, *_rest) in reverb_fx.PARAMS.items():
@@ -296,6 +312,117 @@ def test_app_constructs_and_wires():
         win.engine._callback(out, 256, None, None)
         assert win.engine.tuning[0] == PRESETS["Drop D (DADGBE)"][0] + 1
         assert tdlg.preset.currentText() == "Custom"  # no longer a named preset
+
+        # --- envelope editing: draw, move, reset, undo and redo -----------
+        ed = win.envelope
+        win.fxbar.lanes["reverb"].click()
+        lane = win.engine.automation.lane("reverb")
+        ed.reset_lane("reverb")
+        ed.clear_history()
+        w, h = ed.width(), ed.height()
+        left, right = QtCore.Qt.LeftButton, QtCore.Qt.RightButton
+
+        def press(fx, fy, b):
+            ed.mousePressEvent(QtGui.QMouseEvent(
+                QtCore.QEvent.MouseButtonPress, QtCore.QPointF(fx * w, fy * h),
+                b, b, QtCore.Qt.NoModifier))
+
+        def drag(fx, fy, b):
+            ed.mouseMoveEvent(QtGui.QMouseEvent(
+                QtCore.QEvent.MouseMove, QtCore.QPointF(fx * w, fy * h),
+                QtCore.Qt.NoButton, b, QtCore.Qt.NoModifier))
+
+        def release(fx, fy, b):
+            ed.mouseReleaseEvent(QtGui.QMouseEvent(
+                QtCore.QEvent.MouseButtonRelease, QtCore.QPointF(fx * w, fy * h),
+                b, QtCore.Qt.NoButton, QtCore.Qt.NoModifier))
+
+        def same(a, b):
+            return len(a) == len(b) and all(
+                abs(p[0] - q[0]) < 1e-9 and abs(p[1] - q[1]) < 1e-9 for p, q in zip(a, b))
+
+        def shape(points):                           # the curve without its height
+            return [round(v - points[0][1], 9) for _t, v in points]
+
+        # Left-drag draws a ramp.
+        press(0.2, 0.8, left); drag(0.5, 0.5, left); drag(0.8, 0.3, left)
+        release(0.8, 0.3, left)
+        drawn = lane.points()
+        assert len(drawn) == 3 and drawn[0][1] < drawn[-1][1]
+
+        # Holding the right button and dragging moves the whole curve.
+        press(0.5, 0.5, right)
+        drag(0.5, 0.4, right)                        # up by a tenth of the height
+        moved = lane.points()
+        assert shape(moved) == shape(drawn)
+        assert abs((moved[0][1] - drawn[0][1]) - 0.1) < 1e-9
+        # Far past the top: it stops when its highest point meets the edge,
+        # and the shape is untouched.
+        drag(0.5, -6.0, right)
+        top = lane.points()
+        assert abs(max(v for _t, v in top) - 1.0) < 1e-9 and shape(top) == shape(drawn)
+        drag(0.5, 9.0, right)                        # and likewise at the bottom
+        bottom = lane.points()
+        assert abs(min(v for _t, v in bottom)) < 1e-9 and shape(bottom) == shape(drawn)
+        drag(0.5, 0.5, right)                        # back where the drag began
+        assert same(lane.points(), drawn), "dragging back must give the same curve"
+        drag(0.5, 0.4, right)
+        release(0.5, 0.4, right)
+        assert same(lane.points(), moved)
+
+        # Undo steps back one whole gesture at a time, redo forward again.
+        assert ed.undo() == "reverb" and same(lane.points(), drawn)
+        assert ed.undo() == "reverb" and lane.points() == []
+        assert ed.undo() is None
+        assert ed.redo() == "reverb" and same(lane.points(), drawn)
+        assert ed.redo() == "reverb" and same(lane.points(), moved)
+        assert ed.redo() is None
+
+        # A right-click that does not travel resets the lane to the bank's
+        # default, and that too can be undone.
+        win.engine.set_lane_rest("reverb", 0.9)      # as if the Amount slider had moved
+        press(0.3, 0.3, right); drag(0.3, 0.3 + 1.0 / h, right)   # a 1-pixel wobble
+        release(0.3, 0.3 + 1.0 / h, right)
+        assert lane.points() == []
+        assert lane.default == win.engine.lane_default("reverb") != 0.9
+        assert ed.undo() == "reverb" and same(lane.points(), moved) and lane.default == 0.9
+        assert ed.redo() == "reverb" and lane.points() == []
+
+        # With nothing drawn, a right-drag moves the lane's resting value.
+        rest = lane.default
+        press(0.5, 0.5, right); drag(0.5, 0.3, right); release(0.5, 0.3, right)
+        assert lane.points() == [] and abs(lane.default - (rest + 0.2)) < 1e-9
+        win.engine._callback(out, 256, None, None)
+        assert abs(win.engine.param_targets["reverb"] - (rest + 0.2)) < 1e-9
+        assert ed.undo() == "reverb" and abs(lane.default - rest) < 1e-9
+
+        # The window's shortcuts report what they did.
+        win._on_redo()
+        assert win.controls.status.full_text == "Redo: reverb envelope"
+        win._on_undo()
+        assert win.controls.status.full_text == "Undo: reverb envelope"
+
+        # Undo and redo while Play is on: the audio thread keeps sampling
+        # the lane as it changes under it.
+        win.fxbar.btnPlay.setChecked(True)
+        undone = redone = 0
+        while ed.undo() is not None:
+            undone += 1
+            win.engine._callback(out, 256, None, None)
+        assert undone >= 3 and lane.points() == []
+        while ed.redo() is not None:
+            redone += 1
+            win.engine._callback(out, 256, None, None)
+        # at least everything just undone comes back (plus what was already
+        # waiting to be redone)
+        assert redone >= undone and np.all(np.isfinite(out))
+        win.fxbar.btnPlay.setChecked(False)
+
+        ed.clear_history()                           # as a session load does
+        assert ed.undo() is None and ed.redo() is None
+        ed.reset_lane("reverb")
+        ed.clear_history()
+        win.fxbar.lanes["gain"].click()
 
         win.close()
     finally:

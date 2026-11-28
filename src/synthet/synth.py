@@ -137,6 +137,8 @@ class StringSynth:
     # for a real string; a little reverb suits its natural tone.
     DEFAULTS = {"gain": 0.80, "brightness": 0.60, "reverb": 0.22,
                 "bits": 0.50, "sustain": 0.55}
+    # Lanes that do nothing on this bank; the GUI greys their buttons.
+    IDLE_LANES = ("bits",)
 
     def __init__(self, samplerate=48000, n=6, tuning=None):
         self.sr = samplerate

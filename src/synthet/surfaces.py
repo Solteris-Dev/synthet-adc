@@ -24,6 +24,13 @@ LANE_COLORS = {
     "sustain": QtGui.QColor(255, 140, 190),
 }
 LANE_NAMES = tuple(LANE_COLORS)
+LANE_TIPS = {
+    "gain": "Output level of the voice bank.",
+    "brightness": "How bright each pluck is.",
+    "reverb": "How much reverb is mixed in.",
+    "bits": "Bit depth of the bitstring and koto banks.",
+    "sustain": "How long notes ring.",
+}
 
 # Rest strips. When the window fills the screen the cursor cannot leave the
 # play surface sideways, so there is no way to hover from one string to a
@@ -288,7 +295,16 @@ class PerformanceSurface(QtWidgets.QWidget):
 
 
 class EnvelopeEditor(QtWidgets.QWidget):
-    """Draw automation lanes; the engine's playhead sweeps them (Ask 2)."""
+    """Draw automation lanes; the engine's playhead sweeps them (Ask 2).
+
+    On the selected lane:
+      left-drag           draw
+      right-click         reset the lane to its default
+      right-drag          move the whole lane up or down, keeping its shape
+      undo() / redo()     step back and forward through those edits
+    """
+    MOVE_THRESHOLD = 4               # pixels a right-press must travel to be a drag
+    HISTORY = 200                    # edits kept for undo
 
     def __init__(self, engine, parent=None):
         super().__init__(parent)
@@ -296,6 +312,8 @@ class EnvelopeEditor(QtWidgets.QWidget):
         self.automation = engine.automation
         self.active_lane = "gain"
         self._stroke_t = None            # last painted time within the drag
+        self._grab = None                # a right-press in progress, see mousePressEvent
+        self._undo, self._redo = [], []  # lane states: (name, points, default)
         self.setMinimumHeight(100)
         self.setMouseTracking(True)
         self.timer = QtCore.QTimer(self)
@@ -318,19 +336,98 @@ class EnvelopeEditor(QtWidgets.QWidget):
         lane.add_point(t, v)
         self._stroke_t = t
 
+    # -- undo / redo ------------------------------------------------------
+    def _state(self, name):
+        lane = self.automation.lane(name)
+        return (name, lane.points(), lane.default)
+
+    def _apply(self, state):
+        name, points, default = state
+        self.automation.lane(name).set_points(points)
+        self.engine.set_lane_rest(name, default)
+
+    def _remember(self, name):
+        """Call once at the start of an edit, before anything changes."""
+        self._undo.append(self._state(name))
+        del self._undo[:-self.HISTORY]
+        self._redo.clear()
+
+    def undo(self):
+        """Take back the last edit. Returns the lane's name, or None when
+        there is nothing to undo."""
+        if not self._undo:
+            return None
+        state = self._undo.pop()
+        self._redo.append(self._state(state[0]))
+        self._apply(state)
+        return state[0]
+
+    def redo(self):
+        if not self._redo:
+            return None
+        state = self._redo.pop()
+        self._undo.append(self._state(state[0]))
+        self._apply(state)
+        return state[0]
+
+    def clear_history(self):
+        """Forget the edits (a session was loaded: they no longer apply)."""
+        self._undo.clear()
+        self._redo.clear()
+
+    # -- whole-lane edits -------------------------------------------------
+    def reset_lane(self, name=None):
+        """Back to the default: no drawn curve, resting at the current voice
+        bank's own value for this lane."""
+        name = name or self.active_lane
+        self._remember(name)
+        self.automation.lane(name).clear()
+        self.engine.set_lane_rest(name, self.engine.lane_default(name))
+
+    def _move_lane(self, grab, dy):
+        """Shift the lane by `dy` pixels from where the drag began. The shift
+        is worked out from the lane as it was at the press, and stops when
+        the curve's top or bottom meets the edge, so the shape is never
+        squashed and dragging back gives the same curve again."""
+        name, points, default = grab["state"]
+        dv = -dy / max(1, self.height())
+        if points:
+            values = [v for _t, v in points]
+            dv = min(1.0 - max(values), max(-min(values), dv))
+            self.automation.lane(name).set_points([(t, v + dv) for t, v in points])
+        else:                            # nothing drawn: move the resting value
+            self.engine.set_lane_rest(name, default + dv)
+
+    # -- mouse ------------------------------------------------------------
     def mousePressEvent(self, ev):
         if ev.button() == QtCore.Qt.LeftButton:
+            self._remember(self.active_lane)
             self._stroke_t = None        # begin a fresh stroke
             self._edit(ev.position())
         elif ev.button() == QtCore.Qt.RightButton:
-            self.automation.lane(self.active_lane).clear()
+            # Not known yet whether this is a click (reset) or a drag (move):
+            # decided by how far it travels before the button comes up.
+            self._grab = {"y": ev.position().y(), "moved": False,
+                          "state": self._state(self.active_lane)}
 
     def mouseMoveEvent(self, ev):
         if ev.buttons() & QtCore.Qt.LeftButton:
             self._edit(ev.position())
+        elif (ev.buttons() & QtCore.Qt.RightButton) and self._grab is not None:
+            grab = self._grab
+            dy = ev.position().y() - grab["y"]
+            if not grab["moved"] and abs(dy) >= self.MOVE_THRESHOLD:
+                grab["moved"] = True
+                self._remember(grab["state"][0])
+            if grab["moved"]:
+                self._move_lane(grab, dy)
 
     def mouseReleaseEvent(self, ev):
         self._stroke_t = None
+        if ev.button() == QtCore.Qt.RightButton and self._grab is not None:
+            grab, self._grab = self._grab, None
+            if not grab["moved"]:
+                self.reset_lane(grab["state"][0])
 
     def paintEvent(self, ev):
         p = QtGui.QPainter(self)
@@ -368,7 +465,8 @@ class EnvelopeEditor(QtWidgets.QWidget):
 
         p.setPen(LANE_COLORS.get(self.active_lane, QtGui.QColor(220, 220, 220)))
         f = p.font(); f.setPointSize(9); p.setFont(f)
-        label = f"editing: {self.active_lane}  (L-drag draw · R-click clear)"
+        label = (f"editing: {self.active_lane}  (L-drag draw · R-click reset · "
+                 "R-drag move · Ctrl+Z undo)")
         # Optional per-synth readout of the value under the playhead (e.g. the
         # Bitstring shows the current bit depth on its `bits` lane).
         readout = getattr(self.engine.synth, "lane_readout", None)
@@ -493,13 +591,85 @@ def _group(*widgets):
     return box
 
 
-class ControlBar(QtWidgets.QWidget):
+def _lane_style(color, idle):
+    """Stylesheet for a lane button in its curve's colour. An idle lane (one
+    the current voice bank ignores) is greyed."""
+    c = QtGui.QColor(112, 112, 126) if idle else color
+    # Dark like the editor below, so the curve colours read as they do there.
+    return (f"QPushButton{{color:{c.name()}; background:#16161c; "
+            f"border:1px solid {c.darker(170).name()}; border-radius:3px; padding:2px 9px;}}"
+            f"QPushButton:checked{{color:#101014; background:{c.name()}; "
+            f"border-color:{c.name()};}}")
+
+
+class FxBar(QtWidgets.QWidget):
+    """The strip between the play surface and the envelope editor: what
+    shapes the sound over time. Pick the envelope lane to edit (each button
+    is the colour of its curve), loop the envelopes, open the FX panel."""
     playToggled = QtCore.Signal(bool)
+    laneChanged = QtCore.Signal(str)
+    fxRequested = QtCore.Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.btnPlay = QtWidgets.QPushButton("▶ Play")
+        self.btnPlay.setCheckable(True)
+        self.btnPlay.setToolTip("Loop the playhead over the envelopes below, "
+                                "so the drawn curves drive the sound")
+        self.btnPlay.toggled.connect(self.playToggled.emit)
+
+        self.lanes = {}                          # lane name -> its button
+        self._idle = set()
+        pick = QtWidgets.QButtonGroup(self)
+        pick.setExclusive(True)
+        for name in LANE_NAMES:
+            b = QtWidgets.QPushButton(name)
+            b.setCheckable(True)
+            b.clicked.connect(lambda _checked=False, n=name: self.laneChanged.emit(n))
+            pick.addButton(b)
+            self.lanes[name] = b
+        self.lanes[LANE_NAMES[0]].setChecked(True)
+        self.set_idle_lanes(())
+
+        self.btnFx = QtWidgets.QPushButton("FX…")
+        self.btnFx.setToolTip("Effect settings. The panel stays open while you play.")
+        self.btnFx.clicked.connect(self.fxRequested.emit)
+
+        # Clicking these must not take the keyboard away from the play surface.
+        for b in (self.btnPlay, self.btnFx, *self.lanes.values()):
+            b.setFocusPolicy(QtCore.Qt.NoFocus)
+
+        self.wrap = WrapLayout(self)
+        self.wrap.setContentsMargins(6, 2, 6, 2)
+        self.wrap.addWidget(_group(self.btnPlay))
+        self.wrap.addWidget(_group(QtWidgets.QLabel("Envelope:"), *self.lanes.values()))
+        self.wrap.addWidget(_group(self.btnFx))
+
+    def lane(self):
+        """Name of the selected lane."""
+        return next(name for name, b in self.lanes.items() if b.isChecked())
+
+    def set_lane(self, name):
+        """Show a lane as selected without emitting laneChanged."""
+        if name in self.lanes:
+            self.lanes[name].setChecked(True)
+
+    def set_idle_lanes(self, names):
+        """Grey the lanes the current voice bank ignores. They can still be
+        picked and drawn; they just do nothing on this bank."""
+        self._idle = set(names)
+        for name, b in self.lanes.items():
+            idle = name in self._idle
+            b.setStyleSheet(_lane_style(LANE_COLORS[name], idle))
+            tip = LANE_TIPS.get(name, "")
+            b.setToolTip(tip + (" Does nothing on the current synth." if idle else ""))
+
+
+class ControlBar(QtWidgets.QWidget):
     recordToggled = QtCore.Signal(bool)
     saveRequested = QtCore.Signal()
     loadRequested = QtCore.Signal()
     modeChanged = QtCore.Signal(str)            # Mode.name
-    laneChanged = QtCore.Signal(str)
     synthChanged = QtCore.Signal(str)           # voice bank name
     warbleToggled = QtCore.Signal(bool)
     muteToggled = QtCore.Signal(bool)
@@ -507,14 +677,12 @@ class ControlBar(QtWidgets.QWidget):
     snapToggled = QtCore.Signal(bool)
     settingsRequested = QtCore.Signal()
     tuningRequested = QtCore.Signal()
-    fxRequested = QtCore.Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
 
-        self.btnPlay = QtWidgets.QPushButton("▶ Play"); self.btnPlay.setCheckable(True)
         self.btnRec = QtWidgets.QPushButton("● Rec"); self.btnRec.setCheckable(True)
-        self.btnPlay.toggled.connect(self.playToggled.emit)
+        self.btnRec.setToolTip("Record what you play to a WAV in Music/synthet-adc")
         self.btnRec.toggled.connect(self.recordToggled.emit)
 
         # Emergency kill switch. Red when engaged; also bound to Esc in app.py.
@@ -556,19 +724,10 @@ class ControlBar(QtWidgets.QWidget):
                                   "chord fretting) — tune it like a guitar")
         self.btnTuning.clicked.connect(self.tuningRequested.emit)
 
-        self.btnFx = QtWidgets.QPushButton("Reverb…")
-        self.btnFx.setToolTip("Reverb settings. The panel stays open while you play.")
-        self.btnFx.clicked.connect(self.fxRequested.emit)
-
         self.snap = QtWidgets.QCheckBox("Snap")
         self.snap.setToolTip("MOUSE_PITCH: snap bends to in-tune semitones "
                              "(off = continuous / microtonal)")
         self.snap.toggled.connect(self.snapToggled.emit)
-
-        self.lane = QtWidgets.QComboBox()
-        for name in LANE_NAMES:
-            self.lane.addItem(name)
-        self.lane.currentTextChanged.connect(self.laneChanged.emit)
 
         self.btnSettings = QtWidgets.QPushButton("⚙")
         self.btnSettings.setToolTip("Settings")
@@ -589,10 +748,9 @@ class ControlBar(QtWidgets.QWidget):
         self.wrap.setContentsMargins(6, 4, 6, 4)
         label = QtWidgets.QLabel
         for group in (
-            _group(self.btnPlay, self.btnRec, self.btnMute, label("Vol:"), self.volume),
+            _group(self.btnRec, self.btnMute, label("Vol:"), self.volume),
             _group(label("Mode:"), self.mode, self.snap),
-            _group(label("Synth:"), self.synth, self.warble, self.btnTuning, self.btnFx),
-            _group(label("Envelope:"), self.lane),
+            _group(label("Synth:"), self.synth, self.warble, self.btnTuning),
             _group(self.status, self.btnSettings, self.btnSave, self.btnLoad),
         ):
             self.wrap.addWidget(group)

@@ -17,7 +17,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from .audio_engine import AudioEngine
 from .input_router import InputRouter, Mode
-from .surfaces import PerformanceSurface, EnvelopeEditor, ControlBar
+from .surfaces import PerformanceSurface, EnvelopeEditor, ControlBar, FxBar
 from .settings import SettingsDialog
 from .tuning import TuningDialog
 from .fx_panel import ReverbPanel
@@ -62,16 +62,19 @@ class Main(QtWidgets.QMainWindow):
         self.surface = PerformanceSurface(self.router, n_strings=N_STRINGS)
         self.envelope = EnvelopeEditor(self.engine)
         self.controls = ControlBar()
+        self.fxbar = FxBar()             # sits between the surface and the envelopes
 
         # Keep the ControlBar's mode combo in sync when the router changes mode
         # from anywhere (UI or MIDI).
         self.router.on_mode_change = self._on_mode_change
 
-        # ControlBar -> app.
-        self.controls.playToggled.connect(self.engine.play)
+        # ControlBar and FxBar -> app.
+        self.fxbar.playToggled.connect(self.engine.play)
+        self.fxbar.laneChanged.connect(self.envelope.set_active_lane)
+        self.fxbar.fxRequested.connect(self._on_fx)
+        self.fxbar.set_idle_lanes(self.engine.idle_lanes())
         self.controls.recordToggled.connect(self._on_record)
         self.controls.modeChanged.connect(self.router.set_mode)
-        self.controls.laneChanged.connect(self.envelope.set_active_lane)
         self.controls.synthChanged.connect(self._on_synth)
         self.controls.warbleToggled.connect(self.engine.set_warble)
         self.controls.muteToggled.connect(self._on_mute)
@@ -79,7 +82,6 @@ class Main(QtWidgets.QMainWindow):
         self.controls.snapToggled.connect(self.router.set_snap)
         self.controls.settingsRequested.connect(self._on_settings)
         self.controls.tuningRequested.connect(self._on_tuning)
-        self.controls.fxRequested.connect(self._on_fx)
         self.fx_panel = None
         self.controls.saveRequested.connect(self._on_save)
         self.controls.loadRequested.connect(self._on_load)
@@ -88,10 +90,16 @@ class Main(QtWidgets.QMainWindow):
         panic = QtGui.QShortcut(QtGui.QKeySequence(QtCore.Qt.Key_Escape), self)
         panic.activated.connect(self.controls.btnMute.toggle)
 
+        # Undo and redo for envelope edits, from anywhere in the window.
+        for keys, action in (("Ctrl+Z", self._on_undo), ("Ctrl+Shift+Z", self._on_redo),
+                             ("Ctrl+Y", self._on_redo)):
+            QtGui.QShortcut(QtGui.QKeySequence(keys), self).activated.connect(action)
+
         central = QtWidgets.QWidget()
         lay = QtWidgets.QVBoxLayout(central)
         lay.addWidget(self.controls)
         lay.addWidget(self.surface, stretch=3)
+        lay.addWidget(self.fxbar)
         lay.addWidget(self.envelope, stretch=2)
         self.setCentralWidget(central)
         # Wide enough for the control bar on one row where the screen allows;
@@ -147,7 +155,17 @@ class Main(QtWidgets.QMainWindow):
 
     def _on_synth(self, name: str):
         if self.engine.set_synth(name):
+            self.fxbar.set_idle_lanes(self.engine.idle_lanes())
             self.controls.status.setText(f"Voice bank: {name}")
+
+    # -- envelope undo ----------------------------------------------------
+    def _on_undo(self):
+        lane = self.envelope.undo()
+        self.controls.status.setText(f"Undo: {lane} envelope" if lane else "Nothing to undo")
+
+    def _on_redo(self):
+        lane = self.envelope.redo()
+        self.controls.status.setText(f"Redo: {lane} envelope" if lane else "Nothing to redo")
 
     def _on_settings(self):
         SettingsDialog(self.router, self).exec()
@@ -203,6 +221,8 @@ class Main(QtWidgets.QMainWindow):
             self.controls.set_synth_display(self.engine.synth_name)
             self.controls.set_warble_display(self.engine.warble_on)
             self.controls.set_snap_display(self.router.snap)
+            self.fxbar.set_idle_lanes(self.engine.idle_lanes())
+            self.envelope.clear_history()      # those edits were to the old session
             if self.fx_panel is not None:
                 self.fx_panel.refresh()
             self.controls.status.setText(f"Loaded {path.split('/')[-1]}")

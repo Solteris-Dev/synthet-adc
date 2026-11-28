@@ -132,6 +132,19 @@ class AudioEngine:
     def set_param(self, name, value):
         self._push("param", (str(name), float(value)))
 
+    def idle_lanes(self):
+        """Lanes that do nothing on the current voice bank (the GUI greys
+        them): the bank's own `IDLE_LANES`."""
+        return tuple(getattr(self.SYNTHS[self.synth_name], "IDLE_LANES", ()))
+
+    def lane_default(self, name):
+        """The current voice bank's own resting value for a lane."""
+        defaults = getattr(self.SYNTHS[self.synth_name], "DEFAULTS", {})
+        if name in defaults:
+            return float(defaults[name])
+        lane = self.automation.lanes.get(name)
+        return lane.default if lane is not None else 0.5
+
     def set_lane_rest(self, name, value):
         """Set a lane's resting value: what the parameter is now, and what an
         undrawn lane holds while Play is on. A drawn lane still overrides it."""

@@ -402,6 +402,52 @@ def test_envelope():
     assert abs(a2.lane("gain").sample(4.0) - 0.9) < 1e-6
 
 
+def test_curve_is_safe_to_sample_while_it_is_edited():
+    """The audio thread samples a curve while the GUI edits it. Every edit
+    must swap the points in whole, so a sampler never meets times and values
+    of different lengths (which would raise and stop the audio stream)."""
+    import threading
+    c = Curve(default=0.3)
+    assert c.sample(1.0) == 0.3 and c.points() == []
+    c.set_points([(2.0, 0.9), (0.5, 0.1), (1.0, 5.0)])     # unsorted, one out of range
+    assert c.points() == [(0.5, 0.1), (1.0, 1.0), (2.0, 0.9)]
+
+    failures = []
+    stop = threading.Event()
+
+    def sampler():
+        try:
+            while not stop.is_set():
+                for i in range(50):
+                    value = c.sample(i * 0.1)
+                    assert 0.0 <= value <= 1.0
+                t, v = c._pts
+                assert len(t) == len(v)
+        except Exception as exc:          # pragma: no cover - only on a regression
+            failures.append(exc)
+
+    worker = threading.Thread(target=sampler)
+    worker.start()
+    try:
+        rnd = np.random.RandomState(11)
+        for i in range(4000):
+            op = i % 5
+            if op == 0:
+                c.add_point(rnd.uniform(0, 5), rnd.uniform(0, 1))
+            elif op == 1:
+                c.remove_range(rnd.uniform(0, 5), rnd.uniform(0, 5))
+            elif op == 2:
+                c.set_points([(t, min(1.0, v + 0.01)) for t, v in c.points()])
+            elif op == 3 and i % 400 == 3:
+                c.clear()
+            else:
+                c.add_point(rnd.uniform(0, 5), rnd.uniform(0, 1))
+    finally:
+        stop.set()
+        worker.join()
+    assert not failures, f"sampling failed during an edit: {failures[0]!r}"
+
+
 def test_curve_remove_range_paint_semantics():
     """The editor's paint stroke clears the swept span so the curve follows
     the cursor instead of tangling with earlier points."""

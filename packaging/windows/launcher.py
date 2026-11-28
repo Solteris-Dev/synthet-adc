@@ -75,7 +75,7 @@ def _self_test(report_path):
         if win.surface.rest_width() <= 0:
             raise RuntimeError("the play surface has no rest strips")
         win.surface.rest_strips = None
-        win.controls.btnFx.click()               # the Reverb panel opens
+        win.fxbar.btnFx.click()                  # the FX panel opens
         if win.fx_panel is None or win.fx_panel.isModal():
             raise RuntimeError("the Reverb panel did not open as a side window")
         win.fx_panel.close()
