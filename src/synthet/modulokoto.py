@@ -14,7 +14,7 @@ native to chip hardware):
   clip it, it *wraps* to −max (integer overflow as a law of nature). This is
   the **burst**: a forceful pluck (velocity ≥ 2/3, where a pluck's height
   reaches the ceiling) on a string that is still ringing piles the new wave
-  on the old one and wraps the sum, and for a moment the note is a snarl of
+  on the old one and wraps the sum, and for a moment the note is a tangle of
   folded polarity flips. The moment is short and grows with the force (30 ms
   just over the threshold, 150 ms flat out); then the string is the clean
   note. Across a run of forceful plucks the folds pile on one another as
@@ -38,10 +38,11 @@ native to chip hardware):
   last value (zero-order hold). Pitch is locked to f = sr/(H·(L+0.5)) — the
   exact NES-APU period-register grid, machine temperament included — bends
   zipper in integer steps, and ZOH imaging sprinkles alias shimmer on high notes.
-* **Single-wire pickup** (off as the instrument comes; `synth.flicker = 1.0`
-  switches it on) — all six strings share one output wire; above four
-  ringing strings it time-multiplexes in ~93 Hz slots: dense chords flicker
-  into hardware arpeggios while single lines stay solid.
+* **Single-wire pickup** — all six strings share one output wire, and a
+  forceful pluck makes them take turns on it, 32 samples each: the **snarl**.
+  The chord thins into a harsh hardware arpeggio and then opens out again.
+  It answers to the force of a pluck, lasts longer the harder the pluck, and
+  never starts from soft playing, keys or clicks (see `SNARL_FROM`).
 * **The lattice remembers** (ghost memory) — cells beyond the current length
   are never erased; re-fretting longer pulls ghosts of old notes into the loop.
 
@@ -409,6 +410,25 @@ class ModuloKotoSynth:
     # out. In between it grows evenly with the force.
     BURST_SECONDS = (0.03, 0.15)
 
+    # The snarl: the strings share one pickup wire, and a forceful pluck
+    # makes them take turns on it, so that only one string is heard at a
+    # time. The sound thins and turns harsh, and then opens back into the
+    # chord. It answers to the force of a pluck and to nothing else: a pluck
+    # at SNARL_FROM or above starts it (or keeps it going), for a time that
+    # grows with the force from SNARL_SECONDS[0] at the threshold to
+    # SNARL_SECONDS[1] flat out, and it opens out over the last SNARL_FADE
+    # seconds. Softer plucks, and keys and clicks at any strength, never
+    # start it. (It used to start whenever a fifth string was ringing,
+    # however softly the notes were played, and last until strings died.)
+    #
+    # From the mouse, velocity is the strum's speed: all six strings crossed
+    # in a tenth of a second is 0.45 and in 0.15 s it is 0.30; anything
+    # slower than about 0.18 s sits at the floor, 0.25. All three numbers
+    # are first guesses, to be set by ear.
+    SNARL_FROM = 0.4
+    SNARL_SECONDS = (0.3, 2.0)
+    SNARL_FADE = 0.15
+
     def __init__(self, samplerate=48000, n=6, tuning=None):
         self.sr = samplerate
         self.n = n
@@ -424,15 +444,11 @@ class ModuloKotoSynth:
                                    #   lowering it mid-note wrap-folds the wave
         self.sustain = 0.6         # friction gate width K = 2^(2+6·s);
                                    #   s ≥ 0.995 closes the gate (immortal)
-        # Single-wire pickup depth. 0 = off, which is how the instrument
-        # comes: every string is heard all the time. At 1, once a fifth
-        # string is ringing only one string is heard at a time, in turns:
-        # the sound thins and turns harsh at that moment however softly the
-        # fifth note was played, and stays so until strings die away (the low
-        # ones ring for 10 to 20 s). Played by hand that came across as a
-        # blow-out that builds up with the number of notes, not with force;
-        # the burst (see KotoVoice.pluck) is the one that answers to force.
-        self.flicker = 0.0
+        # The snarl (see SNARL_FROM above). `flicker` is how deep it goes:
+        # at 1 only the string whose turn it is is heard, at 0 there is no
+        # snarl at all. `_shared_left` is how many samples of it are left.
+        self.flicker = 1.0
+        self._shared_left = 0
         self.pick_material = "square"    # or "noise" (the LFSR pick)
 
         # Warble (grafted from bitstring): chord-quality arpeggio flicker.
@@ -534,9 +550,18 @@ class ModuloKotoSynth:
             forceful_from=self.BURST_FROM if burst else None,
             burst_seconds=self.BURST_SECONDS)
         self._noise_off += 4097
+        # The snarl: this pluck's own force starts it or keeps it going.
+        velocity = float(np.clip(velocity, 0.0, 1.0))
+        if burst and velocity >= self.SNARL_FROM:
+            shortest, longest = self.SNARL_SECONDS
+            force = (velocity - self.SNARL_FROM) / max(1e-9, 1.0 - self.SNARL_FROM)
+            self._shared_left = max(self._shared_left, int(round(
+                (shortest + (longest - shortest) * force) * self.sr)))
 
     def damp_all(self):
-        """Choke: commanded evaporation on every ringing string."""
+        """Choke: commanded evaporation on every ringing string. A snarl
+        ends with it: what is choked is the notes."""
+        self._shared_left = 0
         for v in self.voices:
             if v.active:
                 v.damp()
@@ -552,16 +577,22 @@ class ModuloKotoSynth:
                 outs.append(o * np.float32(1.0 / M))
                 idxs.append(i)
         mix = np.zeros(frames, dtype=np.float32)
+        shared, self._shared_left = self._shared_left, max(0, self._shared_left - frames)
         if not outs:
             return mix
 
-        # The single-wire pickup (when switched on, see `flicker`): >4
-        # ringing strings time-multiplex in ~93 Hz slots — dense chords
-        # become hardware arpeggios.
-        if len(outs) > 4 and self.flicker > 0.0:
-            dim = np.float32(1.0 - self.flicker)
-            n_slots = frames // _SLOT
-            for s in range(n_slots):
+        # The snarl: while it lasts the ringing strings take turns on the
+        # single pickup wire, a slot of 32 samples each, and the others are
+        # dimmed (to nothing at full depth). Over its last SNARL_FADE
+        # seconds the dimming eases off, so it opens into the chord instead
+        # of jumping back to it. One string alone has no one to share with.
+        if shared > 0 and len(outs) > 1 and self.flicker > 0.0:
+            fade = max(1, int(self.SNARL_FADE * self.sr))
+            for s in range(frames // _SLOT):
+                left = shared - s * _SLOT
+                if left <= 0:
+                    break
+                dim = np.float32(1.0 - self.flicker * min(1.0, left / fade))
                 owner = idxs[(self._slot0 + s) % len(idxs)]
                 a, b = s * _SLOT, (s + 1) * _SLOT
                 for i, o in zip(idxs, outs):

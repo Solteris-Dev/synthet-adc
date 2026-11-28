@@ -21,6 +21,20 @@ from synthet.audio_engine import sd  # noqa: E402
 _app.LOW_LATENCY = False
 
 
+# Nor do the tests open the machine's MIDI port: like the sound card, whether
+# there is one, and whether another program has it, is the machine's affair.
+# (It is more than tidiness. On a machine whose MIDI port could be opened,
+# this file crashed in Qt's event loop at about its fourteenth window, with
+# the port opened and closed by each one. Why is not known: thirty windows
+# in a row, or thirty opens of the port, do not crash.)
+class _NoMidiPort(_app.MidiIn):
+    def open(self):
+        return False
+
+
+_app.MidiIn = _NoMidiPort
+
+
 class DummyStream:
     def __init__(self, *a, **k): self.callback = k.get("callback")
     def start(self): pass

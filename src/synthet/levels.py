@@ -34,11 +34,13 @@ BANK_TRIM_DB = {"bitstring": -6.0}
 # is for what goes past that. The koto's margin is thin, and
 # tests/test_core.py fails if any bank's hard playing reaches the knee.
 #
-# Two things do go past it. The koto with five or six strings strummed flat
-# out reaches about 1.0 at full gain (0.83 at its resting gain): all of its
-# strings are heard at once since its shared pickup was switched off as it
-# comes (see modulokoto.py), where before such a strum came out at a quarter
-# of that. And with the koto's brightness turned down its
+# Two things do go past it. Five or six koto strings struck together from
+# the keys (Space strums all six) reach about 1.0 at full gain, 0.83 at the
+# koto's resting gain: nothing thins them. (The same strum from the mouse
+# carries force, so it snarls, see modulokoto.py, and in a snarl one string
+# is heard at a time: a quarter of that. Before the snarl answered to force,
+# any five ringing strings were thinned so.) And with the koto's brightness
+# turned down its
 # pulses are narrow, and once the bank has taken the DC out of them they
 # peak up to 1.75 times as high for the same loudness: 0.93 at brightness
 # 0.3 and 1.02 at 0, for that same four-string strum. In both cases the

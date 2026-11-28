@@ -773,49 +773,104 @@ def test_keymap_is_the_one_table_the_keyboard_plays_from():
     assert fe.calls == [("damp",)]
 
 
-def test_koto_fifth_note_sounds_like_the_first_four():
-    """How the koto sounds answers to how hard a string is plucked, not to
-    how many strings are ringing. Its shared pickup, which lets only one
-    string be heard at a time once a fifth is ringing, is off as the
-    instrument comes: with it on, the fifth soft note thinned the sound and
-    turned it harsh, whatever its force, until strings died away. It is
-    still there to be switched on."""
-    def six_soft_notes(flicker=None):
-        synth = ModuloKotoSynth(48000, n=6)
-        if flicker is not None:
-            synth.flicker = flicker
-        blocks, ringing = [], []
-        for string in range(6):
-            synth.pluck(string, 0.6, burst=False)     # as a click or a key plays it
-            for _ in range(40):                       # 0.2 s between notes
-                blocks.append(synth.render(256))
-            ringing.append(sum(v.active for v in synth.voices))
-        return np.concatenate(blocks), ringing
+def test_the_koto_snarls_for_a_forceful_pluck_and_for_nothing_else():
+    """The snarl (the strings taking turns on the one pickup wire, so the
+    chord thins and turns harsh) answers to the force of a pluck. It used to
+    start whenever a fifth string was ringing: six soft notes played one
+    after another were enough, and it lasted until strings died. Now soft
+    playing never starts it, however many strings ring; a forceful pluck
+    does, for a time that grows with its force; and then the chord is whole
+    again."""
+    sr, block = 48000, 256
+    Koto = ModuloKotoSynth
+    assert 0.25 < Koto.SNARL_FROM < Koto.BURST_FROM, \
+        "the snarl starts above a slow sweep's velocity and below the burst's"
 
     def loudness(x):
         return float(np.sqrt(np.mean(x.astype(np.float64) ** 2)))
 
     def share_above_2k(x):
         spectrum = np.abs(np.fft.rfft(x * np.hanning(len(x)))) ** 2
-        hz = np.fft.rfftfreq(len(x), 1 / 48000)
+        hz = np.fft.rfftfreq(len(x), 1 / sr)
         return float(spectrum[hz > 2000].sum() / spectrum.sum())
 
-    assert ModuloKotoSynth(48000, n=6).flicker == 0.0, "the shared pickup is off as it comes"
-    plain, ringing = six_soft_notes()
-    assert ringing == [1, 2, 3, 4, 5, 6], "the notes were meant to overlap"
-    note = 40 * 256
-    fourth, fifth, sixth = (plain[k * note:(k + 1) * note] for k in (3, 4, 5))
-    # Each note more makes it louder, as on any instrument, and no harsher.
-    assert loudness(fifth) > loudness(fourth) and loudness(sixth) > loudness(fifth)
-    assert share_above_2k(fifth) < 2 * share_above_2k(fourth)
-    assert share_above_2k(sixth) < 2 * share_above_2k(fourth)
-    # Switched on, it is what it was: the fifth note is quieter than the
-    # fourth and many times harsher.
-    shared, _ = six_soft_notes(flicker=1.0)
-    assert np.array_equal(shared[:4 * note], plain[:4 * note]), "four strings never shared the wire"
-    fifth_shared = shared[4 * note:5 * note]
-    assert loudness(fifth_shared) < loudness(fourth)
-    assert share_above_2k(fifth_shared) > 5 * share_above_2k(fourth)
+    def play(notes, seconds, depth=1.0):
+        """`notes` is [(block to pluck in, string, velocity, burst)]."""
+        synth = Koto(sr, n=6)
+        synth.flicker = depth
+        out = []
+        for b in range(int(seconds * sr / block)):
+            for when, string, velocity, burst in notes:
+                if when == b:
+                    synth.pluck(string, velocity, burst=burst)
+            out.append(synth.render(block))
+        return np.concatenate(out), synth
+
+    # Soft playing: six notes, 0.2 s apart, all left ringing. From the mouse
+    # just under the threshold, and from keys at any strength.
+    gap = 40
+    for velocity, burst in ((Koto.SNARL_FROM - 0.01, True), (0.9, False)):
+        notes = [(k * gap, k, velocity, burst) for k in range(6)]
+        heard, synth = play(notes, 1.4)
+        assert sum(v.active for v in synth.voices) == 6, "the notes were meant to overlap"
+        assert synth._shared_left == 0
+        plain, _ = play(notes, 1.4, depth=0.0)
+        assert np.array_equal(heard, plain), \
+            f"soft playing (velocity {velocity}, force {burst}) changed the sound"
+        note = gap * block
+        fourth, fifth, sixth = (heard[k * note:(k + 1) * note] for k in (3, 4, 5))
+        # Each note more makes it louder, as on any instrument, and no harsher.
+        assert loudness(fifth) > loudness(fourth) and loudness(sixth) > loudness(fifth)
+        assert share_above_2k(fifth) < 2 * share_above_2k(fourth)
+        assert share_above_2k(sixth) < 2 * share_above_2k(fourth)
+
+    # A fast strum: all six strings within 50 ms, at a velocity that starts
+    # the snarl and is not yet a burst.
+    velocity = (Koto.SNARL_FROM + Koto.BURST_FROM) / 2
+    strum = [(k * 2, k, velocity, True) for k in range(6)]
+    shortest, longest = Koto.SNARL_SECONDS
+    lasts = shortest + (longest - shortest) * (velocity - Koto.SNARL_FROM) / (1 - Koto.SNARL_FROM)
+    heard, synth = play(strum, lasts + 1.0)
+    plain, _ = play(strum, lasts + 1.0, depth=0.0)
+    assert synth._shared_left == 0, "the snarl never ended"
+    start = 12 * block                                   # every string is ringing
+    snarl = slice(start, start + int((lasts - Koto.SNARL_FADE - 0.1) * sr))
+    assert loudness(heard[snarl]) < 0.7 * loudness(plain[snarl]), "the snarl is thinner"
+    assert share_above_2k(heard[snarl]) > 5 * share_above_2k(plain[snarl]), "and harsher"
+    # Then the chord is whole again: the strings themselves were never
+    # touched, only which of them the wire carried. (The wire's DC blocker
+    # takes a moment to forget the snarl, hence "close" and not "equal".)
+    after = slice(int((lasts + 0.5) * sr), None)
+    assert np.allclose(heard[after], plain[after], atol=2e-3), "the chord did not come back"
+    # It opens out over the fade; it does not jump back.
+    steps = np.abs(np.diff(heard[int((lasts - Koto.SNARL_FADE) * sr):int((lasts + 0.1) * sr)]))
+    plain_steps = np.abs(np.diff(plain[start:]))
+    assert steps.max() <= 2.5 * plain_steps.max(), "the snarl ends on a step"
+
+    # Harder lasts longer, and a pluck can only lengthen what is under way.
+    synth = Koto(sr, n=6)
+    synth.pluck(0, Koto.SNARL_FROM)
+    assert synth._shared_left == int(round(shortest * sr))
+    synth.pluck(1, 1.0)
+    assert synth._shared_left == int(round(longest * sr))
+    synth.pluck(2, Koto.SNARL_FROM)
+    assert synth._shared_left == int(round(longest * sr))
+    synth.pluck(3, 0.3)                                  # a soft note in a hard strum
+    assert synth._shared_left == int(round(longest * sr)), "a soft pluck cut the snarl short"
+    # One string alone has no one to take turns with.
+    alone, _ = play([(0, 2, 1.0, True)], 0.3)
+    alone_plain, _ = play([(0, 2, 1.0, True)], 0.3, depth=0.0)
+    assert np.array_equal(alone, alone_plain)
+    # Time runs out in silence too, and a choke ends it at once.
+    synth = Koto(sr, n=6)
+    synth.pluck(0, 1.0)
+    synth.voices[0].active = False
+    for _ in range(int(longest * sr / block) + 1):
+        synth.render(block)
+    assert synth._shared_left == 0
+    synth.pluck(0, 1.0); synth.pluck(1, 1.0)
+    synth.damp_all()
+    assert synth._shared_left == 0
 
 
 def test_a_click_on_a_string_plucks_it():
@@ -3036,44 +3091,45 @@ def test_limiter_leaves_hard_playing_alone():
         # the louder of the two there. Brightness is each bank's own resting
         # value. (Turned right down, the koto's narrow pulses peak higher and
         # do reach the limiter: about 1.0 at brightness 0. See levels.py.)
-        for bank, n, lanes in cases:
-            for velocity in (1.0, 0.66):
-                eng = AudioEngine(48000, 256, 2, 6, synth=bank)
-                eng.set_master(100)
-                eng.param_targets.update(gain=1.0, **lanes)
-                out = np.zeros((256, 2), dtype=np.float32)
-                peak = 0.0
-                for i in range(190):                 # ~1 s, a hard strum every ~100 ms
-                    if i % 19 == 0 and i // 19 < 8:
-                        for s in range(n):
-                            eng.pluck(s, velocity)
-                    eng._callback(out, 256, None, None)
-                    peak = max(peak, float(np.max(np.abs(out))))
-                assert 0 < peak < LIMIT_KNEE, \
-                    f"{bank} at velocity {velocity}: peak {peak:.2f} reaches the limiter"
-        # One thing does reach it: the koto with five or six strings strummed
-        # flat out (about 1.0 before the limiter at full gain, 0.83 at its
-        # resting gain). All its strings are heard at once now that the
-        # shared pickup is off as it comes; with it on, such a strum came out
-        # at a quarter of that. The limiter rounds those peaks and the
-        # ceiling holds. A 3 dB cut to the koto would keep them under the
-        # knee and would come off everything else it plays, so it waits for
-        # the levels to be set by ear.
-        from synthet.levels import LIMIT_CEILING
-        for velocity in (1.0, 0.66):
-            eng = AudioEngine(48000, 256, 2, 6, synth="modulokoto")
+        def hardest(bank, n, lanes, velocity, force=True):
+            eng = AudioEngine(48000, 256, 2, 6, synth=bank)
             eng.set_master(100)
-            eng.param_targets.update(gain=1.0, sustain=1.0)
+            eng.param_targets.update(gain=1.0, **lanes)
             out = np.zeros((256, 2), dtype=np.float32)
             peak = 0.0
-            for i in range(190):
+            for i in range(190):                     # ~1 s, a hard strum every ~100 ms
                 if i % 19 == 0 and i // 19 < 8:
-                    for s in range(6):
-                        eng.pluck(s, velocity)
+                    for s in range(n):
+                        eng.pluck(s, velocity, burst=force)
                 eng._callback(out, 256, None, None)
                 peak = max(peak, float(np.max(np.abs(out))))
-            assert 0 < peak <= LIMIT_CEILING, \
-                f"a six-string koto strum at velocity {velocity} peaks at {peak:.2f}"
+            return peak
+
+        # On the koto a pluck from the mouse carries force and one from a key
+        # does not. The keys are the louder way to play it hard: a forceful
+        # strum snarls, and in a snarl one string is heard at a time.
+        for bank, n, lanes in cases:
+            for velocity in (1.0, 0.66):
+                for force in ((True, False) if bank == "modulokoto" else (True,)):
+                    peak = hardest(bank, n, lanes, velocity, force)
+                    assert 0 < peak < LIMIT_KNEE, \
+                        f"{bank} at velocity {velocity} (force {force}): " \
+                        f"peak {peak:.2f} reaches the limiter"
+        # One thing does reach it: five or six koto strings struck together
+        # from the keys, as Space does (about 1.0 before the limiter at full
+        # gain, 0.83 at the koto's resting gain). The limiter rounds those
+        # peaks and the ceiling holds. A 3 dB cut to the koto would keep
+        # them under the knee and would come off everything else it plays,
+        # so it waits for the levels to be set by ear. (The same strum from
+        # the mouse snarls, and peaks at a quarter of that.)
+        from synthet.levels import LIMIT_CEILING
+        for velocity in (1.0, 0.66):
+            peak = hardest("modulokoto", 6, {"sustain": 1.0}, velocity, force=False)
+            assert LIMIT_KNEE < peak <= LIMIT_CEILING, \
+                f"six koto strings from the keys at velocity {velocity} peak at {peak:.2f}"
+            peak = hardest("modulokoto", 6, {"sustain": 1.0}, velocity, force=True)
+            assert 0 < peak < LIMIT_KNEE, \
+                f"a six-string koto strum from the mouse at velocity {velocity} peaks at {peak:.2f}"
     finally:
         sd.OutputStream = orig
 
