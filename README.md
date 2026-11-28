@@ -233,13 +233,22 @@ Two articulation **roles**, mapped onto **devices** by the current `Mode`:
 | Mode | Mouse / tablet (analog) | Keyboard (discrete) |
 | ---- | ----------------------- | ------------------- |
 | `MOUSE_STRUM` | **strum** — sweep the cursor across the strings (bare hover strums); a string plucks as the cursor crosses its line; speed = velocity, direction = up/down-stroke; a **click** on a string, with either button, plucks it at a set strength | **pitch** — `a s d f g h j k` chord roots; `q w e r t y` quality; `1–6` pluck |
-| `MOUSE_PITCH` | **pitch** — drag left↔right to bend (koto: zipper steps; bitstring: smooth glide); **right-click resets** to 0 | **strum** — `1–6` pluck, `7` strums all |
+| `MOUSE_PITCH` | **pitch** — drag left↔right to bend (koto: zipper steps; bitstring: smooth glide); **right-click resets** to 0 | **strum** — `1–6` pluck |
 | `DUAL_ANALOG` | **tablet = pitch**, **mouse = strum** | the keys for every mode (below) |
 
-Two keys do the same in every mode. **`Space` chokes** the strings: it damps
+Three keys do the same in every mode. **`Space` chokes** the strings: it damps
 whatever is ringing (on the koto, the evaporation staircase). Held down for a
-little over half a second, it mutes, as `Esc` does at once. The **snarl key**,
-`` ` ``, makes the Modulo Koto snarl for as long as it is held.
+little over half a second, it mutes, as `Esc` does at once. **`7` strums all**
+the strings at once. The **snarl key**, `` ` ``, makes the Modulo Koto snarl
+for as long as it is held.
+
+A chord type key (`q w e r t y`) acts at once, like a chord key: the chord
+that is fretted becomes that type, and the next chords keep it.
+
+While the koto snarls, whatever started it, the strings panel warms to a dark
+red and the ringing strings take turns being lit, the others dimmed: the
+turn-taking on the pickup wire, slowed from 1500 turns a second to 12 so that
+it can be seen. Only the strings flicker, never the whole panel.
 
 **Shift** puts the snarl entirely in your hands: while it is held, no strum
 starts a snarl, however hard, and one that is running opens out; only the

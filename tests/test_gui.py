@@ -1145,10 +1145,12 @@ def test_keys_always_reach_the_instrument():
         combo.setFocusPolicy(QtCore.Qt.NoFocus)
         win.surface.setFocus()
         assert win.router.mode.name == "MOUSE_PITCH"
-        # 7 strums all the strings here.
-        plucked.clear()
-        QTest.keyClick(win.focusWidget(), QtCore.Qt.Key_7)
-        assert plucked == [0, 1, 2, 3, 4, 5] and not win.engine.muted
+        # 7 strums all the strings, here and in every mode.
+        for name in ("MOUSE_STRUM", "DUAL_ANALOG", "MOUSE_PITCH"):
+            win.router.set_mode(name)
+            plucked.clear()
+            QTest.keyClick(win.focusWidget(), QtCore.Qt.Key_7)
+            assert plucked == [0, 1, 2, 3, 4, 5] and not win.engine.muted, name
         # Space chokes, in every mode. It does not press the button that was
         # clicked last (Mute, above), and a tap of it does not mute.
         from synthet.surfaces import MUTE_HOLD_SECONDS
@@ -1248,6 +1250,53 @@ def test_keys_always_reach_the_instrument():
         for _ in range(40):
             s._tick()
         assert colours() == plain, "the panel did not go back when Shift came up"
+        # A snarl shows too, whatever started it: the panel changes colour,
+        # steadily, and the ringing strings take turns being lit, a few
+        # turns a second (on the wire it is 1500), the others dimmed.
+        import synthet.surfaces as surfaces_module
+        from synthet.surfaces import SNARL_TURNS_SHOWN
+        assert 2 <= SNARL_TURNS_SHOWN <= 20, "slow enough to see, and to be easy on the eyes"
+
+        class Clock:
+            now = 100.0
+            def perf_counter(self): return self.now
+
+        real_time, clock = surfaces_module.time, Clock()
+        surfaces_module.time = clock
+        try:
+            win.engine.snarl_depth, win.engine.ringing = 1.0, 0b010100    # strings 2 and 4
+            for _ in range(40):
+                s._tick()
+            rows = s._string_rows()
+            x = s.width() // 2
+
+            def look():
+                picture = s.grab().toImage()
+                return [picture.pixelColor(x, rows[i]).getRgb()[:3] for i in range(6)] + [
+                    picture.pixelColor(x, rows[0] - 10).getRgb()[:3]]
+
+            first = look()
+            assert first[6] != plain[0], "the background does not show the snarl"
+            assert first[6] != held_colours[0], "the snarl looks like Shift"
+            lit, dim = sorted((first[2], first[4]), key=sum, reverse=True)
+            assert sum(lit) > sum(first[0]) > sum(dim), \
+                f"one ringing string lit, the other dimmed, the rest as usual: {first[:6]}"
+            assert first[0] == first[1] == first[3] == first[5], "a silent string joined in"
+            clock.now += 1.0 / SNARL_TURNS_SHOWN         # the next turn
+            second = look()
+            assert (second[2], second[4]) == (first[4], first[2]), "the turn did not pass on"
+            assert second[6] == first[6], "the background flickers"
+            # One string alone takes no turns; and with the snarl over the
+            # panel is as it was.
+            win.engine.ringing = 0b000100
+            s._tick()
+            assert look()[2] == first[0]
+            win.engine.snarl_depth, win.engine.ringing = 0.0, 0
+            for _ in range(40):
+                s._tick()
+            assert colours() == plain, "the panel did not go back after the snarl"
+        finally:
+            surfaces_module.time = real_time
         s.rest_strips = None
         win.router.set_mode("MOUSE_PITCH")
         del by_hand[:]
@@ -1806,7 +1855,7 @@ def test_a_newcomers_first_moves_are_heard():
         heard = firstsound.measure(win)
         assert not firstsound.problems(heard), firstsound.problems(heard)
         assert [h.move for h in heard if h.synth == win.engine.synth_name] == [
-            "slow sweep", "click on a string", "the 4 key", "7, keyboard strumming"]
+            "slow sweep", "click on a string", "the 4 key", "the 7 key, all the strings"]
         assert {h.synth for h in heard} == set(win.engine.SYNTHS), "every synth is played"
         assert all((h.move, h.synth) in firstsound.FLOORS for h in heard), \
             "a move is measured and held to nothing"

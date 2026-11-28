@@ -689,11 +689,12 @@ def test_keymap_is_the_one_table_the_keyboard_plays_from():
     assert k.key("strum_all") == "7" and k.key("choke") == "Space" and k.key("snarl") == "`"
     # typed characters and key names both find their action
     assert k.action(km.PITCH, "w") == "quality_min" == k.action(km.PITCH, "W")
-    assert k.action(km.STRUM, "7") == "strum_all" and k.action(km.PITCH, "7") is None
-    # The choke and the snarl key are the same in every mode.
+    # The choke, the snarl key and strumming all the strings are the same
+    # in every mode.
     for context in (km.PITCH, km.STRUM, km.AUX):
         assert k.action(context, " ") == "choke" == k.action(context, "Space")
         assert k.action(context, "`") == "snarl"
+        assert k.action(context, "7") == "strum_all"
     assert k.action(km.PITCH, "9") is None and k.action(km.STRUM, "") is None
     # The number keys pluck in both modes where the keyboard is not damping:
     # as actions of their own, so each mode's can be given another key.
@@ -826,12 +827,35 @@ def test_keymap_is_the_one_table_the_keyboard_plays_from():
     assert fe.calls == [("by hand", True), ("by hand", False)]
     assert r.knows("`") and r.knows("c") and not r.knows("~")
     assert km.UNSHIFTED["~"] == "`" and km.UNSHIFTED["!"] == "1" and km.UNSHIFTED["&"] == "7"
-    # 7 strums all the strings while the keyboard plucks, and only then.
-    r.set_mode(Mode.MOUSE_PITCH); fe.calls.clear()
-    assert r.key_pressed("7") == "strum_all"
-    assert [c[1] for c in fe.calls if c[0] == "pluck"] == [0, 1, 2, 3, 4, 5]
+    # 7 strums all the strings, in every mode, clean like any key.
+    for mode in Mode:
+        r.set_mode(mode); fe.calls.clear(); fe.bursts = []
+        assert r.key_pressed("7") == "strum_all"
+        assert [c[1] for c in fe.calls if c[0] == "pluck"] == [0, 1, 2, 3, 4, 5], mode
+        assert fe.bursts == [False] * 6
+
+    # A chord type key acts at once, as a chord key does: the chord that is
+    # fretted becomes that type. (It used to wait for the next chord key.)
+    keys.reset()
     r.set_mode(Mode.MOUSE_STRUM); fe.calls.clear()
-    assert r.key_pressed("7") is None and fe.calls == []
+    said = []
+    r.on_pitch = said.append
+    r.key_pressed("d")                               # the chord on the third note
+    r.key_pressed("w")                               # ...made minor
+    r.key_pressed("e")                               # ...then a seventh
+    chords = [c[1:] for c in fe.calls if c[0] == "chord"]
+    third = chords[0][0]
+    assert chords == [(third, "maj"), (third, "min"), (third, "7")], chords
+    assert said[-1].endswith(" 7") and said[0].split()[0] == said[-1].split()[0]
+    r.key_pressed("a")                               # another chord keeps the type
+    assert [c[1:] for c in fe.calls if c[0] == "chord"][-1][1] == "7"
+    # With no chord fretted yet, it is the chord on the first note.
+    fresh = InputRouter(fe, n_strings=6); fe.calls.clear()
+    fresh.key_pressed("w")
+    assert fe.calls[-1] == ("chord", fresh.root, "min"), fe.calls
+    fresh.key_pressed("a")
+    assert fe.calls[-1] == ("chord", fresh.root, "min")
+    r.on_pitch = None
 
 
 def test_the_koto_snarls_for_a_forceful_pluck_and_for_nothing_else():
@@ -992,6 +1016,8 @@ def test_the_koto_snarls_for_a_forceful_pluck_and_for_nothing_else():
         out.append(synth.render(block))
     held = np.concatenate(out)
     assert np.array_equal(held[:40 * block], plain[:40 * block]), "it snarled before the key"
+    # What the window shows comes from here: how deep, and which strings.
+    assert synth.snarl_depth == 0.0 and synth.ringing != 0
     during = slice(41 * block, (40 + int(2.4 * sr / block)) * block)
     assert loudness(held[during]) < 0.7 * loudness(plain[during])
     assert share_above_2k(held[during]) > 5 * share_above_2k(plain[during])
@@ -1001,6 +1027,27 @@ def test_the_koto_snarls_for_a_forceful_pluck_and_for_nothing_else():
     assert synth._held_depth == 0.0 and not synth._snarl_held
     after = slice(int(3.3 * sr), None)
     assert np.allclose(held[after], plain[after], atol=2e-3), "the chord did not come back"
+
+    # What the window is told while one is on: its depth, and the strings.
+    synth = Koto(sr, n=6)
+    synth.render(block)
+    assert synth.snarl_depth == 0.0 and synth.ringing == 0
+    synth.pluck(1, 1.0); synth.pluck(4, 1.0)
+    synth.render(block)
+    assert synth.snarl_depth == 1.0 and synth.ringing == 0b010010
+    synth.flicker = 0.5
+    synth.render(block)
+    assert synth.snarl_depth == 0.5
+    synth.flicker = 1.0
+    synth.damp_all()
+    synth.render(block)
+    assert synth.snarl_depth == 0.0
+    synth.hold_snarl(True)                               # the key, nothing ringing
+    synth.render(block)
+    assert synth.snarl_depth == 1.0
+    synth.hold_snarl(False)
+    synth.render(block); synth.render(block)
+    assert 0.0 < synth.snarl_depth < 1.0, "the key's snarl should be opening out"
 
     # Only the key (Shift held, in the app): the force of a pluck starts
     # nothing, a snarl under way opens out at once, and the key still works.
@@ -1041,9 +1088,17 @@ def test_the_koto_snarls_for_a_forceful_pluck_and_for_nothing_else():
     try:
         eng = AudioEngine(sr, block, 2, 6, synth="modulokoto")
         out = np.zeros((block, 2), dtype=np.float32)
+        assert eng.snarl_depth == 0.0 and eng.ringing == 0
+        eng.pluck(0, 0.6, burst=False); eng.pluck(3, 0.6, burst=False)
         eng.snarl(True)
         eng._callback(out, block, None, None)
         assert eng.synth._snarl_held
+        assert eng.snarl_depth == 1.0 and eng.ringing == 0b001001, "the window is not told"
+        eng.set_mute(True)
+        eng._callback(out, block, None, None)
+        assert eng.snarl_depth == 0.0, "a snarl shows while muted, when nothing is heard"
+        eng.set_mute(False)
+        eng._callback(out, block, None, None)
         first = eng.synth
         eng.set_mute(True); eng.set_mute(False)
         eng._callback(out, block, None, None)
@@ -1063,7 +1118,7 @@ def test_the_koto_snarls_for_a_forceful_pluck_and_for_nothing_else():
         eng.set_synth("strings")
         eng.snarl(True); eng.snarl(False); eng.snarl_by_hand(True); eng.snarl_by_hand(False)
         eng._callback(out, block, None, None)                # nothing to do, and no error
-        assert eng.faults == 0
+        assert eng.faults == 0 and eng.snarl_depth == 0.0 and eng.ringing == 0
     finally:
         sd.OutputStream = orig
     # One string alone has no one to take turns with.

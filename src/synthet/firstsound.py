@@ -24,7 +24,6 @@ import numpy as np
 from PySide6 import QtCore, QtGui
 
 from . import surfaces
-from .input_router import Mode
 
 BLOCK = 256
 
@@ -40,7 +39,7 @@ FLOORS = {
     ("slow sweep", "modulokoto"): -27.0,
     ("click on a string", "modulokoto"): -32.0,
     ("the 4 key", "modulokoto"): -32.0,
-    ("7, keyboard strumming", "modulokoto"): -18.0,
+    ("the 7 key, all the strings", "modulokoto"): -18.0,
     ("slow sweep", "strings"): -48.0,
     ("slow sweep", "bitstring"): -59.0,
 }
@@ -126,8 +125,7 @@ def _number_key(win, clock, peak):
 
 
 def _strum_all_key(win, clock, peak):
-    """The 7 key, with the keyboard strumming (the MOUSE_PITCH mode): all six strings."""
-    win.router.set_mode(Mode.MOUSE_PITCH)
+    """The 7 key, in the mode the app opens in: all six strings at once."""
     win.surface.keyPressEvent(QtGui.QKeyEvent(
         QtCore.QEvent.KeyPress, QtCore.Qt.Key_7, QtCore.Qt.NoModifier, "7"))
 
@@ -169,7 +167,7 @@ def measure(win):
         heard.append(take("slow sweep", _slow_sweep))
         heard.append(take("click on a string", _click))
         heard.append(take("the 4 key", _number_key))
-        heard.append(take("7, keyboard strumming", _strum_all_key))
+        heard.append(take("the 7 key, all the strings", _strum_all_key))
         router.set_mode(opening_mode)
         for synth in win.controls.synths:
             if synth != opening_synth:
@@ -191,7 +189,7 @@ def problems(heard, n_strings=6):
     expected = {"slow sweep": tuple(range(n_strings)),
                 "click on a string": (n_strings // 2,),
                 "the 4 key": (3,),
-                "7, keyboard strumming": tuple(range(n_strings))}
+                "the 7 key, all the strings": tuple(range(n_strings))}
     wrong = []
     for h in heard:
         what = f"{h.move} on {h.synth}"

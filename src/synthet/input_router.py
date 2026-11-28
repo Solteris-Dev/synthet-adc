@@ -69,6 +69,7 @@ class InputRouter:
         self.pitch_range = pitch_range     # semitones swept across the surface (mouse-pitch)
         self.root = root_octave            # MIDI root for the keyboard pitch row (C3)
         self.quality = "maj"
+        self._chord_root = None            # the chord last fretted from the keys, if any
 
         self.snap = False                  # quantise mouse-pitch to semitones?
         self.current_bend = 0.0            # last applied bend, for the UI marker
@@ -263,19 +264,29 @@ class InputRouter:
             self._snarling = False
             self.engine.snarl(False)
 
+    def _fret(self, root):
+        """Fret the chord on `root`, of the current type."""
+        self._chord_root = root
+        self.current_bend = 0.0            # keyboard pitch is discrete, not bent
+        self.engine.set_bend(0.0)
+        self.engine.set_chord(root, self.quality)
+        if self.on_pitch:
+            self.on_pitch(f"{_note_name(root)} {self.quality}")
+
     def do(self, action):
         """Carry out one keyboard action from the key map."""
         kind, _, arg = action.partition("_")
-        if kind == "quality":                  # which chords the root keys play
+        if kind == "quality":
+            # The chord type, and it acts at once, like a chord key: the
+            # chord that is fretted becomes that type. (It used to wait for
+            # the next chord key, so it took two presses to hear it.) With
+            # no chord fretted yet it is the chord on the first note of the
+            # scale, so that the key always does something.
             self.quality = arg
+            self._fret(self._chord_root if self._chord_root is not None else self.root)
         elif kind == "root":                   # a chord on a note of the scale
             degree = int(arg) - 1
-            root = self.root + MAJOR_SCALE[degree % len(MAJOR_SCALE)]
-            self.current_bend = 0.0            # keyboard pitch is discrete, not bent
-            self.engine.set_bend(0.0)
-            self.engine.set_chord(root, self.quality)
-            if self.on_pitch:
-                self.on_pitch(f"{_note_name(root)} {self.quality}")
+            self._fret(self.root + MAJOR_SCALE[degree % len(MAJOR_SCALE)])
         elif kind in ("pluck", "pick"):        # "less analog" strumming; "pick"
             #                                    is the same while the mouse strums
             string = int(arg) - 1

@@ -488,6 +488,8 @@ class ModuloKotoSynth:
         self._closing = False
         self._since_pluck = 1 << 30
         self._by_hand = False
+        self.snarl_depth = 0.0             # see render: for the window to show
+        self.ringing = 0
         self.pick_material = "square"    # or "noise" (the LFSR pick)
 
         # Warble (grafted from bitstring): chord-quality arpeggio flicker.
@@ -656,6 +658,12 @@ class ModuloKotoSynth:
             self._closing = True
             self._wait_left = shared + wait        # the limit is `shared` away
         waiting = self._wait_left > 0
+        # For the window to show: how deep the snarl is as this block starts
+        # (0 = none), and which strings are ringing, one bit each.
+        self.snarl_depth = self.flicker * (
+            1.0 if self._snarl_held or (waiting and shared > 0)
+            else max(min(1.0, shared / fade) if shared > 0 else 0.0, held))
+        self.ringing = sum(1 << i for i in idxs)
         if waiting:
             self._wait_left = max(0, self._wait_left - frames)
         else:

@@ -10,8 +10,8 @@ the counterpart of the pointer: it picks chords while the mouse strums and
 plucks while the mouse bends the pitch. Each of those is a "context" here,
 and a key may be used once per context, so 1 can pluck a string in one mode
 and do something else in another. A few controls are the same in every mode
-(choking the strings, the snarl key): those are in the context ALL, and
-their keys are theirs in every mode.
+(choking the strings, the snarl key, strumming all the strings): those are
+in the context ALL, and their keys are theirs in every mode.
 
 Keys are named as the Controls window shows them: "A", "3", "Space", "Up",
 "F5". Pure Python, no Qt.
@@ -38,7 +38,8 @@ QUALITIES = (("maj", "Major"), ("min", "Minor"), ("7", "Dominant 7th"),
 # control in this table keeps the key.
 ACTIONS = tuple(
     [("choke", "Choke the strings. Held for a moment: mute, as Esc does", ALL, "Space"),
-     ("snarl", "Snarl for as long as it is held (Modulo Koto)", ALL, "`")]
+     ("snarl", "Snarl for as long as it is held (Modulo Koto)", ALL, "`"),
+     ("strum_all", "Strum all the strings", ALL, "7")]
     + [(f"root_{n}", f"Chord on note {n} of the scale", PITCH, key)
        for n, key in enumerate("ASDFGHJK", start=1)]
     + [(f"quality_{name}", f"{label} chords", PITCH, key)
@@ -48,7 +49,6 @@ ACTIONS = tuple(
     # of their own ("pick", not "pluck") and can be given other keys.
     + [(f"pick_{n}", f"Pluck string {n}", PITCH, str(n)) for n in range(1, 7)]
     + [(f"pluck_{n}", f"Pluck string {n}", STRUM, str(n)) for n in range(1, 7)]
-    + [("strum_all", "Strum all the strings", STRUM, "7")]
 )
 CONTEXT_OF = {action: context for action, _label, context, _key in ACTIONS}
 LABEL_OF = {action: label for action, label, _context, _key in ACTIONS}

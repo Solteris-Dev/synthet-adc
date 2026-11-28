@@ -55,6 +55,12 @@ SYNTH_COLOR = QtGui.QColor(214, 214, 228)
 # play surface sideways, so there is no way to hover from one string to a
 # distant one without strumming those in between. A strip at each side is
 # then kept free of strings: moving through it plucks nothing.
+# How many turns a second the panel shows while the koto snarls (see
+# paintEvent). Each ringing string is lit once in as many turns as there are
+# strings ringing, so with two it flickers 6 times a second and with six,
+# twice. Only the strings flicker, and they are thin lines.
+SNARL_TURNS_SHOWN = 12
+
 # How long the choke key has to stay down before it mutes as Esc does. Long
 # enough that a choke played in time never mutes by accident.
 MUTE_HOLD_SECONDS = 0.6
@@ -87,6 +93,8 @@ class PerformanceSurface(QtWidgets.QWidget):
 
         self._flash = [0.0] * n_strings          # per-string decaying highlight
         self._hand = 0.0                         # 0..1: how far into the Shift look
+        self._snarl = 0.0                        # 0..1: how far into the snarl look
+        self._ringing = 0                        # the strings ringing, one bit each
         self._pitch_label = ""
         self._cursor_nx = 0.5                     # last mouse x (for the pitch marker)
         self._last = {"mouse": None, "tablet": None}   # (x, y, t) per device
@@ -131,6 +139,14 @@ class PerformanceSurface(QtWidgets.QWidget):
             self._hand = 1.0 if by_hand else 0.0
         fall = 0.03 if by_hand else 0.06
         self._flash = [max(0.0, f - fall) for f in self._flash]
+        # A snarl shows too, whatever started it: the engine says how deep
+        # it is and which strings are ringing (see paintEvent).
+        engine = self.router.engine
+        depth = float(getattr(engine, "snarl_depth", 0.0) or 0.0)
+        self._snarl += (depth - self._snarl) * 0.4
+        if abs(self._snarl - depth) < 0.01:
+            self._snarl = depth
+        self._ringing = int(getattr(engine, "ringing", 0) or 0)
         self.update()
 
     # -- rest strips ------------------------------------------------------
@@ -411,12 +427,28 @@ class PerformanceSurface(QtWidgets.QWidget):
         p = QtGui.QPainter(self)
         r = self.rect()
         hand = self._hand                # 0 = as usual, 1 = Shift is down
+        snarl = self._snarl              # 0 = no snarl, 1 = a snarl at full depth
 
-        def blend(usual, with_shift):
-            return QtGui.QColor(*(int(round(a + (b - a) * hand))
-                                  for a, b in zip(usual, with_shift)))
+        def blend(usual, with_shift, in_a_snarl=None):
+            """A colour as it is now: as usual, eased towards its Shift
+            colour, and then towards its snarl colour if it has one."""
+            now = [a + (b - a) * hand for a, b in zip(usual, with_shift)]
+            if in_a_snarl is not None:
+                now = [a + (b - a) * snarl for a, b in zip(now, in_a_snarl)]
+            return QtGui.QColor(*(int(round(c)) for c in now))
 
-        p.fillRect(r, blend((16, 16, 20), (30, 17, 36)))
+        # In a snarl the panel warms to a dark red. Steadily: only the thin
+        # strings flicker (below), never the whole panel.
+        p.fillRect(r, blend((16, 16, 20), (30, 17, 36), (44, 14, 24)))
+        # The strings take turns on the wire 1500 times a second, far too
+        # fast to see or to draw. The panel shows the same thing slowed down
+        # to SNARL_TURNS_SHOWN turns a second: the string whose turn it is
+        # is lit, the others dim. So two ringing strings flicker faster each
+        # than six do, as they do on the wire.
+        ringing = [i for i in range(self.n) if self._ringing >> i & 1]
+        turn = None
+        if snarl > 0.0 and len(ringing) > 1:
+            turn = ringing[int(time.perf_counter() * SNARL_TURNS_SHOWN) % len(ringing)]
         f = p.font(); f.setPointSize(10); p.setFont(f)
         small = QtGui.QFont(f); small.setPointSize(9)
         readout_y, hint_y = self._text_lines(p.fontMetrics(), QtGui.QFontMetrics(small))
@@ -430,14 +462,23 @@ class PerformanceSurface(QtWidgets.QWidget):
         rest = self.rest_width()
         left, right = self._strings_span()
         if rest:
-            shade = blend((24, 24, 31), (40, 25, 48))
+            shade = blend((24, 24, 31), (40, 25, 48), (54, 20, 32))
             p.fillRect(QtCore.QRect(0, 0, rest, r.height()), shade)
             p.fillRect(QtCore.QRect(right, 0, r.width() - right, r.height()), shade)
 
         for i, row in enumerate(self._string_rows()):
             y = r.top() + row
             glow = self._flash[i]
-            base = 70 + int(120 * glow)
+            dimmed = 1.0
+            if turn is not None and self._ringing >> i & 1:
+                # In a snarl: lit on its turn, darker than a string at rest
+                # while it waits for it.
+                if i == turn:
+                    glow = max(glow, 0.85 * snarl)
+                else:
+                    glow *= 1.0 - 0.7 * snarl
+                    dimmed = 1.0 - 0.45 * snarl
+            base = int((70 + 120 * glow) * dimmed)
             # Blue-grey as usual; amber while Shift is down.
             pen = QtGui.QPen(blend((base, base, min(255, base + 40)),
                                    (min(255, base + 65), base + 5, max(0, base - 35))),
@@ -1212,12 +1253,11 @@ def _mode_hint(mode: Mode, keymap) -> str:
                 f"chords: {keys('root_')} · "
                 f"chord type: {keys('quality_')}")
     elif mode is Mode.MOUSE_PITCH:
-        hint = (f"Drag left↔right to bend · right-click resets · pluck: {keys('pluck_')} · "
-                f"strum all: {keys('strum_all')}")
+        hint = f"Drag left↔right to bend · right-click resets · pluck: {keys('pluck_')}"
     else:
         hint = "Tablet frets pitch · mouse strums"
-    return (hint + f" · choke: {keys('choke')} (hold: mute) · snarl: {keys('snarl')}"
-            " · F1: all controls")
+    return (hint + f" · all: {keys('strum_all')} · choke: {keys('choke')} (hold: mute)"
+            f" · snarl: {keys('snarl')} · F1: all controls")
 
 
 _NOT_A_KEY = (QtCore.Qt.Key_Shift, QtCore.Qt.Key_Control, QtCore.Qt.Key_Alt,

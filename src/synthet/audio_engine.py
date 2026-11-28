@@ -254,6 +254,10 @@ class AudioEngine:
         # been made. Written by the audio thread only; the window reads.
         self.level = 0.0
         self.blocks = 0
+        # The koto's snarl, for the window to show (see _callback). Written
+        # by the audio thread only.
+        self.snarl_depth = 0.0
+        self.ringing = 0
 
         # Recorded blocks taken off the queue, kept until they are written.
         self._take = []
@@ -863,6 +867,11 @@ class AudioEngine:
         self._tell_bank()
 
         mono = self.synth.render(frames)
+        # For the window to show a snarl: how deep it is and which strings
+        # are ringing, as the bank reports them (a bank with no snarl
+        # reports nothing). Nothing shows while muted: nothing is heard.
+        self.snarl_depth = 0.0 if muted else float(getattr(self.synth, "snarl_depth", 0.0))
+        self.ringing = int(getattr(self.synth, "ringing", 0))
 
         if self.board is not None:
             mono = self.board(mono.reshape(-1, 1), self.sr, reset=False).reshape(-1)
