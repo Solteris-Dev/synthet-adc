@@ -67,54 +67,56 @@ def _self_test(report_path):
         from synthet import app as app_module
         qapp = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
         win = app_module.Main()
-        win.show()
-        for _ in range(5):
-            qapp.processEvents()
-        # Every voice bank has to make sound, not just be built: a strum is
-        # played through the engine's own block routine, which raises here if
-        # a bank cannot render (on the sound card's thread it would not).
-        import numpy as np
-        out = np.zeros((256, 2), dtype="float32")
-        win.engine.set_master(100)
-        # Reverb off for this: with it on, a bank that made no sound would be
-        # credited with the tail of the bank played before it.
-        win.engine.set_reverb_enabled(False)
-        heard = []
-        for name in ("bitstring", "modulokoto", "strings"):
-            if not win.engine.set_synth(name):
-                raise RuntimeError(f"voice bank {name} did not load")
-            for string in range(6):
-                win.engine.pluck(string, 1.0)
-            peak = 0.0
-            for _ in range(40):
-                win.engine._callback(out, 256, None, None)
-                if not np.all(np.isfinite(out)):
-                    raise RuntimeError(f"voice bank {name} produced something that is not sound")
-                peak = max(peak, float(np.max(np.abs(out))))
-            if not isinstance(win.engine.synth, win.engine.SYNTHS[name]):
-                raise RuntimeError(f"voice bank {name} was not the one playing")
-            if peak <= 0.0:
-                raise RuntimeError(f"voice bank {name} made no sound")
-            heard.append(f"{name} {peak:.2f}")
-        win.engine.set_reverb_enabled(True)
-        folder = app_module.recordings_dir()
-        if win.prefs is not None:
-            raise RuntimeError("the self-test must not touch saved settings")
-        win.surface.rest_strips = True           # normally only when maximized
-        if win.surface.rest_width() <= 0:
-            raise RuntimeError("the play surface has no rest strips")
-        win.surface.rest_strips = None
-        win.fxbar.btnFx.click()                  # the FX panel opens
-        if win.fx_panel is None or win.fx_panel.isModal():
-            raise RuntimeError("the Reverb panel did not open as a side window")
-        win.fx_panel.close()
-        from synthet.about import AboutDialog, licenses_dir
-        AboutDialog(win)
-        if getattr(sys, "_MEIPASS", None) and licenses_dir() is None:
-            raise RuntimeError("the About box cannot find the licence texts")
-        win.close()
-        return (f"main window and About box built, a strum peaks at {', '.join(heard)}, "
-                f"recordings go to {folder}")
+        try:
+            win.show()
+            for _ in range(5):
+                qapp.processEvents()
+            # Every voice bank has to make sound, not just be built: a strum is
+            # played through the engine's own block routine, which raises here if
+            # a bank cannot render (on the sound card's thread it would not).
+            import numpy as np
+            out = np.zeros((256, 2), dtype="float32")
+            win.engine.set_master(100)
+            # Reverb off for this: with it on, a bank that made no sound would be
+            # credited with the tail of the bank played before it.
+            win.engine.set_reverb_enabled(False)
+            heard = []
+            for name in ("bitstring", "modulokoto", "strings"):
+                if not win.engine.set_synth(name):
+                    raise RuntimeError(f"voice bank {name} did not load")
+                for string in range(6):
+                    win.engine.pluck(string, 1.0)
+                peak = 0.0
+                for _ in range(40):
+                    win.engine._callback(out, 256, None, None)
+                    if not np.all(np.isfinite(out)):
+                        raise RuntimeError(f"voice bank {name} produced something that is not sound")
+                    peak = max(peak, float(np.max(np.abs(out))))
+                if not isinstance(win.engine.synth, win.engine.SYNTHS[name]):
+                    raise RuntimeError(f"voice bank {name} was not the one playing")
+                if peak <= 0.0:
+                    raise RuntimeError(f"voice bank {name} made no sound")
+                heard.append(f"{name} {peak:.2f}")
+            win.engine.set_reverb_enabled(True)
+            folder = app_module.recordings_dir()
+            if win.prefs is not None:
+                raise RuntimeError("the self-test must not touch saved settings")
+            win.surface.rest_strips = True           # normally only when maximized
+            if win.surface.rest_width() <= 0:
+                raise RuntimeError("the play surface has no rest strips")
+            win.surface.rest_strips = None
+            win.fxbar.btnFx.click()                  # the FX panel opens
+            if win.fx_panel is None or win.fx_panel.isModal():
+                raise RuntimeError("the Reverb panel did not open as a side window")
+            win.fx_panel.close()
+            from synthet.about import AboutDialog, licenses_dir
+            AboutDialog(win)
+            if getattr(sys, "_MEIPASS", None) and licenses_dir() is None:
+                raise RuntimeError("the About box cannot find the licence texts")
+            return (f"main window and About box built, a strum peaks at {', '.join(heard)}, "
+                    f"recordings go to {folder}")
+        finally:
+            win.close()                  # also when a check above has failed
 
     def version():
         import synthet

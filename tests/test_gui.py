@@ -1183,7 +1183,17 @@ def test_keys_always_reach_the_instrument():
         win.controls.status.setText("")
         win._check_audio()                                # said once per new fault
         assert win.controls.status.full_text == ""
-        win.close()
+
+        # A closed window does nothing more. Its timers (the redraws, the
+        # FX panel's poll, the fault watch) all stop: left running, they keep
+        # calling into a window that is gone, and when Python then frees that
+        # window in the middle of one of those calls, the process dies.
+        ticking = [t for t in win.findChildren(QtCore.QTimer) if t.isActive()]
+        assert len(ticking) >= 4, "expected the redraw, poll and watch timers to be running"
+        assert win.close() is True
+        ticking = [t for t in win.findChildren(QtCore.QTimer) if t.isActive()]
+        assert ticking == [], f"{len(ticking)} timers still running after close"
+        assert not panel.isVisible()
     finally:
         sd.OutputStream = orig
 
@@ -1395,6 +1405,35 @@ def test_saved_keys_are_checked_against_what_qt_calls_them():
         assert keys.key("root_3") == "Up" and keys.key("pluck_1") == "F5"
         assert keys.action(km.PITCH, "A") == "root_1"
         win.close()
+
+        # Whatever the Controls window can save must come back. The German ß
+        # is the test: its capital is two letters ("SS"), which is not a key.
+        from PySide6 import QtCore, QtGui
+        from synthet.surfaces import key_name
+        sharp_s = QtGui.QKeyEvent(QtCore.QEvent.KeyPress, QtCore.Qt.Key_ssharp,
+                                  QtCore.Qt.NoModifier, "ß")
+        named = key_name(sharp_s)
+        assert len(named) == 1 and is_key_name(named), f"the ß key is called {named!r}"
+        prefs = Prefs({})
+        win = app_module.Main(prefs=prefs)
+        win.router.keymap.bind("root_1", named)
+        win._on_keys_changed()                             # what the Controls window does
+        win.close()
+        again = app_module.Main(prefs=prefs)               # the next run
+        assert again.router.keymap.key("root_1") == named, \
+            f"a binding to ß came back as {again.router.keymap.key('root_1')!r}"
+        chords = []
+        again.engine.set_chord = lambda root, quality="maj": chords.append(root)
+        again.surface.keyPressEvent(sharp_s)
+        assert len(chords) == 1, "and the key no longer played its chord"
+        # Other keys whose name is one typed character, any layout.
+        for typed in ("ä", "é", "ñ", "ø", "я", "+", "#", "ŉ"):
+            ev = QtGui.QKeyEvent(QtCore.QEvent.KeyPress, 0x01000000 - 1,
+                                 QtCore.Qt.NoModifier, typed)
+            name = key_name(ev)
+            assert len(name) == 1 and is_key_name(name) and km.can_bind(name), (typed, name)
+            assert km.normalize_key(typed) == name, (typed, km.normalize_key(typed), name)
+        again.close()
     finally:
         sd.OutputStream = orig
 

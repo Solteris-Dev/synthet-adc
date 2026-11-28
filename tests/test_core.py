@@ -2244,6 +2244,13 @@ def test_saved_keys_must_be_real_key_names():
     assert k.action(km.PITCH, km.DEFAULT_KEYS["root_1"]) == "root_1"
     # Without a way to ask, any plausible name is taken, as before.
     assert km.KeyMap({"root_1": "Banana"}).key("root_1") == "Banana"
+    # A key that types one character has a one-character name, also where
+    # the letter's capital is two letters (the German ß: "SS" is not a key).
+    assert km.normalize_key("ß") == "ß" and km.normalize_key("w") == "W"
+    assert km.normalize_key("é") == "É" and km.typed_key("ŉ") == "ŉ"
+    sharp = km.KeyMap({"root_1": "ß"}, is_key=lambda name: False)
+    assert sharp.key("root_1") == "ß" and sharp.action(km.PITCH, "ß") == "root_1"
+    assert km.KeyMap(sharp.to_dict(), is_key=lambda name: False).key("root_1") == "ß"
 
 
 def test_engine_overdrive_is_strings_only():

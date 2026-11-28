@@ -13,6 +13,7 @@ import time
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from .input_router import Mode, Role
+from .keymap import typed_key
 from .levels import DEFAULT_MASTER_PERCENT, master_db
 from .synth import midi_to_hz  # noqa: F401  (handy for future string labels)
 
@@ -1051,5 +1052,5 @@ def key_name(ev) -> str:
         return "Space"
     text = ev.text()
     if len(text) == 1 and text.isprintable() and not text.isspace():
-        return text.upper()
+        return typed_key(text)
     return QtGui.QKeySequence(key).toString()

@@ -90,8 +90,18 @@ def normalize_key(key):
     if key == " ":
         return "Space"
     if len(key) == 1:
-        return key.upper()
+        return typed_key(key)
     return key
+
+
+def typed_key(char):
+    """The name of the key that types `char`: the character, as a capital
+    where its capital is one character too ("w" -> "W"). A few letters have
+    no single capital (the capital of "ß" is "SS"); those keep their own
+    form, so a key that types one character always has a one-character
+    name, and the same one every time it is written or read."""
+    upper = char.upper()
+    return upper if len(upper) == 1 else char
 
 
 def can_bind(key):

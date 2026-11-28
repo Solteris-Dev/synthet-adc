@@ -473,6 +473,14 @@ class Main(QtWidgets.QMainWindow):
                     "The take could not be saved.\n\nClose synthet-adc and lose it?"):
             ev.ignore()
             return
+        # A closed window does nothing more: the FX panel goes with it, and
+        # everything that ticks stops (the redraws, the panel's poll, the
+        # fault watch). A timer left running would go on calling into a
+        # window that is gone.
+        if self.fx_panel is not None:
+            self.fx_panel.close()
+        for timer in self.findChildren(QtCore.QTimer):
+            timer.stop()
         self.midi.close()
         self.engine.close()
         return super().closeEvent(ev)
