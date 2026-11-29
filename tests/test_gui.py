@@ -2273,6 +2273,15 @@ def test_first_steps_walk_a_newcomer_to_a_sound():
         click(300, rows[2])
         assert guide.step == "key"
         assert "1 2 3 4 5 6" in s._guide_caption(guide)
+        # Each string has its own number key drawn at its left end.
+        assert guide.labels(s._guide_keys) == {n: str(n + 1) for n in range(6)}
+        image = frame()
+        left_end, _ = s._strings_span()
+        for row in rows:
+            amber = sum(1 for x in range(left_end + 14, left_end + 40)
+                        for y in range(row - 10, row + 10)
+                        if image.pixelColor(x, y).red() > 200 and image.pixelColor(x, y).blue() < 190)
+            assert amber > 20, f"no key is drawn on the string at {row}"
         # 3. A number key.
         s.setFocus()
         QTest.keyClick(s, QtCore.Qt.Key_4)
@@ -2293,7 +2302,8 @@ def test_first_steps_walk_a_newcomer_to_a_sound():
         assert s._guide_caption(guide) == "Press Space to stop the strings."
         # In a mode where the mouse does not strum, they wait.
         win.router.set_mode("MOUSE_PITCH")
-        assert "MOUSE_STRUM" in s._guide_caption(guide)
+        from synthet import firststeps
+        assert f'"{firststeps.strum_mode()}" in the Mode list' in s._guide_caption(guide)
         frame()
         win.router.set_mode("MOUSE_STRUM")
         # 5. Space. That is everything asked for, so the steps are seen from
@@ -2302,6 +2312,14 @@ def test_first_steps_walk_a_newcomer_to_a_sound():
         QTest.keyClick(s, QtCore.Qt.Key_Space)
         assert guide.step == "last" and not guide.done and s.guide is guide
         assert prefs.values[app_module.FIRST_STEPS_KEY] is True
+        # The goodbye has a button into the demo, left of Skip, drawn to be
+        # seen (filled, amber).
+        image = frame()
+        offer, skip = s._offer_rect, s._skip_rect
+        assert guide.offer() == "Play the demo" and offer is not None
+        assert offer.right() <= skip.left() and offer.width() > 80 and offer.left() > s.width() / 2
+        face = image.pixelColor(offer.left() + 6, offer.center().y())
+        assert face.red() > 200 and face.green() > 180 and face.blue() < 190, "not drawn to be seen"
         closed_early = app_module.Main(prefs=prefs)
         assert closed_early.surface.guide is None, "finished, closed, and shown again"
         closed_early.close()
@@ -2343,9 +2361,27 @@ def test_first_steps_walk_a_newcomer_to_a_sound():
         again.engine.pluck = lambda *a, **k: plucked.append(a)
         again.engine.play_note = lambda *a, **k: plucked.append(a)
         skip = s._skip_rect.center()
+        assert s._offer_rect is None, "the demo is offered before the steps are done"
         click(skip.x(), skip.y())            # `s` is this window's panel by now
         assert s.guide is None and plucked == [], (s.guide, plucked)
         assert prefs.values[app_module.FIRST_STEPS_KEY] is True
+        # The button into the demo, at the goodbye: a click on it ends the
+        # steps and starts the demo, and plucks nothing itself.
+        again.start_first_steps()
+        steps = s.guide
+        s._tick()                            # the clock is running, as on screen
+        for kind in ["sweep"] * 4 + ["click", "key", "chord"] + ["sweep"] * 3 + ["choke"]:
+            steps.note(kind, 0)
+        s._tick(); s.grab()
+        offer = s._offer_rect.center()
+        click(offer.x(), offer.y())
+        assert steps.done and plucked == []
+        assert s.guide is not None and s.guide is again._demo and s.guide.stop_loud, \
+            "the button at the goodbye did not start the demo"
+        s._tick(); s.grab()
+        assert s._offer_rect is None, "a demo has no second button"
+        s.guide.skip()
+        assert s.guide is None
         del again.engine.pluck, again.engine.play_note
 
         # Help: a report opens the issues page (in the browser; here, a
@@ -2451,9 +2487,13 @@ def test_the_app_plays_a_demo_of_itself():
         fretted = list(win.engine.synth.base)
 
         # From Settings, Help: the window closes and the demo starts.
+        asked = []
+        files = SettingsDialog(win.router, win, on_file=asked.append)
+        assert files.btnFile.text() == "Play a MIDI file\u2026" and files.btnDemo is None
+        assert "six notes at a time" in files.btnFile.toolTip() and "Load" in files.btnFile.toolTip()
         dlg = SettingsDialog(win.router, win, on_demo=win.start_demo)
         assert dlg.btnDemo is not None and "Stop button" in dlg.btnDemo.toolTip()
-        assert "Load" in dlg.btnDemo.toolTip() and SettingsDialog(win.router).btnDemo is None
+        assert dlg.btnFile is None and SettingsDialog(win.router).btnDemo is None
         dlg.btnDemo.click()
         demo = s.guide
         assert demo is not None and win._demo is demo and demo.stop_loud

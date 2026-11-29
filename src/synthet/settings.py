@@ -19,7 +19,7 @@ REPORT_URL = REPO_URL + "/issues"
 class SettingsDialog(QtWidgets.QDialog):
     def __init__(self, router, parent=None, on_controls=None, surface=None,
                  envelope=None, on_change=None, midi=None, on_first_steps=None,
-                 details=None, open_url=None, on_demo=None):
+                 details=None, open_url=None, on_demo=None, on_file=None):
         """`on_controls`, if given, is called by a "Controls…" button: the
         app passes what opens the list of controls. `surface` and `envelope`
         are the two panels whose on-screen text can be switched off here;
@@ -40,6 +40,7 @@ class SettingsDialog(QtWidgets.QDialog):
         self._open_url = open_url or QtGui.QDesktopServices.openUrl
         self._on_first_steps = on_first_steps
         self._on_demo = on_demo
+        self._on_file = on_file
         self.setWindowTitle("synthet-adc · Settings")
         self.setMinimumWidth(400)
 
@@ -138,10 +139,19 @@ class SettingsDialog(QtWidgets.QDialog):
                 "The app plays by itself for under a minute, to show how the strings,\n"
                 "the number keys and the chord keys work. You can play along; the\n"
                 "Stop button on the strings panel ends it.\n"
-                "This window closes, since it happens on the strings.\n"
-                "(To play a MIDI file on the strings, use Load… in the main window.)")
+                "This window closes, since it happens on the strings.")
             self.btnDemo.clicked.connect(self._demo)
             form.addRow("Demo", self.btnDemo)
+        self.btnFile = None
+        if on_file is not None:
+            self.btnFile = QtWidgets.QPushButton("Play a MIDI file…")
+            self.btnFile.setToolTip(
+                "Pick a MIDI file (.mid) and the strings play it, six notes at a time,\n"
+                "with the sound you have chosen. You can play along; the Stop button\n"
+                "on the strings panel ends it.\n"
+                "The same as Load… in the main window, which plays one too.")
+            self.btnFile.clicked.connect(self._file)
+            form.addRow("Your own music", self.btnFile)
         self.btnControls = None
         if on_controls is not None:
             self.btnControls = QtWidgets.QPushButton("All controls…")
@@ -200,6 +210,10 @@ class SettingsDialog(QtWidgets.QDialog):
     def _demo(self):
         self.accept()
         self._on_demo()
+
+    def _file(self):
+        self.accept()
+        self._on_file()
 
     def _report(self):
         self._open_url(QtCore.QUrl(REPORT_URL))

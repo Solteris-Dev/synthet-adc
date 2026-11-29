@@ -513,7 +513,8 @@ class Main(QtWidgets.QMainWindow):
                        surface=self.surface, envelope=self.envelope,
                        on_change=self._save_view, midi=self,
                        on_first_steps=self.start_first_steps,
-                       details=self.report_details, on_demo=self.start_demo).exec()
+                       details=self.report_details, on_demo=self.start_demo,
+                       on_file=self._on_load).exec()
 
     # -- the first steps, and Help ------------------------------------------
     def _flag(self, key, default):
@@ -529,7 +530,8 @@ class Main(QtWidgets.QMainWindow):
         firststeps.py). Done by itself the first time the app runs on a
         machine, and from Settings, Help, whenever it is asked for."""
         self.surface.guide = FirstSteps(N_STRINGS, on_done=self._first_steps_over,
-                                        on_seen=self._first_steps_seen)
+                                        on_seen=self._first_steps_seen,
+                                        on_demo=self.start_demo)
         self.surface.setFocus()
         self.surface.update()
 

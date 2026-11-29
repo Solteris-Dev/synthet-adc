@@ -2013,10 +2013,18 @@ def test_the_first_steps_follow_what_the_player_does():
     assert min(places) < 0 and max(places) > 5 and -0.5 <= min(places) and max(places) <= 5.5
     assert places[0] < places[6] < places[12] and places[14] > places[20] > places[26]
     assert steps.lit() == {}
-    # Only sweeping moves the first step on, and it takes a few plucks.
-    steps.note("click", 2); steps.note("key", 0); steps.note("chord"); steps.note("choke")
+    # Only sweeping moves the first step on, and it takes a few plucks. A
+    # sound made another way first (a click, a key) is said to be one: the
+    # newcomer has got a sound, and is asked for the sweep all the same.
+    steps.note("chord"); steps.note("choke")
+    assert steps.caption(keys) == "Move the mouse up and down across the strings."
+    steps.note("click", 2); steps.note("key", 0)
     assert steps.step == "sweep"
-    for _ in range(firststeps.SWEEP_PLUCKS - 1):
+    assert steps.caption(keys).startswith("That is a sound. Now move the mouse")
+    assert steps.caption(keys, hover=False).startswith("That is a sound. Now hold the left button")
+    steps.note("sweep", 1)
+    assert steps.caption(keys) == "Move the mouse up and down across the strings."
+    for _ in range(firststeps.SWEEP_PLUCKS - 2):
         steps.note("sweep", 1)
     assert steps.step == "sweep"
     steps.note("sweep", 2)
@@ -2041,6 +2049,9 @@ def test_the_first_steps_follow_what_the_player_does():
     assert steps.step == "chord", "strumming before the chord key moved it on"
     steps.note("chord")
     assert "strum again" in steps.caption(keys) and steps.pointer()[0] == "move"
+    # (With the setting where the mouse strums only with its button held,
+    # this step says so, as the first one does.)
+    assert "hold the left button and drag" in steps.caption(keys, hover=False)
     for _ in range(firststeps.CHORD_PLUCKS - 1):
         steps.note("click", 1)
     assert steps.step == "chord"
@@ -2050,7 +2061,7 @@ def test_the_first_steps_follow_what_the_player_does():
     # Muted (the same key, held, mutes): it says so, whatever the step. And
     # in a mode where the mouse does not strum, it says which mode it is for.
     assert steps.caption(keys, muted=True).startswith("The sound is muted. Press Space or Esc")
-    assert "MOUSE_STRUM" in steps.caption(keys, strumming=False)
+    assert f'"{firststeps.strum_mode()}" in the Mode list' in steps.caption(keys, strumming=False)
     assert seen == []
     steps.note("choke")
     assert steps.step == "last" and steps.count() == "5 of 5" and "F1" in steps.caption(keys)
@@ -2090,6 +2101,78 @@ def test_the_first_steps_follow_what_the_player_does():
     # With nobody listening it plays as before.
     r.on_played = None
     r.key_pressed("1"); r.pointer_pressed("mouse", r.string_y(0))
+
+
+def test_the_first_steps_help_a_newcomer_who_is_stuck_and_hand_over_to_the_demo():
+    """Nothing heard a while into a step that asks for a pluck: the caption
+    says where to put the pointer. In the number key step each string is
+    labelled with its own key. And the goodbye offers the demo as a button,
+    where one can be played. Every sentence is a plain value in WORDS."""
+    from synthet import firststeps
+    from synthet.firststeps import FirstSteps, NUDGE_SECONDS, WORDS
+
+    def keys(prefix):
+        named = {"pick_": "1 2 3 4 5 6", "root_": "A S D F G H J K", "choke": "Space"}
+        named.update({f"pick_{n}": str(n) for n in range(1, 7)})
+        return named[prefix]
+
+    # The nudge, in the two steps that ask the mouse for a pluck.
+    steps = FirstSteps(6)
+    steps.tick(0.0)
+    steps.tick(NUDGE_SECONDS - 0.1)
+    assert steps.caption(keys) == WORDS["sweep, move"]
+    steps.tick(NUDGE_SECONDS + 0.1)
+    assert steps.caption(keys) == WORDS["sweep nudge, move"]
+    assert steps.caption(keys, hover=False) == WORDS["sweep nudge, drag"]
+    steps.note("sweep", 0)                               # heard: no more nudging
+    assert steps.caption(keys) == WORDS["sweep, move"]
+    for _ in range(firststeps.SWEEP_PLUCKS - 1):
+        steps.note("sweep", 1)
+    assert steps.step == "click" and steps.caption(keys) == WORDS["click"]
+    steps.tick(2 * NUDGE_SECONDS + 1.0)
+    assert steps.caption(keys) == WORDS["click nudge"]
+    steps.note("click", 2)
+
+    # The number keys, drawn on their strings; a string whose key has been
+    # taken away is left bare.
+    assert steps.step == "key" and steps.labels(keys) == {n: str(n + 1) for n in range(6)}
+    def some(prefix):
+        return "(no key)" if prefix == "pick_3" else keys(prefix)
+    assert steps.labels(some) == {0: "1", 1: "2", 3: "4", 4: "5", 5: "6"}
+    steps.note("key", 3)
+    assert steps.step == "chord" and steps.labels(keys) == {}
+
+    # The goodbye offers the demo. Taken: the steps are over (and seen),
+    # then the demo is asked for, once.
+    seen, over, asked = [], [], []
+    steps = FirstSteps(6, on_done=over.append, on_seen=lambda: seen.append(1),
+                       on_demo=lambda: asked.append(len(over)))
+    steps.tick(0.0)
+    assert steps.offer() is None
+    steps.accept()
+    assert asked == [] and not steps.done
+    for kind in ["sweep"] * firststeps.SWEEP_PLUCKS + ["click", "key", "chord"] \
+            + ["sweep"] * firststeps.CHORD_PLUCKS + ["choke"]:
+        steps.note(kind, 0)
+    assert steps.step == "last" and steps.offer() == WORDS["offer"] == "Play the demo"
+    assert steps.caption(keys) == WORDS["last"] and "demo" in WORDS["last"]
+    steps.accept()
+    assert steps.done and over == [False] and seen == [1]
+    assert asked == [1], "the demo was asked for before the steps were over"
+    steps.accept(); steps.skip()
+    assert asked == [1] and over == [False] and steps.offer() is None
+    # With no demo to play, it says where to find one, and has no button.
+    plain = FirstSteps(6)
+    for kind in ["sweep"] * firststeps.SWEEP_PLUCKS + ["click", "key", "chord"] \
+            + ["sweep"] * firststeps.CHORD_PLUCKS + ["choke"]:
+        plain.note(kind, 0)
+    assert plain.step == "last" and plain.offer() is None
+    assert plain.caption(keys) == WORDS["last, no demo"]
+    # Every sentence fits the band (in characters: see the window tests).
+    for name, words in WORDS.items():
+        shown = words.format(pick=keys("pick_"), chords=keys("root_"), choke="Space",
+                             mode=firststeps.strum_mode())
+        assert len(shown) <= 90 and "{" not in shown, (name, len(shown))
 
 
 def test_a_demo_is_a_list_played_on_a_clock():

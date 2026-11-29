@@ -16,7 +16,47 @@ itself would be another, moved on by a clock.
 What the player does reaches it from the router, one call each (see
 InputRouter.on_played): "sweep", "click", "key" or "all" for a pluck and how
 it was made, "chord" and "open" for the chord keys, "choke".
+
+Every sentence it can say is in WORDS, below, as plain text to change.
 """
+from . import input_router
+
+# What the steps say. {pick}, {chords} and {choke} are filled in with the
+# keys those controls are on; {mode} with what the Mode list calls the mode
+# where the mouse strums. "move" and "drag" are the two ways the mouse can
+# strum: without a button, or with the left one held (a setting).
+WORDS = {
+    "muted": "The sound is muted. Press {choke} or Esc to hear the strings again.",
+    "other mode": "The first steps need the mouse to strum: pick \"{mode}\" in the Mode list.",
+    "sweep, move": "Move the mouse up and down across the strings.",
+    "sweep, drag": "Hold the left button and drag up and down across the strings.",
+    # A sound was made some other way first (a click, a key): it counts.
+    "sweep after a sound, move": "That is a sound. Now move the mouse up and down across the strings.",
+    "sweep after a sound, drag": "That is a sound. Now hold the left button and drag across the strings.",
+    # Nothing heard for a while: where to put the pointer.
+    "sweep nudge, move": "Nothing yet? Put the pointer on the dark panel and move it across the lines.",
+    "sweep nudge, drag": "Nothing yet? On the dark panel, hold the left button and drag across the lines.",
+    "click": "Now click on one string.",
+    "click nudge": "Click right on one of the lines. The ring marks one.",
+    "key": "Press a number key: {pick} each pluck one string.",
+    "chord": "Press a chord key: {chords}. It makes no sound by itself.",
+    "strum, move": "Now strum again: the strings play that chord.",
+    "strum, drag": "Now hold the left button and drag across again: the strings play that chord.",
+    "choke": "Press {choke} to stop the strings.",
+    "last": "That is all it takes. The demo puts it together; F1 lists every control.",
+    "last, no demo": "That is all it takes. The gear button has Help and a demo; F1 lists every control.",
+    # The button beside the last sentence.
+    "offer": "Play the demo",
+}
+# With no pluck heard this many seconds into a step that asks for one, the
+# caption says where to put the pointer.
+NUDGE_SECONDS = 8.0
+
+
+def strum_mode():
+    """What the mode where the mouse strums is called on screen."""
+    mode = input_router.Mode.MOUSE_STRUM
+    return getattr(input_router, "MODE_LABELS", {}).get(mode, mode.name)
 
 # How many plucks finish the first step, and the one after a chord key.
 SWEEP_PLUCKS = 4
@@ -40,16 +80,19 @@ class FirstSteps:
     stop_word = "Skip"
     stop_loud = False
 
-    def __init__(self, n_strings=6, on_done=None, on_seen=None):
+    def __init__(self, n_strings=6, on_done=None, on_seen=None, on_demo=None):
         """`on_seen()` is called once, when the player has done the last
         thing asked of them or has skipped: from then on the steps count as
         seen, even if the app is closed while the goodbye is still up.
         `on_done(skipped)` is called once, when the goodbye is over or the
-        steps are skipped: there is nothing more to show."""
+        steps are skipped: there is nothing more to show. `on_demo()`, if
+        given, plays the demo: the goodbye then offers it as a button."""
         self.n = int(n_strings)
         self.on_done = on_done
         self.on_seen = on_seen
+        self.on_demo = on_demo
         self._seen = False
+        self._other = False          # a sound made another way, in the sweep step
         self.index = 0
         self.done = False
         self._plucks = 0             # plucks counted towards the step in hand
@@ -79,27 +122,26 @@ class FirstSteps:
         `hover` is whether the mouse strums without a button held;
         `strumming` whether the mouse strums at all (it does not in the
         other two modes); `muted` whether the app is muted."""
-        if muted:
-            return (f"The sound is muted. Press {keys('choke')} or Esc to hear the "
-                    "strings again.")
-        if not strumming:
-            return "The first steps are for the MOUSE_STRUM mode: pick it in the Mode list."
+        how = "move" if hover else "drag"
+        waited = self._plucks == 0 and self._elapsed() >= NUDGE_SECONDS
         step = self.step
-        if step == "sweep":
-            if hover:
-                return "Move the mouse up and down across the strings."
-            return "Hold the left button and drag up and down across the strings."
-        if step == "click":
-            return "Now click on one string."
-        if step == "key":
-            return f"Press a number key: {keys('pick_')} each pluck one string."
-        if step == "chord":
-            if not self._chord:
-                return f"Press a chord key: {keys('root_')}. It makes no sound by itself."
-            return "Now strum again: the strings play that chord."
-        if step == "choke":
-            return f"Press {keys('choke')} to stop the strings."
-        return "That is all it takes. The gear button has Help and a demo; F1 lists every control."
+        if muted:
+            words = "muted"
+        elif not strumming:
+            words = "other mode"
+        elif step == "sweep":
+            words = (f"sweep after a sound, {how}" if self._other and self._plucks == 0
+                     else f"sweep nudge, {how}" if waited else f"sweep, {how}")
+        elif step == "click":
+            words = "click nudge" if waited else "click"
+        elif step == "chord":
+            words = f"strum, {how}" if self._chord else "chord"
+        elif step == "last":
+            words = "last" if self.on_demo is not None else "last, no demo"
+        else:
+            words = step
+        return WORDS[words].format(pick=keys("pick_"), chords=keys("root_"),
+                                   choke=keys("choke"), mode=strum_mode())
 
     # -- what the panel draws -------------------------------------------------
     def pointer(self):
@@ -116,6 +158,30 @@ class FirstSteps:
         if self.step == "click":
             return ("press", float(CLICK_STRING), (elapsed % CLICK_SECONDS) / CLICK_SECONDS)
         return None
+
+    def labels(self, keys):
+        """Words to draw on the strings, as {string: text}: in the number
+        key step, each string's own key. `keys` as for caption."""
+        if self.step != "key":
+            return {}
+        named = {string: keys(f"pick_{string + 1}") for string in range(self.n)}
+        return {string: key for string, key in named.items() if key and " " not in key}
+
+    def offer(self):
+        """What its second button says, or None for no such button: with
+        the goodbye, the way into the demo."""
+        if self.step == "last" and self.on_demo is not None and not self.done:
+            return WORDS["offer"]
+        return None
+
+    def accept(self):
+        """The offered button was pressed: the steps are over, and the demo
+        plays."""
+        if self.offer() is None:
+            return
+        on_demo = self.on_demo
+        self._finish(skipped=False)
+        on_demo()
 
     def lit(self):
         """Strings to light up, as {string: how much, 0 to 1}."""
@@ -142,6 +208,10 @@ class FirstSteps:
             self._plucks += 1
             if self._plucks >= SWEEP_PLUCKS:
                 self._next()
+        elif step == "sweep" and kind in PLUCKS:
+            # A sound, made another way: it is said to be one, and the
+            # sweep is still what is asked for.
+            self._other = True
         elif step == "click" and kind == "click":
             self._next()
         elif step == "key" and kind in ("key", "all"):
@@ -169,6 +239,7 @@ class FirstSteps:
         self.index = min(self.index + 1, len(STEPS) - 1)
         self._plucks = 0
         self._chord = False
+        self._other = False
         self._since = self._now
         if self.step == "last":
             self._mark_seen()

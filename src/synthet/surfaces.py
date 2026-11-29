@@ -364,6 +364,15 @@ class PerformanceSurface(QtWidgets.QWidget):
             self._arriving["tablet"] = True
         super().leaveEvent(ev)
 
+    _offer_rect = None          # where the guide's second button is, when it has one
+
+    def _offer_pressed(self, pos):
+        """Whether a press at `pos` is on the guide's second button (the
+        first steps' way into the demo). As for Skip, it plucks nothing."""
+        return (self.guide is not None and self._offer_rect is not None
+                and callable(getattr(self.guide, "accept", None))
+                and self._offer_rect.contains(pos.toPoint()))
+
     def _skip_pressed(self, pos):
         """Whether a press at `pos` is on the guide's button ("Skip" for
         the first steps, "Stop" for a demo). It is then the guide's, and
@@ -375,6 +384,10 @@ class PerformanceSurface(QtWidgets.QWidget):
 
     def mousePressEvent(self, ev):
         self.setFocus()
+        if self._offer_pressed(ev.position()):
+            self._offer_rect = None
+            self.guide.accept()
+            return
         if self._skip_pressed(ev.position()):
             self.guide.skip()
             return
@@ -584,13 +597,13 @@ class PerformanceSurface(QtWidgets.QWidget):
             p.drawText(text_x, hint_y, hint)
             p.setFont(f)
 
+    def _guide_keys(self, prefix):
+        """The keys bound to the controls whose names start with `prefix`."""
+        return " ".join(self.router.keymap.keys(prefix)) or "(no key)"
+
     def _guide_caption(self, guide):
         """What the guide says now, with the keys as they are bound."""
-        keymap = self.router.keymap
-
-        def keys(prefix):
-            return " ".join(keymap.keys(prefix)) or "(no key)"
-
+        keys = self._guide_keys
         return guide.caption(keys, hover=self.router.hover_strum,
                              strumming=self.router.role_of("mouse") is Role.STRUM,
                              muted=bool(getattr(self.router.engine, "muted", False)))
@@ -629,6 +642,15 @@ class PerformanceSurface(QtWidgets.QWidget):
         bm = QtGui.QFontMetrics(button_font)
         skip_w = bm.horizontalAdvance(skip) + (30 if loud else 18)
         width = right - left
+        # A second button, when the guide offers something (the first steps'
+        # way into the demo): to the left of Skip, and drawn to be seen.
+        offer = getattr(guide, "offer", None)
+        offer = offer() if callable(offer) else None
+        offer_font = QtGui.QFont(small); offer_font.setPointSize(10); offer_font.setBold(True)
+        offer_text = f"\u25b6 {offer}" if offer else ""
+        offer_w = QtGui.QFontMetrics(offer_font).horizontalAdvance(offer_text) + 26 if offer else 0
+        self._offer_rect = None
+        skip_w += offer_w               # the room both buttons take, at the right
         chosen = None
         for with_tail in (True, False):
             tail_w = sm.horizontalAdvance(tail) + 16 if with_tail else 0
@@ -652,7 +674,12 @@ class PerformanceSurface(QtWidgets.QWidget):
         # Where it lies over the top string, the string shows through it.
         p.fillRect(band, QtGui.QColor(10, 10, 14, 150 if over_a_string else 225))
         baseline = band.top() + 2 + fm.ascent()
+        skip_w -= offer_w
         self._skip_rect = QtCore.QRect(band.right() - skip_w + 1, band.top(), skip_w, height)
+        if offer:
+            self._offer_rect = QtCore.QRect(self._skip_rect.left() - offer_w, band.top(),
+                                            offer_w, height)
+        skip_w += offer_w
         room = width - skip_w - (sm.horizontalAdvance(tail) + 16 if with_tail else 0) - 20
         p.setFont(font)
         p.setPen(QtGui.QColor(255, 226, 150))
@@ -679,7 +706,20 @@ class PerformanceSurface(QtWidgets.QWidget):
         p.setFont(small)
         if with_tail:
             p.setPen(QtGui.QColor(140, 140, 156))
-            p.drawText(self._skip_rect.left() - sm.horizontalAdvance(tail) - 8, baseline, tail)
+            p.drawText(self._skip_rect.left() - offer_w - sm.horizontalAdvance(tail) - 8,
+                       baseline, tail)
+        if self._offer_rect is not None:
+            face = QtCore.QRectF(self._offer_rect).adjusted(3, 2, -3, -2)
+            p.setRenderHint(QtGui.QPainter.Antialiasing, True)
+            p.setPen(QtCore.Qt.NoPen)
+            p.setBrush(QtGui.QColor(255, 226, 150))
+            p.drawRoundedRect(face, 4, 4)
+            p.setBrush(QtCore.Qt.NoBrush)
+            p.setRenderHint(QtGui.QPainter.Antialiasing, False)
+            p.setFont(offer_font)
+            p.setPen(QtGui.QColor(20, 20, 26))
+            p.drawText(face, QtCore.Qt.AlignCenter, offer_text)
+            p.setFont(small)
         face = QtCore.QRectF(self._skip_rect).adjusted(3, 2, -3, -2)
         p.setRenderHint(QtGui.QPainter.Antialiasing, True)
         if loud:
@@ -703,6 +743,26 @@ class PerformanceSurface(QtWidgets.QWidget):
             p.fillRect(line, QtGui.QColor(70, 70, 84))
             p.fillRect(QtCore.QRect(line.left(), line.top(), int(round(line.width() * done)), 2),
                        QtGui.QColor(255, 226, 150))
+
+        # Words on the strings themselves (the first steps: each string's
+        # number key, at its left end).
+        labels = getattr(guide, "labels", None)
+        labels = labels(self._guide_keys) if callable(labels) else {}
+        for string, text in labels.items():
+            if 0 <= string < len(rows):
+                cap_w = max(20, sm.horizontalAdvance(text) + 12)
+                # On its string, but clear of the band above the first one
+                # and of the hint line below the last.
+                top = max(band.bottom() + 3, min(r.top() + rows[-1] - 10, r.top() + rows[string] - 8))
+                cap = QtCore.QRectF(left + 14, top, cap_w, 16)
+                p.setRenderHint(QtGui.QPainter.Antialiasing, True)
+                p.setPen(QtGui.QPen(QtGui.QColor(255, 226, 150), 1))
+                p.setBrush(QtGui.QColor(20, 20, 26))
+                p.drawRoundedRect(cap, 4, 4)
+                p.setRenderHint(QtGui.QPainter.Antialiasing, False)
+                p.setBrush(QtCore.Qt.NoBrush)
+                p.setPen(QtGui.QColor(255, 226, 150))
+                p.drawText(cap, QtCore.Qt.AlignCenter, text)
 
         # The pointer: a mark for the hand, not a copy of the real cursor.
         muted = bool(getattr(self.router.engine, "muted", False))
