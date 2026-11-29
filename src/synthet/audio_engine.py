@@ -13,8 +13,7 @@ only) and the reverb (reverb.py), which is where the signal becomes stereo.
 Improvements over the reference `python-instrument-thingie` engine:
 * Output-only `sounddevice` stream (it's a synth — no broken duplex input path).
 * The reverb is our own NumPy code, so the instrument needs nothing beyond
-  NumPy + sounddevice. `pedalboard` is only used if a plugin is loaded with
-  `set_vst3` (nothing in the app calls that yet).
+  NumPy + sounddevice.
 * The playhead-driven `Automation` is sampled inside the callback, so drawn
   envelopes automate gain / brightness / reverb in real time.
 * Output safety: a per-bank level trim, a soft limiter and a master volume
@@ -71,14 +70,6 @@ from .envelope import Automation, saved_lane
 from .levels import DEFAULT_MASTER_PERCENT, bank_trim, master_amp, soft_limit
 from . import overdrive as drive_fx
 from . import reverb as reverb_fx
-
-# pedalboard is optional — degrade gracefully if it (or a plugin host) is absent.
-try:
-    from pedalboard import Pedalboard, load_plugin
-    _HAVE_PEDALBOARD = True
-except Exception:  # pragma: no cover - environment dependent
-    Pedalboard = load_plugin = None
-    _HAVE_PEDALBOARD = False
 
 # A bank that misbehaves must not be able to load the reverb's feedback loop
 # with something that never dies: non-finite samples become silence and the
@@ -247,7 +238,6 @@ class AudioEngine:
         self.reverb_params = dict(reverb_fx.DEFAULTS)
         self.reverb_on = True
         self._reverb_live = True           # the audio thread's copy of reverb_on
-        self.board = None                  # a pedalboard plugin chain, see set_vst3
 
         # Times the sound card ran dry because a block was late (dropouts),
         # and blocks that could not be made at all (see _stream_callback).
@@ -677,17 +667,6 @@ class AudioEngine:
         return {name: float(lane["default"]) for name, lane in state["lanes"].items()}
 
     # -- FX ---------------------------------------------------------------
-    def set_vst3(self, path):
-        """Insert a VST3/AU plugin ahead of the built-in FX (no-op without
-        pedalboard, which is GPLv3 and never part of the Windows download)."""
-        if not _HAVE_PEDALBOARD:
-            return False
-        plugin = load_plugin(path)
-        chain = list(self.board) if self.board else []
-        chain.insert(0, plugin)
-        self.board = Pedalboard(chain)
-        return True
-
     # -- the audio callback ----------------------------------------------
     def _hand_over(self, bank):
         """Audio thread: put `bank` in the sounding bank's place, playing
@@ -940,9 +919,6 @@ class AudioEngine:
         # reports nothing). Nothing shows while muted: nothing is heard.
         self.snarl_depth = 0.0 if muted else float(getattr(self.synth, "snarl_depth", 0.0))
         self.ringing = int(getattr(self.synth, "ringing", 0))
-
-        if self.board is not None:
-            mono = self.board(mono.reshape(-1, 1), self.sr, reset=False).reshape(-1)
 
         # The bank trim goes ahead of the FX chain so every bank reaches it
         # at a comparable level.

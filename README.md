@@ -76,8 +76,7 @@ Both are 64-bit, for Windows 10 and 11. Three things to expect:
 
 Everything the app does is in the download: the reverb and the overdrive are
 built in, and a MIDI keyboard plays the strings when one is connected.
-`pedalboard`, which is GPLv3, is still left out of it; the licences of what is
-bundled are in the About box.
+The licences of what is bundled are in the About box.
 
 Recordings made with **Rec** are saved to `Music\synthet-adc`.
 
@@ -124,9 +123,7 @@ python run.py
 Both paths are equivalent; use whichever you prefer. The optional `midi`
 extra adds MIDI (notes that play the strings, and mode switching); without it
 the app runs the same, played and switched from the window. The reverb and the overdrive are built in and
-need nothing extra. (There is also an `fx` extra, which installs `pedalboard`,
-a GPLv3 library, for hosting VST3 plugins from code. Nothing in the app's
-window uses it yet.)
+need nothing extra.
 
 ### Platform notes
 

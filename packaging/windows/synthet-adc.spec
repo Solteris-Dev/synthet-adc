@@ -33,8 +33,9 @@ a = Analysis(
            + [(LOGO, branding.LOGO_DIR)]),     # the window icon and the About box
     # mido picks its backend by name at run time, so nothing imports these.
     hiddenimports=["mido.backends.rtmidi", "rtmidi"],
-    # pedalboard (the optional FX chain) is GPLv3; bundling it would put the
-    # whole download under the GPL. Leave it out even if it is installed.
+    # pedalboard is GPLv3; bundling it would put the whole download under
+    # the GPL. The app no longer uses it at all; this keeps it out even if
+    # it is installed on the machine that builds.
     # setuptools is build tooling that a hook drags in; the app never uses it.
     excludes=["pedalboard", "tkinter", "setuptools", "pkg_resources"],
 )
