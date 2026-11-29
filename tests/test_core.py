@@ -2110,7 +2110,8 @@ def test_a_demo_is_a_list_played_on_a_clock():
         ["sweep", -0.5, 5.5, 1.0, 0.3], ["wait", 1.0],
         ["say", "{choke} and {nothing} and { braces"], ["click", 3], ["wait", 1.0],
         ["key", "root_1", 0.5], ["wait", 2.0]]}, stage, 6)
-    assert player.title() == "Demo · Looks" and player.takes_over and player.stop_word == "Stop"
+    assert player.title() == "Demo · Looks" and player.stop_word == "Stop"
+    assert player.stop_loud, "a demo's Stop is the only thing that ends it: it is drawn to be seen"
     player.tick(10.0)
     assert player.caption(keys) == "Keys: 1 2 3 4 5 6." and player.pointer() is None
     assert player.keys_down() == [] and player.lit() == {}
@@ -2132,6 +2133,20 @@ def test_a_demo_is_a_list_played_on_a_clock():
     assert player.keys_down() == ["root_1"], "a key stays shown a moment after it comes up"
     player.tick(10.0 + 5.2)
     assert player.keys_down() == []
+    # A mode is a step too. And whatever is played on the app while a demo
+    # runs, by the player or by the demo, the stage is told (it is how the
+    # app knows what the player has set for themselves meanwhile).
+    stage = Stage()
+    player = DemoPlayer({"steps": [["mode", "MOUSE_STRUM"], ["wait", 1.0]]}, stage, 6)
+    player.tick(5.0)
+    player.note("chord"); player.note("sweep", 3)
+    assert stage.calls == [("set_mode", "MOUSE_STRUM"), ("heard", "chord", None),
+                           ("heard", "sweep", 3)], stage.calls
+
+    class Deaf:                                          # a stage that does not listen
+        def set_mode(self, name): pass
+    DemoPlayer({"steps": [["mode", "MOUSE_STRUM"]]}, Deaf(), 6).note("chord")
+
     # Stopped: over at once, once, and nothing more is done.
     stage, over = Stage(), []
     player = DemoPlayer({"steps": [["sweep", -0.5, 5.5, 2.0, 0.3]]}, stage, 6, on_done=over.append)
@@ -2147,6 +2162,7 @@ def test_a_demo_is_a_list_played_on_a_clock():
     # only for the koto.
     for snarls in (False, True):
         tour = demo.check(demo.tour(snarls=snarls))
+        assert tour["steps"][0] == ["mode", "MOUSE_STRUM"], "its words are about that mode"
         for text, seconds in demo.captions(tour):
             assert seconds >= demo.read_seconds(text), (text, seconds, demo.read_seconds(text))
         assert not any(step[0] in ("synth", "note") for step in tour["steps"])
@@ -2171,6 +2187,22 @@ def test_a_demo_is_a_list_played_on_a_clock():
             assert str(said), bad
     assert demo.check({"name": 5, "steps": []})["name"] == "A demo"
     folder = tempfile.mkdtemp()
+    # Which files are to be played, and which are something else (a saved
+    # session is JSON too): by the name for a MIDI file, by what is in it
+    # for the rest.
+    session = os.path.join(folder, "session.json")
+    with open(session, "w", encoding="utf-8") as f:
+        json.dump({"version": 2, "mode": "MOUSE_STRUM", "tuning": [40, 45, 50, 55, 59, 64]}, f)
+    listed = os.path.join(folder, "listed.json")
+    with open(listed, "w", encoding="utf-8") as f:
+        json.dump({"steps": [["wait", 1]]}, f)
+    junk = os.path.join(folder, "junk.json")
+    with open(junk, "w", encoding="utf-8") as f:
+        f.write("[1, 2")
+    assert demo.is_demo_file(listed) and demo.is_demo_file(os.path.join(folder, "Any.MID"))
+    assert demo.is_demo_file("song.midi")
+    for other in (session, junk, os.path.join(folder, "missing.json"), folder):
+        assert not demo.is_demo_file(other), other
     path = os.path.join(folder, "mine.json")
     with open(path, "w", encoding="utf-8") as f:
         json.dump({"name": "Mine", "steps": [["say", "Hello."], ["wait", 1]]}, f)

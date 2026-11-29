@@ -17,7 +17,7 @@ import time
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from .audio_engine import AudioEngine
-from .input_router import InputRouter, Mode
+from .input_router import CLICK_VELOCITY, InputRouter, Mode
 from .surfaces import (PerformanceSurface, EnvelopeEditor, ControlBar, FxBar,
                        DEFAULT_SYNTH, is_key_name)
 from .settings import SettingsDialog
@@ -114,38 +114,74 @@ class _Note:
 class _DemoStage:
     """What a demo's list is carried out on (see demo.py): this window,
     through the calls its own mouse and keys end in. Nothing here moves the
-    real mouse or fakes a real key."""
+    real mouse or fakes a real key.
+
+    The player may be playing along, so the stage keeps note of what the
+    demo itself has changed (`owns`: the synth, the mode, the chord). When
+    the demo ends, those are put back, and not one of them that the player
+    has set for themselves in the meantime: theirs stays."""
 
     def __init__(self, win, notes):
         self.win, self.notes = win, notes
+        self.owns = set()
+        self.snarling = False               # the demo has the snarl key down
+
+    def _do(self, what, *args):
+        return self.win._as_the_demo(what, *args)
 
     def pluck(self, string, strength):
         # As a sweep of the mouse plucks, with the strength the list gives
         # (a real sweep's comes from its speed and the window's size).
-        self.win.router._fire_strum(int(string), float(strength))
+        self._do(self.win.router._fire_strum, int(string), float(strength))
 
     def click(self, string):
-        router = self.win.router
-        router.pointer_pressed("mouse", router.string_y(int(string)))
-        router.pointer_released("mouse")
+        # As a click on a string plucks (see InputRouter.pointer_pressed),
+        # whichever mode the player has the app in by now.
+        self._do(self.win.router._fire_strum, int(string), CLICK_VELOCITY, False, "click")
 
     def key_down(self, control):
-        if control in self.win.router.keymap.to_dict():
-            self.win.router.do(control)
+        router = self.win.router
+        if control not in router.keymap.to_dict():
+            return
+        if control == "open" or control.startswith(("root_", "quality_")):
+            self.owns.add("chord")
+        if control == "snarl":
+            self.snarling = True
+        self._do(router.do, control)
 
     def key_up(self, control):
-        if control == "snarl":
-            self.win.router.release_held()
+        if control == "snarl" and self.snarling:
+            self.snarling = False
+            self._do(self.win.router.release_held)
 
     def set_synth(self, name):
-        if name in self.win.engine.SYNTHS:
-            self.win._as_the_demo(self.win._pick_synth, name)
+        if name in self.win.engine.SYNTHS and name != self.win.engine.synth_name:
+            self.owns.add("synth")
+            self._do(self.win._pick_synth, name)
+
+    def set_mode(self, name):
+        if name in Mode.__members__ and self.win.router.mode is not Mode[name]:
+            self.owns.add("mode")
+            self._do(self.win.router.set_mode, Mode[name])
 
     def note_on(self, note, strength):
         self.notes.handle(_Note("note_on", note, max(1, min(127, round(strength * 127)))))
 
     def note_off(self, note):
         self.notes.handle(_Note("note_off", note))
+
+    def heard(self, kind, string=None):
+        """Something was played on the app. A chord key that the player
+        pressed makes the chord theirs."""
+        if kind in ("chord", "open") and not self.win._demo_acting:
+            self.owns.discard("chord")
+
+    def let_go(self):
+        """The demo is over: nothing of its own is left held."""
+        self.notes.release_all()
+        if self.snarling:
+            self.snarling = False
+            self.win.router.release_held()
 
 
 class Main(QtWidgets.QMainWindow):
@@ -198,8 +234,7 @@ class Main(QtWidgets.QMainWindow):
         # found when it began, to be put back when it ends.
         self._demo = None
         self._demo_saved = None
-        self._demo_notes = None
-        self._demo_keep = ()
+        self._demo_label = None             # what its last note wrote in the readout
         self._demo_acting = False
         self.controls.saveRequested.connect(self._on_save)
         self.controls.loadRequested.connect(self._on_load)
@@ -407,10 +442,9 @@ class Main(QtWidgets.QMainWindow):
     # -- mode sync --------------------------------------------------------
     def _on_mode_change(self, mode: Mode):
         if self._demo is not None and not self._demo_acting:
-            # The player chose a mode while a demo was on: the demo ends,
-            # and their mode is the one that stays.
-            self._demo_keep = ("mode",)
-            self._demo.skip()
+            # The player chose a mode while a demo was on: it is theirs, and
+            # stays when the demo ends.
+            self._demo.stage.owns.discard("mode")
         self.controls.set_mode_display(mode)
 
     def _show_synth_options(self):
@@ -422,8 +456,7 @@ class Main(QtWidgets.QMainWindow):
 
     def _on_synth(self, name: str):
         if self._demo is not None and not self._demo_acting:
-            self._demo_keep = ("synth",)        # as for a mode chosen during a demo
-            self._demo.skip()
+            self._demo.stage.owns.discard("synth")   # as for a mode chosen during a demo
         if name == self.engine.synth_name:
             return                             # its button was clicked again: nothing to do
         if self.engine.set_synth(name):
@@ -445,8 +478,7 @@ class Main(QtWidgets.QMainWindow):
                        surface=self.surface, envelope=self.envelope,
                        on_change=self._save_view, midi=self,
                        on_first_steps=self.start_first_steps,
-                       details=self.report_details, on_demo=self.start_demo,
-                       on_demo_file=self.play_demo_file).exec()
+                       details=self.report_details, on_demo=self.start_demo).exec()
 
     # -- the first steps, and Help ------------------------------------------
     def _flag(self, key, default):
@@ -495,16 +527,16 @@ class Main(QtWidgets.QMainWindow):
         """Play a demo on the strings panel (see demo.py): the tour the app
         comes with, or `steps`, a demo from a file. True if it started.
 
-        It plays in MOUSE_STRUM, with the sound on and with no bend, and
-        when it ends, or is stopped by a click, a key or the mute, the mode,
-        the synth, the chord, the bend and what the readout said are put
-        back as they were.
-        Nothing remembered between runs is touched, and neither are the
-        envelopes."""
+        The player can play along: their mouse, keys and choices work as
+        ever while it plays, and only its Stop button on the panel ends it.
+        When it is over, what the demo itself changed (the mode, the synth,
+        the chord) is put back, but not what the player has set for
+        themselves meanwhile. Nothing remembered between runs is touched,
+        and neither are the envelopes."""
         if not isinstance(steps, dict):         # a button's "checked", or nothing
             steps = demos.tour(snarls=self.engine.synth_name == "modulokoto")
         self.stop_demo()
-        notes = MidiNotes(self.engine, N_STRINGS, on_note=self._show_midi_note)
+        notes = MidiNotes(self.engine, N_STRINGS, on_note=self._show_demo_note)
         try:
             player = DemoPlayer(steps, _DemoStage(self, notes), N_STRINGS,
                                 on_done=self._demo_over)
@@ -515,27 +547,32 @@ class Main(QtWidgets.QMainWindow):
                             "root": self.router._chord_root, "quality": self.router.quality,
                             "label": self.surface._pitch_label,
                             "bend": self.router.current_bend}
-        self._demo_notes, self._demo_keep = notes, ()
+        self._demo_label = None
         if self.engine.muted:
-            self.controls.btnMute.setChecked(False)
-        self._as_the_demo(self.router.set_mode, Mode.MOUSE_STRUM)
-        # No bend while it plays: a bend left on would move every note of
-        # the demo, a MIDI file's most of all.
-        self.router.current_bend = 0.0
-        self.engine.set_bend(0.0)
+            self.controls.btnMute.setChecked(False)      # asked for: to be heard
         self._demo = player
         self.surface.guide = player
         self.surface.setFocus()
         self.surface.update()
         return True
 
-    def play_demo_file(self, path=None):
-        """Ask for a file and play it as a demo: a MIDI file, or a list of
-        steps saved as JSON. True if it started."""
-        if not isinstance(path, str):
-            path, _ = QtWidgets.QFileDialog.getOpenFileName(
-                self, "Play a MIDI file or a demo", "",
-                "MIDI files and demos (*.mid *.midi *.json)")
+    def _show_demo_note(self, string, strength, note):
+        self._show_midi_note(string, strength, note)
+        self._demo_label = self.surface._pitch_label
+
+    def open_file(self, path):
+        """A file chosen with Load…: a MIDI file, or a demo saved as a list
+        of steps, is played on the strings; anything else is taken for a
+        saved session. True if it was played or loaded."""
+        if not path:
+            return False
+        if demos.is_demo_file(path):
+            return self.play_demo_file(path)
+        return self._load_session_from(path)
+
+    def play_demo_file(self, path):
+        """Play a file as a demo: a MIDI file, or a list of steps saved as
+        JSON. True if it started."""
         if not path:
             return False
         try:
@@ -550,35 +587,41 @@ class Main(QtWidgets.QMainWindow):
             self._demo.skip()
 
     def _demo_over(self, stopped):
-        """The demo has run out or been stopped: quiet, and everything it
-        changed back as it was (but for what the player has just chosen
-        themselves, see _on_mode_change)."""
-        saved, keep = self._demo_saved, self._demo_keep
-        self._demo, self._demo_saved, self._demo_keep = None, None, ()
+        """The demo has run out, or its Stop button was pressed. Nothing of
+        its own is left held; stopped, the strings are choked as well (run
+        out, its last notes ring as it left them). Then what the demo
+        itself changed is put back as it was: see _DemoStage."""
+        saved, stage = self._demo_saved, self._demo.stage
+        self._demo, self._demo_saved = None, None
         self.surface.guide = None
-        self._demo_notes.release_all()
-        self._demo_notes = None
-        self.router.release_held()
-        self.engine.damp_all()
+        stage.let_go()
+        if stopped:
+            self.engine.damp_all()
         self._demo_acting = True
         try:
-            if "synth" not in keep and saved["synth"] != self.engine.synth_name:
+            if "synth" in stage.owns and saved["synth"] != self.engine.synth_name:
                 self._pick_synth(saved["synth"])
-            if "mode" not in keep and self.router.mode is not saved["mode"]:
+            if "mode" in stage.owns and self.router.mode is not saved["mode"]:
                 self.router.set_mode(saved["mode"])
-            self.router.quality = saved["quality"]
-            if saved["root"] is None:
-                self.router._chord_root = None
-                self.engine.set_bend(0.0)
-                self.engine.open_strings()
-            else:
-                self.router._fret(saved["root"])
-            # The bend last: fretting a chord, or letting go of one, takes
-            # the bend off. The router's own note of it goes back with it,
-            # since that is what the pitch marker shows.
-            self.router.current_bend = saved["bend"]
-            self.engine.set_bend(saved["bend"])
-            self.surface._on_pitch(saved["label"])
+            if "chord" in stage.owns:
+                # A chord key takes any bend off, the demo's too. If no bend
+                # has been put on since, the one from before comes back with
+                # the chord; one the player has put on meanwhile is theirs.
+                # (The router's own note of the bend goes with the engine's:
+                # it is what the pitch marker shows.)
+                bend = self.router.current_bend or saved["bend"]
+                self.router.quality = saved["quality"]
+                if saved["root"] is None:
+                    self.router._chord_root = None
+                    self.engine.open_strings()
+                else:
+                    self.router._fret(saved["root"])
+                self.router.current_bend = bend
+                self.engine.set_bend(bend)
+                self.surface._on_pitch(saved["label"])
+            elif self._demo_label is not None and self.surface._pitch_label == self._demo_label:
+                # The readout still says the demo's last note: back to what it said.
+                self.surface._on_pitch(saved["label"])
         finally:
             self._demo_acting = False
         self.surface.update()
@@ -672,8 +715,6 @@ class Main(QtWidgets.QMainWindow):
     def _on_mute(self, on: bool):
         """Emergency kill switch: silence output and choke every ringing string
         so nothing blares back when unmuted."""
-        if on:
-            self.stop_demo()               # a demo nobody can hear is over
         self.engine.set_mute(on)           # muting kills what is ringing, see there
         self.controls.status.setText("MUTED — press Esc, Space or Mute to resume" if on else "")
 
@@ -751,9 +792,11 @@ class Main(QtWidgets.QMainWindow):
 
     def _on_load(self):
         path, _ = QtWidgets.QFileDialog.getOpenFileName(
-            self, "Load session", "", "JSON (*.json)")
+            self, "Load a session, or a MIDI file to play", "",
+            "Sessions, MIDI files and demos (*.json *.mid *.midi);;"
+            "Sessions and demos (*.json);;MIDI files (*.mid *.midi)")
         if path:
-            self._load_session_from(path)
+            self.open_file(path)
 
     def _load_session_from(self, path):
         # apply_session checks the whole file before it changes anything, so

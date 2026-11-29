@@ -26,6 +26,7 @@ The steps, each a list whose first item says what it is:
                                    keymap.py: "root_1", "pick_3", "choke"...)
                                    goes down, and comes up `seconds` later.
     ["synth", name]                switch to that synth.
+    ["mode", name]                 switch to that input mode ("MOUSE_STRUM").
     ["note", note, strength, seconds]
                                    a string sounds that MIDI note for that
                                    long, as a MIDI keyboard would play it.
@@ -48,8 +49,12 @@ thing happens, counted from the demo's start and not from frame to frame.
 So it plays the same in a small window as in a large one, on a slow machine
 as on a fast one, and when it is made into a video. (What it plays *on* is
 the player's: the synth unless the list picks one, the tuning, the chord the
-strings were on until the list presses a chord key, the envelopes and the
-volume. Any bend is taken off for as long as it plays.)
+strings were on until the list presses a chord key, any bend, the envelopes
+and the volume.)
+
+The player can play along the whole time: their mouse and keys work as
+ever while a demo plays, and only its Stop button ends it. So a demo is
+also something to play over, a MIDI file most of all.
 
 This is the logic only, with no window in it.
 """
@@ -71,7 +76,8 @@ TAIL_SECONDS = 1.0
 READ_SECONDS = 2.0
 READ_SECONDS_A_WORD = 0.32
 
-KINDS = {"say": 1, "wait": 1, "sweep": 4, "click": 1, "key": 2, "synth": 1, "note": 3}
+KINDS = {"say": 1, "wait": 1, "sweep": 4, "click": 1, "key": 2, "synth": 1, "mode": 1,
+         "note": 3}
 
 
 class DemoError(ValueError):
@@ -92,7 +98,7 @@ def check(demo):
         kind, values = step[0], list(step[1:])
         if len(values) != KINDS[kind]:
             raise DemoError(f"{where} ({kind}) should have {KINDS[kind]} values, not {len(values)}")
-        texts = {"say": (0,), "key": (0,), "synth": (0,)}.get(kind, ())
+        texts = {"say": (0,), "key": (0,), "synth": (0,), "mode": (0,)}.get(kind, ())
         for at, value in enumerate(values):
             if at in texts:
                 if not isinstance(value, str) or not value:
@@ -106,6 +112,20 @@ def check(demo):
             raise DemoError(f"{where} is not a MIDI note: {values[0]!r}")
         steps.append([kind] + values)
     return {"name": name if isinstance(name, str) and name else "A demo", "steps": steps}
+
+
+def is_demo_file(path):
+    """Whether the file at `path` is one to play: a MIDI file by its name,
+    or JSON holding a list of steps. (A saved session is JSON too, and has
+    no such list.) A file that cannot be read is not one."""
+    if str(path).lower().endswith((".mid", ".midi")):
+        return True
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            held = json.load(f)
+    except (OSError, ValueError):
+        return False
+    return isinstance(held, dict) and isinstance(held.get("steps"), list)
 
 
 def load(path):
@@ -187,16 +207,19 @@ def captions(demo):
 
 
 class DemoPlayer:
-    # A guide that takes the strings over: while it is up the panel leaves
-    # the real mouse alone, and a real click or key ends it.
-    takes_over = True
+    # What ends it is its button on the panel, and nothing else: the player
+    # is free to play along. So the button is drawn to be seen.
     stop_word = "Stop"
+    stop_loud = True
 
     def __init__(self, demo, stage, n_strings=6, on_done=None):
         """`stage` does what the list says: pluck(string, strength),
         click(string), key_down(control), key_up(control), set_synth(name),
-        note_on(note, strength), note_off(note). `on_done(stopped)` is
-        called once, when the list has run out or the demo is stopped."""
+        set_mode(name), note_on(note, strength), note_off(note). If it has
+        a `heard(kind, string)`, it is told what is played on the app while
+        the demo runs, the player's doings and its own alike.
+        `on_done(stopped)` is called once, when the list has run out or the
+        demo is stopped."""
         demo = check(demo)
         self.name = demo["name"]
         self.stage = stage
@@ -252,6 +275,8 @@ class DemoPlayer:
                 self._keys.append((now, now + step[2], step[1]))
             elif kind == "synth":
                 at(now, "set_synth", step[1])
+            elif kind == "mode":
+                at(now, "set_mode", step[1])
             elif kind == "note":
                 note, strength, seconds = int(step[1]), float(step[2]), step[3]
                 at(now, "note_on", note, strength)
@@ -324,10 +349,13 @@ class DemoPlayer:
             self._finish(stopped=False)
 
     def note(self, kind, string=None):
-        pass                            # what is played during a demo is the demo's
+        """Something was played on the app (see InputRouter.on_played)."""
+        heard = getattr(self.stage, "heard", None)
+        if heard is not None and not self.done:
+            heard(kind, string)
 
     def skip(self):
-        """Stop it now (a real click or key, or "Stop")."""
+        """Stop it now (its Stop button)."""
         if not self.done:
             self._finish(stopped=True)
 
@@ -358,7 +386,8 @@ def _filled(text, keys):
 # The demo the app comes with: a short tour of making a sound. Its words are
 # meant for someone who has never seen the app and may not play anything.
 #
-# It plays on whichever synth is in use: switching synth would throw away
+# It begins by putting the app in the mode its words are about, where the
+# mouse strums. It plays on whichever synth is in use: switching synth would throw away
 # the undo steps of the player's envelope edits, as switching always does,
 # and a demo is not to cost them anything. So the one sentence that is only
 # true of the Modulo Koto (a hard strum snarls) is there only when that is
@@ -367,7 +396,8 @@ SNARLS = " A hard strum makes this synth snarl."
 TOUR = {
     "name": "A short tour",
     "steps": [
-        ["say", "This is a demo: the app is playing by itself. Click, or press any key, to stop it."],
+        ["mode", "MOUSE_STRUM"],
+        ["say", "A demo: the app plays by itself. Play along if you like. Stop, on the right, ends it."],
         ["wait", 6.0],
         ["say", "Moving across the strings plays them."],
         ["sweep", -0.5, 5.5, 1.2, 0.3], ["wait", 1.4],

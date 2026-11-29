@@ -330,16 +330,7 @@ class PerformanceSurface(QtWidgets.QWidget):
         self._arriving["mouse"] = False
         return True
 
-    def _taken_over(self):
-        """Whether a demo has the strings (see demo.py). The real mouse and
-        pen are then left alone: with hover strumming, a cursor that only
-        happened to be over the panel would pluck across the demo. A real
-        click or key ends the demo and does nothing else."""
-        return self.guide is not None and getattr(self.guide, "takes_over", False)
-
     def mouseMoveEvent(self, ev):
-        if self._taken_over():
-            return
         self._last_device = "mouse"
         self._shift(ev)                 # Shift may have gone down elsewhere
         self._cursor_nx = ev.position().x() / max(1, self.width())
@@ -353,8 +344,6 @@ class PerformanceSurface(QtWidgets.QWidget):
             self._mouse_pointer(ev.position())
 
     def enterEvent(self, ev):
-        if self._taken_over():
-            return
         # Fresh gesture on (re-)entry: clear the velocity tracker AND the strum
         # baseline, so re-entering at the far end can't sweep every string in
         # one phantom stroke. A deliberate fast sweep from within still fires.
@@ -376,14 +365,17 @@ class PerformanceSurface(QtWidgets.QWidget):
         super().leaveEvent(ev)
 
     def _skip_pressed(self, pos):
-        """Whether a press at `pos` is on the guide's "Skip". It is then the
-        guide's, and plucks nothing."""
+        """Whether a press at `pos` is on the guide's button ("Skip" for
+        the first steps, "Stop" for a demo). It is then the guide's, and
+        plucks nothing. Everywhere else the panel plays as ever while a
+        guide is up: the first steps are done with the player's own hands,
+        and a demo can be played along with."""
         return (self.guide is not None and self._skip_rect is not None
                 and self._skip_rect.contains(pos.toPoint()))
 
     def mousePressEvent(self, ev):
         self.setFocus()
-        if self._taken_over() or self._skip_pressed(ev.position()):
+        if self._skip_pressed(ev.position()):
             self.guide.skip()
             return
         self._shift(ev)
@@ -408,11 +400,6 @@ class PerformanceSurface(QtWidgets.QWidget):
     def tabletEvent(self, ev):
         # A pen/Wacom is a *second* analog device — this is what enables the
         # DUAL_ANALOG mode (tablet=pitch while the mouse strums).
-        if self._taken_over():
-            if ev.type() == QtCore.QEvent.TabletPress:
-                self.guide.skip()
-            ev.accept()
-            return
         self._last_device = "tablet"
         pos = ev.position()
         pressure = float(ev.pressure())
@@ -449,9 +436,6 @@ class PerformanceSurface(QtWidgets.QWidget):
 
     def keyPressEvent(self, ev):
         if ev.isAutoRepeat():
-            return
-        if self._taken_over():
-            self.guide.skip()
             return
         if ev.key() == QtCore.Qt.Key_Shift:
             return self.router.snarl_by_hand(True)
@@ -621,10 +605,20 @@ class PerformanceSurface(QtWidgets.QWidget):
         too short for that it is drawn over the top string, small."""
         caption = self._guide_caption(guide)
         rows = self._string_rows()
-        skip, tail = f"{guide.stop_word} \u2715", guide.title()
+        # The guide's button, at the right. A demo's is the only thing that
+        # ends it, so it is drawn as a button to be seen; the first steps'
+        # "Skip" is quiet.
+        loud = bool(getattr(guide, "stop_loud", False))
+        skip = f"\u25a0 {guide.stop_word}" if loud else f"{guide.stop_word} \u2715"
+        tail = guide.title()
         small = QtGui.QFont(p.font()); small.setPointSize(9)
         sm = QtGui.QFontMetrics(small)
-        skip_w = sm.horizontalAdvance(skip) + 18
+        button_font = QtGui.QFont(small)
+        if loud:
+            button_font.setPointSize(10)
+            button_font.setBold(True)
+        bm = QtGui.QFontMetrics(button_font)
+        skip_w = bm.horizontalAdvance(skip) + (30 if loud else 18)
         width = right - left
         chosen = None
         for with_tail in (True, False):
@@ -677,8 +671,23 @@ class PerformanceSurface(QtWidgets.QWidget):
         if with_tail:
             p.setPen(QtGui.QColor(140, 140, 156))
             p.drawText(self._skip_rect.left() - sm.horizontalAdvance(tail) - 8, baseline, tail)
-        p.setPen(QtGui.QColor(205, 205, 220))
-        p.drawText(self._skip_rect.left() + 9, baseline, skip)
+        face = QtCore.QRectF(self._skip_rect).adjusted(3, 2, -3, -2)
+        p.setRenderHint(QtGui.QPainter.Antialiasing, True)
+        if loud:
+            p.setPen(QtCore.Qt.NoPen)
+            p.setBrush(QtGui.QColor(176, 48, 64))
+            p.drawRoundedRect(face, 4, 4)
+            p.setPen(QtGui.QColor(255, 255, 255))
+        else:
+            p.setPen(QtGui.QPen(QtGui.QColor(90, 90, 104), 1))
+            p.setBrush(QtCore.Qt.NoBrush)
+            p.drawRoundedRect(face, 4, 4)
+            p.setPen(QtGui.QColor(205, 205, 220))
+        p.setBrush(QtCore.Qt.NoBrush)
+        p.setRenderHint(QtGui.QPainter.Antialiasing, False)
+        p.setFont(button_font)
+        p.drawText(face, QtCore.Qt.AlignCenter, skip)
+        p.setFont(small)
 
         # The pointer: a mark for the hand, not a copy of the real cursor.
         muted = bool(getattr(self.router.engine, "muted", False))
@@ -1358,7 +1367,7 @@ class ControlBar(QtWidgets.QWidget):
         self.btnLoad = QtWidgets.QPushButton("Load…")
         self.btnSave.setToolTip("Save a session: mode, synth, tuning, envelopes "
                                 "and FX settings")
-        self.btnLoad.setToolTip("Load a saved session")
+        self.btnLoad.setToolTip("Load a saved session, or play a MIDI file (.mid) on the strings")
         self.btnSave.clicked.connect(self.saveRequested.emit)
         self.btnLoad.clicked.connect(self.loadRequested.emit)
 

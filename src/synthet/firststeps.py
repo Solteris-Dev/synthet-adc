@@ -35,10 +35,10 @@ PLUCKS = ("sweep", "click", "key", "all")
 
 
 class FirstSteps:
-    # A guide that works with the player's own hands: the panel goes on
-    # playing as usual while it is up. (A demo takes the panel over.)
-    takes_over = False
+    # What its button on the panel says, and that it is a quiet one (a
+    # demo's is drawn to be seen: it is the only thing that ends a demo).
     stop_word = "Skip"
+    stop_loud = False
 
     def __init__(self, n_strings=6, on_done=None, on_seen=None):
         """`on_seen()` is called once, when the player has done the last

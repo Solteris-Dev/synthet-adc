@@ -245,14 +245,18 @@ to undo it.
 minute: it sweeps, clicks, presses number keys and chord keys, and says what
 it is doing in a caption. A dot shows where the hand would be, and the keys
 it presses show as key caps. It never moves the real mouse or types real
-keys: it goes through the app's own handlers. While it plays the real mouse
-is left alone; **a click, any key or the mute stops it**, and when it ends the
-mode, the synth, the chord and the readout are back as they were.
+keys: it goes through the app's own handlers. **You can play along**: your
+mouse, keys and choices work as ever while it plays, and only its red **Stop**
+button, at the right of the caption, ends it. When it is over, what the demo
+itself changed (the mode, the synth, the chord) is put back, and nothing you
+set for yourself meanwhile.
 
-**Play a file…**, beside it, plays a **MIDI file** (`.mid`) on the strings, or
-a demo saved as a list of steps (`.json`). A MIDI file is played note for
-note on whichever strings are free, six at a time: you hear the piece and see
-the strings light, but it does not show how to play it with the chord keys.
+**Load…**, in the top bar, plays a **MIDI file** (`.mid`) on the strings, as
+well as loading a session; a demo saved as a list of steps (`.json`) plays
+from there too. A MIDI file is played note for note on whichever strings are
+free, six at a time, on the synth and with the envelopes you have set: you
+hear the piece and see the strings light, and can play over it. It does not
+show how to play the piece with the chord keys.
 `examples/demo_from_midi.py song.mid` writes the list out as JSON, to add
 captions to or cut down. The steps a list may hold are at the top of
 `src/synthet/demo.py`. MIDI files need the `midi` extra (the download has it).
@@ -369,7 +373,7 @@ scale. It opens at 100%, and the app remembers where you leave it.
 keyboard's notes do. **On screen**: which lines of text are shown on the
 panels (mode and pitch readout, how-to-play line, envelope help line), and
 whether the snarl's flicker is the stronger one. **Help**: the first steps
-again, the demo (and a file to play as one), the list of every control, *Report a problem* (it opens the project's
+again, the demo, the list of every control, *Report a problem* (it opens the project's
 issues page; *Copy details* puts one line about your copy of the app and its
 sound on the clipboard to paste there), and the About box. The strum and bend
 preferences are saved with the session, as are the tuning and what the chord

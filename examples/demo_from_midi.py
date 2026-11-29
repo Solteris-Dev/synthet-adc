@@ -1,4 +1,4 @@
-"""Turn a MIDI file into a demo the app can play (Settings, Help, Play a file).
+"""Turn a MIDI file into a demo the app can play (Load…, in the top bar).
 
     python examples/demo_from_midi.py song.mid            # writes song.json
     python examples/demo_from_midi.py song.mid tune.json "My tune"
