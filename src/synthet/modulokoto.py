@@ -15,8 +15,8 @@ native to chip hardware):
   the **burst**: a forceful pluck (velocity ≥ 2/3, where a pluck's height
   reaches the ceiling) on a string that is still ringing piles the new wave
   on the old one and wraps the sum, and for a moment the note is a tangle of
-  folded polarity flips. The moment is short and grows with the force (30 ms
-  just over the threshold, 150 ms flat out); then the string is the clean
+  folded polarity flips. The moment is short and grows with the force (15 ms
+  just over the threshold, 75 ms flat out); then the string is the clean
   note. Across a run of forceful plucks the folds pile on one another as
   they always did, so no two bursts are alike. Softer plucks are clean: the
   new note takes the old one's place, at a height that follows the velocity,
@@ -180,7 +180,7 @@ class KotoVoice:
     def pluck(self, velocity: float, duty: float, M: int,
               material: str = "square", noise_offset: int = 0,
               forceful_from: "float | None" = None,
-              burst_seconds: "tuple[float, float]" = (0.03, 0.15)):
+              burst_seconds: "tuple[float, float]" = (0.015, 0.075)):
         """A pluck as the instrument plays it.
 
         The note: the pluck's wave takes the place of whatever the string
@@ -409,8 +409,9 @@ class ModuloKotoSynth:
     # strum.
     BURST_FROM = 2.0 / 3.0
     # How long a burst lasts, in seconds: just over the threshold, and flat
-    # out. In between it grows evenly with the force.
-    BURST_SECONDS = (0.03, 0.15)
+    # out. In between it grows evenly with the force. (Half of what it was
+    # at first, by the player's ear, 2026-11-28: "might revisit".)
+    BURST_SECONDS = (0.015, 0.075)
 
     # The snarl: the strings share one pickup wire, and a forceful pluck
     # makes them take turns on it, so that only one string is heard at a
