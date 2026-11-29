@@ -472,6 +472,38 @@ def test_app_constructs_and_wires():
         tdlg.chords.setCurrentIndex(0)
         win.engine._callback(out, 256, None, None)
         assert win.engine.fit_chords is False and win.engine._fit_live is False
+        # A preset brings the choice that suits it: the named chord for the
+        # tunings that are themselves a chord (nobody plays standard shapes
+        # on those), the finger placements for the rest. Setting a string by
+        # hand leaves the choice alone, and it can be changed afterwards.
+        from synthet.tuning import OPEN_TUNINGS
+        custom = list(win.engine.tuning)
+
+        def choose(name):
+            tdlg.preset.setCurrentIndex(tdlg.preset.findText(name))
+            tdlg._on_preset(0)
+            win.engine._callback(out, 256, None, None)
+            assert win.engine.tuning == PRESETS[name], name
+            return win.engine.fit_chords
+
+        assert set(OPEN_TUNINGS) < set(PRESETS) and len(OPEN_TUNINGS) == 3
+        for name in PRESETS:
+            assert choose(name) is (name in OPEN_TUNINGS), name
+            assert tdlg.chords.currentData() is (name in OPEN_TUNINGS), name
+            assert win.engine._fit_live is (name in OPEN_TUNINGS), name
+        assert choose("Open G (DGDGBD)") is True
+        win.engine.set_chord(55, "maj")                 # G on open G: the open strings
+        win.engine._callback(out, 256, None, None)
+        assert list(win.engine.synth.base) == PRESETS["Open G (DGDGBD)"]
+        low.setCurrentIndex(low.findData(win.engine.tuning[0] + 1))
+        assert tdlg.preset.currentText() == "Custom" and tdlg.chords.currentData() is True
+        tdlg.chords.setCurrentIndex(0)                  # the player's say comes last
+        win.engine._callback(out, 256, None, None)
+        assert win.engine.fit_chords is False
+        assert choose("Open D (DADF#AD)") is True and choose("Drop D (DADGBE)") is False
+        win.engine.set_tuning(custom)                   # as the checks above left it
+        win.engine._callback(out, 256, None, None)
+        assert win.engine.tuning == custom and win.engine.fit_chords is False
 
         # --- the Controls window: every control listed, keys changeable ---
         from PySide6.QtTest import QTest

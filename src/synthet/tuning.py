@@ -19,6 +19,11 @@ PRESETS = {
     "DADGAD":            [38, 45, 50, 55, 57, 62],
     "Half-step down":    [39, 44, 49, 54, 58, 63],
 }
+# The presets whose strings are tuned to a chord. Players do not use the
+# standard finger placements on these, so choosing one sets the chord keys
+# to play the chord they are named for; the other presets set them back to
+# the finger placements (see CHORDS_TIP).
+OPEN_TUNINGS = ("Open G (DGDGBD)", "Open D (DADF#AD)", "DADGAD")
 _LO, _HI = 24, 84                      # C1 .. C6 selectable per string
 
 CHORDS_TIP = (
@@ -29,7 +34,10 @@ CHORDS_TIP = (
     "The chord they are named for: each string goes to the nearest note of the\n"
     "chord, at or above its open note. Every chord key gives its chord on any\n"
     "tuning: the tuning changes how a chord is voiced, not which chord it is.\n\n"
-    "In standard tuning the two are the same.")
+    "In standard tuning the two are the same.\n\n"
+    "Choosing a preset sets this to what suits it: the named chord for the\n"
+    "open tunings, the finger placements for the others. Setting the strings\n"
+    "one by one leaves it alone, and it can be changed here at any time.")
 
 
 class TuningDialog(QtWidgets.QDialog):
@@ -50,6 +58,9 @@ class TuningDialog(QtWidgets.QDialog):
             self.preset.addItem(name)
         self.preset.addItem("Custom")
         self.preset.activated.connect(self._on_preset)     # user selection only
+        self.preset.setToolTip("Choosing one also sets what the chord keys play, below:\n"
+                               "the named chord for the open tunings, the standard\n"
+                               "finger placements for the others.")
         prow.addWidget(self.preset, 1)
         lay.addLayout(prow)
 
@@ -123,6 +134,9 @@ class TuningDialog(QtWidgets.QDialog):
         if name in PRESETS:
             self._load(PRESETS[name][: self.n])
             self.engine.set_tuning(self._notes())
+            # A preset brings the way of playing chords that suits it; the
+            # selector tells the engine when it changes.
+            self.chords.setCurrentIndex(1 if name in OPEN_TUNINGS else 0)
 
     def _on_string(self, _idx):
         if self._building:

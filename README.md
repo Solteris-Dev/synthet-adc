@@ -264,7 +264,11 @@ under **Chord keys play**: *the chord they are named for*. Each string then
 goes to the nearest note of the named chord at or above its open note, so
 every chord key gives its chord on any tuning, and the tuning changes how a
 chord is voiced, not which chord it is (Half-step down no longer lowers the
-chords). In standard tuning the two ways are the same.
+chords). In standard tuning the two ways are the same. Choosing a preset sets
+it to what suits that tuning: the named chords for the open tunings (Open G,
+Open D, DADGAD), where players do not use the standard shapes, and the finger
+placements for the others. It can be changed afterwards, and setting the
+strings one by one leaves it alone.
 
 A chord key plucks nothing, and strings that are ringing **ring out**: each
 keeps the note it has and takes its new one when it is next plucked. Hold
