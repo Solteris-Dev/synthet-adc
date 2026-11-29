@@ -1472,9 +1472,15 @@ def test_chord_keys_can_give_the_named_chord_on_any_tuning_instead():
         eng.set_synth("strings"); run()
         assert eng.synth.base == named and eng.synth.open == drop_d, "the switch lost the choice"
         eng.set_mute(True); run()
-        eng.set_fit_chords(False); eng.set_fit_chords(True); run()   # not lost while muted
         eng.set_mute(False); run()
         assert eng.synth.base == named and eng.synth.open == drop_d, "the mute lost the choice"
+        # Chosen while muted, it is not lost either.
+        eng.set_mute(True); run()
+        eng.set_fit_chords(False); run()
+        eng.set_mute(False); run()
+        assert eng.synth.base == fingering, "a choice made while muted was dropped"
+        eng.set_fit_chords(True); run()
+        assert eng.synth.base == named
         eng.set_chord(50, "maj"); run()
         assert eng.synth.base == [38, 45, 50, 57, 62, 66]
         # With the chord let go of, choosing changes nothing that sounds.
