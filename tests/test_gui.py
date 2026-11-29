@@ -2761,6 +2761,51 @@ def test_the_app_plays_a_demo_of_itself():
         surfaces.time = real_time
 
 
+def test_the_keys_stay_in_sight_under_the_strings():
+    """The panel leads with one gesture, and under the strings it still
+    names the keys that make it an instrument (the number keys, the chord
+    keys, the key that stops the strings), as they are bound, in the
+    fullest wording there is room for. With no room it is "F1 Controls"."""
+    orig = sd.OutputStream
+    sd.OutputStream = DummyStream
+    try:
+        from PySide6 import QtGui, QtWidgets
+        from synthet import app as app_module
+        from synthet.input_router import Mode
+        from synthet.keymap import KeyMap
+        from synthet.surfaces import _keys_hint
+        qapp = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        full, short, least = _keys_hint(Mode.MOUSE_STRUM, KeyMap())
+        assert full == ("1 2 3 4 5 6 pluck one string \u00b7 A S D F G H J K choose a chord \u00b7 "
+                        "Space stops the strings \u00b7 F1 all controls")
+        assert short == "1 2 3 4 5 6 pluck \u00b7 A S D F G H J K chords \u00b7 Space stops \u00b7 F1 controls"
+        assert least == "F1  Controls"
+        # The other modes name what their keys do: no chord keys where the
+        # keyboard plucks, and only the stop where it does neither.
+        bending = _keys_hint(Mode.MOUSE_PITCH, KeyMap())
+        assert "pluck one string" in bending[0] and "chord" not in bending[0]
+        assert _keys_hint(Mode.DUAL_ANALOG, KeyMap())[1] == "Space stops \u00b7 F1 controls"
+        # The keys as they are bound: a moved key is the one named, and a
+        # control with no key is left out.
+        moved = KeyMap({"choke": "P", "pick_1": "Z"})
+        assert _keys_hint(Mode.MOUSE_STRUM, moved)[1].startswith("Z 2 3 4 5 6 pluck")
+        assert "P stops" in _keys_hint(Mode.MOUSE_STRUM, moved)[1]
+
+        win = app_module.Main()
+        s = win.surface
+        metrics = QtGui.QFontMetrics(s.font())
+        wide = metrics.horizontalAdvance
+        assert s._keys_line(metrics, wide(full)) == full
+        assert s._keys_line(metrics, wide(full) - 1) == short
+        assert s._keys_line(metrics, wide(short) - 1) == least
+        assert s._keys_line(metrics, 0) == least
+        win.router.set_mode("MOUSE_PITCH")
+        assert s._keys_line(metrics, 10 ** 6) == bending[0]
+        win.close()
+    finally:
+        sd.OutputStream = orig
+
+
 def test_playback_keeps_what_is_the_players():
     """Playing along with a demo or a file, the player's own doings stay
     theirs. What they choose while it plays (the chord, the mode, the
@@ -3044,5 +3089,7 @@ if __name__ == "__main__":
     print("test_first_steps_walk_a_newcomer_to_a_sound: OK")
     test_the_app_plays_a_demo_of_itself()
     print("test_the_app_plays_a_demo_of_itself: OK")
+    test_the_keys_stay_in_sight_under_the_strings()
+    print("test_the_keys_stay_in_sight_under_the_strings: OK")
     test_playback_keeps_what_is_the_players()
     print("test_playback_keeps_what_is_the_players: OK")

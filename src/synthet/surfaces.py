@@ -624,17 +624,29 @@ class PerformanceSurface(QtWidgets.QWidget):
                 shown = fm.elidedText(hint, QtCore.Qt.ElideRight, max(0, pitch_x - text_x - 12))
                 p.drawText(text_x, top_y, shown)
 
-        # Keep the full controls reference one key away.
+        # The keys that make it an instrument stay in sight, as many as
+        # there is room for; the full list is one key away.
         if hint_y is not None:
             p.setFont(small)
             fm = p.fontMetrics()
-            reference = "F1  Controls"
+            strips = "Use the side strips to move without strumming"
+            room = right - 12 - text_x
+            if rest:
+                room -= fm.horizontalAdvance(strips) + 24
+            reference = self._keys_line(fm, room)
             reference_x = right - 12 - fm.horizontalAdvance(reference)
             p.setPen(QtGui.QColor(SECONDARY))
             p.drawText(reference_x, hint_y, reference)
             if rest:
-                p.drawText(text_x, hint_y, "Use the side strips to move without strumming")
+                p.drawText(text_x, hint_y, strips)
             p.setFont(f)
+
+    def _keys_line(self, metrics, room):
+        """The line under the strings: the fullest of _keys_hint's lines
+        that is no wider than `room` pixels in `metrics`."""
+        lines = _keys_hint(self.router.mode, self.router.keymap)
+        return next((line for line in lines if metrics.horizontalAdvance(line) <= room),
+                    lines[-1])
 
     def _paint_string_note(self, p, right, row, note, background, glow):
         """Mark the pitch assigned to the string for its next normal pluck."""
@@ -1628,6 +1640,31 @@ class ControlBar(QtWidgets.QWidget):
         self.snap.blockSignals(True)
         self.snap.setChecked(bool(on))
         self.snap.blockSignals(False)
+
+
+def _keys_hint(mode: Mode, keymap):
+    """The keys worth knowing in this mode, as they are bound now: the same
+    line three times, from the fullest to the shortest. The panel shows the
+    first that fits under the strings. (Someone who skips the first steps
+    is otherwise never shown that there are chord keys.)"""
+    def keys(prefix):
+        return " ".join(keymap.keys(prefix))
+
+    parts = []                          # (said in full, said short)
+    if mode is Mode.MOUSE_PITCH:
+        if keys("pluck_"):
+            parts.append((f"{keys('pluck_')} pluck one string", f"{keys('pluck_')} pluck"))
+    elif mode is Mode.MOUSE_STRUM:
+        if keys("pick_"):
+            parts.append((f"{keys('pick_')} pluck one string", f"{keys('pick_')} pluck"))
+        if keys("root_"):
+            parts.append((f"{keys('root_')} choose a chord", f"{keys('root_')} chords"))
+    stop = keymap.key("choke")
+    if stop:
+        parts.append((f"{stop} stops the strings", f"{stop} stops"))
+    return [" \u00b7 ".join([full for full, _ in parts] + ["F1 all controls"]),
+            " \u00b7 ".join([short for _, short in parts] + ["F1 controls"]),
+            "F1  Controls"]
 
 
 def _mode_hint(mode: Mode, keymap, hover=True, muted=False) -> str:
