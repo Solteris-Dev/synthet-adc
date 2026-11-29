@@ -188,7 +188,7 @@ class AudioEngine:
         self.warble_on = False
         self.automation = Automation(
             seconds=8.0,
-            lanes=("gain", "brightness", "reverb", "drive", "bits", "sustain"))
+            lanes=("gain", "brightness", "reverb", "drive", "bits", "sustain", "snarl"))
 
         self.q_cmd = queue.Queue()
         self.q_rec = queue.Queue()
@@ -226,7 +226,7 @@ class AudioEngine:
         # Live parameter targets (0..1) — the automation and UI write these.
         # Seeded from the active bank's per-synth defaults just below.
         self.param_targets = {"gain": 0.8, "brightness": 0.7, "reverb": 0.15,
-                              "drive": 0.0, "bits": 0.85, "sustain": 0.6}
+                              "drive": 0.0, "bits": 0.85, "sustain": 0.6, "snarl": 0.5}
 
         # Each synth has its own envelopes: its curves, resting values and
         # loop length. The live ones are in `automation`; what the other
@@ -717,12 +717,14 @@ class AudioEngine:
     def _tell_bank(self):
         """Audio thread: give the bank the values it plays with all the time
         (the Bitstring's and the koto's lattice depth, tone and sustain are
-        live, not fixed at the pluck). Done every block, and before each
-        pluck, so a note is always struck with the values of that moment."""
+        live, not fixed at the pluck; the koto's snarl takes its length from
+        the snarl lane when a pluck starts it). Done every block, and before
+        each pluck, so a note is always struck with the values of that
+        moment."""
         pt = self.param_targets
         if hasattr(self.synth, "set_params"):
             self.synth.set_params(brightness=pt["brightness"], bits=pt["bits"],
-                                  sustain=pt["sustain"])
+                                  sustain=pt["sustain"], snarl=pt["snarl"])
 
     def _follow_play(self, frames):
         """Audio thread: while Play is on, move the playhead on and let the

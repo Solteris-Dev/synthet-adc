@@ -199,9 +199,9 @@ class StringSynth:
     # for a real string; a little reverb suits its natural tone, and this is
     # the one bank the overdrive runs on, so it gets a touch of drive.
     DEFAULTS = {"gain": 0.80, "brightness": 0.60, "reverb": 0.22,
-                "drive": 0.25, "bits": 0.50, "sustain": 0.55}
-    # Lanes that do nothing on this bank; the GUI greys their buttons.
-    IDLE_LANES = ("bits",)
+                "drive": 0.25, "bits": 0.50, "sustain": 0.55, "snarl": 0.50}
+    # Lanes that do nothing on this bank; the GUI takes their buttons away.
+    IDLE_LANES = ("bits", "snarl")
 
     def __init__(self, samplerate=48000, n=6, tuning=None):
         self.sr = samplerate
@@ -260,10 +260,11 @@ class StringSynth:
         self._apply_pitch(glide)
 
     # -- live params (same protocol as bitstring.BitStringSynth) ----------
-    def set_params(self, brightness=None, bits=None, sustain=None):
+    def set_params(self, brightness=None, bits=None, sustain=None, snarl=None):
         """`sustain` maps to pluck decay rate; `bits` has no meaning for a
-        physical string and is ignored; `brightness` is applied per-pluck by
-        the engine, so it needs no handling here."""
+        physical string and is ignored, as is `snarl` (the Modulo Koto's);
+        `brightness` is applied per-pluck by the engine, so it needs no
+        handling here."""
         if sustain is not None:
             decay = 12.0 * (1.0 - float(np.clip(sustain, 0.0, 1.0))) + 0.5
             for v in self.voices:

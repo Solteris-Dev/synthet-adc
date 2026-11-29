@@ -116,6 +116,7 @@ def test_app_constructs_and_wires():
         from synthet.surfaces import LANE_NAMES
         assert tuple(win.fxbar.lanes) == LANE_NAMES
         assert "bits" in LANE_NAMES and "sustain" in LANE_NAMES
+        assert LANE_NAMES[-1] == "snarl" and len(LANE_NAMES) == 7
         assert win.fxbar.lane() == win.envelope.active_lane == "gain"
         win.fxbar.lanes["reverb"].click()
         assert win.envelope.active_lane == "reverb" and win.fxbar.lane() == "reverb"
@@ -129,20 +130,27 @@ def test_app_constructs_and_wires():
             return [n for n, b in win.fxbar.lanes.items() if not b.isHidden()]
 
         assert "drive" not in shown() and "bits" in shown()      # bitstring
+        assert "snarl" not in shown(), "the snarl lane is the koto's alone"
         assert not win.controls.warble.isHidden()
         win.fxbar.lanes["bits"].click()
         assert win.envelope.active_lane == "bits"
         pick_synth("strings")
         assert "bits" not in shown() and "drive" in shown()
-        assert win.envelope.hidden_lanes == {"bits"}
+        assert win.envelope.hidden_lanes == {"bits", "snarl"}
         # the lane being edited went away: the editor moves to one that is shown
         assert win.fxbar.lane() == win.envelope.active_lane == shown()[0] == "gain"
         assert win.controls.warble.isHidden()
         pick_synth("modulokoto")
         assert "drive" not in shown() and "bits" in shown()
+        assert shown()[-1] == "snarl" and win.envelope.hidden_lanes == {"drive"}
+        win.fxbar.lanes["snarl"].click()
+        assert win.envelope.active_lane == "snarl"
+        assert "snarl" in win.fxbar.lanes["snarl"].toolTip().lower()
         assert not win.controls.warble.isHidden()
         pick_synth("bitstring")
-        assert win.envelope.hidden_lanes == {"drive"}
+        assert win.envelope.hidden_lanes == {"drive", "snarl"}
+        assert win.fxbar.lane() == win.envelope.active_lane == "gain", \
+            "the snarl lane went away with the koto: the editor moves on"
         win.fxbar.lanes["gain"].click()
 
         # Transport: Play loops the envelopes, and lives beside them

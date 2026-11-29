@@ -392,11 +392,12 @@ class ModuloKotoSynth:
     """Six integer strings sharing one multiplexed pickup. Drop-in voice bank:
     same interface as `synth.StringSynth` / `bitstring.BitStringSynth`."""
 
-    # Sane resting values for the 5 automation lanes (0..1). Dry (reverb muddies
+    # Sane resting values for the automation lanes (0..1). Dry (reverb muddies
     # the chip character), ~7-bit lattice, sustain 0.4 -> friction gate K=4 so
-    # notes ring plucky instead of drone-immortal.
+    # notes ring plucky instead of drone-immortal. The snarl lane rests where
+    # a snarl lasts as long as SNARL_SECONDS says (see SNARL_LANE_REST).
     DEFAULTS = {"gain": 0.80, "brightness": 0.65, "reverb": 0.10,
-                "drive": 0.0, "bits": 0.80, "sustain": 0.40}
+                "drive": 0.0, "bits": 0.80, "sustain": 0.40, "snarl": 0.50}
 
     # The burst (see KotoVoice.pluck). These two are the feel of it, and are
     # meant to be tuned by ear.
@@ -452,6 +453,16 @@ class ModuloKotoSynth:
     SNARL_SECONDS = (0.3, 1.75)
     SNARL_FADE = 0.15
     SNARL_WAIT = 0.5
+    # The snarl lane (an envelope, like bits and sustain) stretches the two
+    # times in SNARL_SECONDS: at this value they are as written, at 0 a
+    # pluck's snarl has no length at all (none starts), and at 1 they are
+    # 1 / SNARL_LANE_REST times as long (twice: 0.6 s to 3.5 s). The lane is
+    # read when a pluck starts or lengthens a snarl, so a snarl keeps the
+    # length it was given. SNARL_WAIT (how recent a pluck counts as playing
+    # on, and how long a snarl holds on for the next one at its limit)
+    # shrinks with the lane below this value and never grows above it. The
+    # snarl key is not touched by any of it.
+    SNARL_LANE_REST = 0.5
 
     def __init__(self, samplerate=48000, n=6, tuning=None):
         self.sr = samplerate
@@ -468,6 +479,7 @@ class ModuloKotoSynth:
                                    #   lowering it mid-note wrap-folds the wave
         self.sustain = 0.6         # friction gate width K = 2^(2+6·s);
                                    #   s ≥ 0.995 closes the gate (immortal)
+        self.snarl_f = self.SNARL_LANE_REST    # how long a snarl lasts (the lane)
         # The snarl (see SNARL_FROM above). `flicker` is how deep it goes:
         # at 1 only the string whose turn it is is heard, at 0 there is no
         # snarl at all. `_shared_left` is how many samples are left of one
@@ -485,6 +497,7 @@ class ModuloKotoSynth:
         # `_since_pluck` how long ago the last pluck was. `_by_hand`: only
         # the key snarls.
         self._wait_left = 0
+        self._wait_span = int(self.SNARL_WAIT * self.sr)   # how long it was given to hold on
         self._closing = False
         self._since_pluck = 1 << 30
         self._by_hand = False
@@ -510,13 +523,21 @@ class ModuloKotoSynth:
         self._apply_pitch(glide=0.0)
 
     # -- parameter mapping ----------------------------------------------------
-    def set_params(self, brightness=None, bits=None, sustain=None):
+    def set_params(self, brightness=None, bits=None, sustain=None, snarl=None):
         if brightness is not None:
             self.brightness = float(np.clip(brightness, 0.0, 1.0))
         if bits is not None:
             self.bits_f = float(np.clip(bits, 0.0, 1.0))
         if sustain is not None:
             self.sustain = float(np.clip(sustain, 0.0, 1.0))
+        if snarl is not None:
+            self.snarl_f = float(np.clip(snarl, 0.0, 1.0))
+
+    @property
+    def _snarl_stretch(self) -> float:
+        """What the snarl lane makes of SNARL_SECONDS: 0 at the bottom of
+        the lane, exactly 1 at its resting value, 2 at the top."""
+        return self.snarl_f / self.SNARL_LANE_REST
 
     @property
     def _M(self) -> int:
@@ -628,7 +649,7 @@ class ModuloKotoSynth:
             burst_seconds=self.BURST_SECONDS)
         self._noise_off += 4097
         # A snarl holding on at its limit ends on the first pluck after it.
-        if 0 < self._wait_left <= int(self.SNARL_WAIT * self.sr):
+        if 0 < self._wait_left <= self._wait_span:
             self._wait_left = 0
         self._since_pluck = 0
         # The snarl: this pluck's own force starts one, or lengthens the one
@@ -636,7 +657,9 @@ class ModuloKotoSynth:
         # at its limit, and not while only the key may snarl.
         velocity = float(np.clip(velocity, 0.0, 1.0))
         if burst and velocity >= self.SNARL_FROM and not self._closing and not self._by_hand:
-            shortest, longest = self.SNARL_SECONDS
+            # As long as the snarl lane says at this moment (see SNARL_LANE_REST).
+            stretch = self._snarl_stretch
+            shortest, longest = (seconds * stretch for seconds in self.SNARL_SECONDS)
             force = (velocity - self.SNARL_FROM) / max(1e-9, 1.0 - self.SNARL_FROM)
             wanted = int(round((shortest + (longest - shortest) * force) * self.sr))
             if self._shared_left <= 0:                 # a new snarl
@@ -689,10 +712,16 @@ class ModuloKotoSynth:
         shared, held = self._shared_left, self._held_depth
         # About to open out because it has reached its limit, with the
         # playing still going on: hold on for the next pluck instead.
+        # (Below its resting value the snarl lane shrinks both "still going
+        # on" and how long it holds on: a snarl drawn short is not to be
+        # held open for half a second, least of all by the strum that
+        # started it.)
+        hold = int(wait * min(1.0, self._snarl_stretch))
         if (0 < shared <= fade and shared >= self._shared_cap and not self._closing
-                and self._since_pluck <= wait):
+                and self._since_pluck <= hold and hold > 0):
             self._closing = True
-            self._wait_left = shared + wait        # the limit is `shared` away
+            self._wait_left = shared + hold        # the limit is `shared` away
+            self._wait_span = hold
         waiting = self._wait_left > 0
         # For the window to show: how deep the snarl is as this block starts
         # (0 = none), and which strings are ringing, one bit each.

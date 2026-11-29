@@ -212,7 +212,9 @@ class BitStringSynth:
     # `bits` keeps its earlier resting value; the picture shows its envelope,
     # not where it rests.
     DEFAULTS = {"gain": 0.32, "brightness": 0.68, "reverb": 0.06,
-                "drive": 0.0, "bits": 0.45, "sustain": 0.0}
+                "drive": 0.0, "bits": 0.45, "sustain": 0.0, "snarl": 0.50}
+    # Lanes that do nothing on this bank; the GUI takes their buttons away.
+    IDLE_LANES = ("snarl",)
     # With Play on, the bit depth swells three times over a loop of a second
     # and a half: up from low, a drop to the floor, up again, a dip that
     # stops short of the floor, up a third time and a slower fall. Drawn by
@@ -253,7 +255,8 @@ class BitStringSynth:
         self._apply_pitch()
 
     # -- parameter mapping --------------------------------------------------
-    def set_params(self, brightness=None, bits=None, sustain=None):
+    def set_params(self, brightness=None, bits=None, sustain=None, snarl=None):
+        # `snarl` is the Modulo Koto's lane and does nothing here.
         if brightness is not None:
             self.brightness = float(np.clip(brightness, 0.0, 1.0))
         if bits is not None:

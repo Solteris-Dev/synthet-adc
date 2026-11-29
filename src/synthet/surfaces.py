@@ -25,6 +25,7 @@ LANE_COLORS = {
     "drive": QtGui.QColor(255, 128, 96),
     "bits": QtGui.QColor(140, 255, 170),
     "sustain": QtGui.QColor(255, 140, 190),
+    "snarl": QtGui.QColor(235, 80, 105),
 }
 LANE_NAMES = tuple(LANE_COLORS)
 LANE_TIPS = {
@@ -34,6 +35,8 @@ LANE_TIPS = {
     "drive": "How hard the overdrive is pushed (strings synth only).",
     "bits": "Bit depth of the bitstring and koto banks.",
     "sustain": "How long notes ring.",
+    "snarl": "How long a snarl lasts (Modulo Koto): none at the bottom, as it\n"
+             "comes in the middle, twice as long at the top.",
 }
 
 # The synths in the order their buttons are shown: (name the engine and

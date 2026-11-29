@@ -29,7 +29,7 @@ Three pillars:
 synthet-adc's code is **substantially AI-generated** — mostly-to-entirely, by design and
 out in the open; we'd rather say so than pretend otherwise. The author mostly worked with Claude models/GPT-5.6/Gemini/Cursor models.
 We stand behind it and test
-what matters (88 headless tests, bit-exact DSP equivalence checks, a human in the loop),
+what matters (89 headless tests, bit-exact DSP equivalence checks, a human in the loop),
 and we treat AI-written code as first-class — but it is provided **as-is, with no
 guarantees** (see [`LICENSE`](LICENSE) and [`SECURITY.md`](SECURITY.md)). Run it at your
 own risk, and if something's off, [open an issue](../../issues/new/choose). 
@@ -145,7 +145,7 @@ window uses it yet.)
 
 ```bash
 python examples/render_demo.py        # renders a ~30 s audio tour to a WAV
-python tests/test_core.py             # 75 headless self-tests (no pytest needed)
+python tests/test_core.py             # 76 headless self-tests (no pytest needed)
 python tests/test_gui.py              # 13 more: the whole window, built off-screen
 ```
 
@@ -333,10 +333,10 @@ per-string pitch control (only a global bend).
 
 ## Ask 2 — playhead envelopes
 
-The lower panel edits six automation lanes — `gain`, `brightness`, `reverb`,
-`drive`, `bits`, `sustain` — and the bar above it has a button for each lane the
-current synth uses (`drive` belongs to the strings, `bits` to the Koto and the
-Bitstring).
+The lower panel edits seven automation lanes — `gain`, `brightness`, `reverb`,
+`drive`, `bits`, `sustain`, `snarl` — and the bar above it has a button for each
+lane the current synth uses (`drive` belongs to the strings, `bits` to the Koto
+and the Bitstring, `snarl` to the Koto).
 
 | In the editor | Does |
 | --- | --- |
@@ -348,6 +348,12 @@ Bitstring).
 
 **Play** loops the playhead over the lanes; on the Koto, drawing the `bits` lane
 is live wrap-folding and the `sustain` lane opens and closes the friction gate.
+The `snarl` lane sets how long a snarl lasts: at its resting value, the middle,
+a forceful pluck snarls for 0.3 s to 1.75 s depending on its force; at the
+bottom no pluck snarls at all; at the top it is twice as long, up to 3.5 s. A
+snarl takes its length from the lane at the moment the pluck starts it, so with
+Play on the same strum snarls long in one part of the loop and short in another.
+The snarl key is not affected.
 With Play off, every parameter sits at its lane's resting value.
 
 **Rec** captures the output to a timestamped WAV in your Music folder
@@ -411,7 +417,7 @@ out of audio this run, and names the sound system in use and its delay.
 | `src/synthet/midi_io.py` / `storage.py` | optional MIDI; JSON sessions, checked when loaded |
 | `packaging/windows/` | the Windows download: PyInstaller spec, a launcher with a self-test, the Inno Setup installer |
 | `run.py` · `requirements.txt` · `pyproject.toml` | launch from source · deps · package/install config |
-| `tests/` | 88 headless tests, incl. **bit-exact** equivalence of both banks' chunk-vectorised loops against naive per-sample references, and the effects' block versions against per-sample ones |
+| `tests/` | 89 headless tests, incl. **bit-exact** equivalence of both banks' chunk-vectorised loops against naive per-sample references, and the effects' block versions against per-sample ones |
 | `examples/render_demo.py` | offline audio tour, no device needed |
 | `examples/defaults_from_session.py` | turns a saved session into built-in defaults for the synths |
 

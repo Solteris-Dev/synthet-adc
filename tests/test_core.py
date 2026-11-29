@@ -1515,6 +1515,196 @@ def test_chord_keys_can_give_the_named_chord_on_any_tuning_instead():
         sd.OutputStream = orig
 
 
+def test_the_kotos_snarl_lasts_as_long_as_its_lane_says():
+    """How long a snarl lasts has an envelope lane of its own, "snarl". At
+    the lane's resting value, the middle, a snarl is as long as it was
+    before there was a lane; at the bottom no pluck starts one; at the top
+    it is twice as long. The lane is read when a pluck starts the snarl, so
+    with Play on the same strum snarls long in one part of the loop and
+    short in another. The snarl key takes no notice of it, and neither do
+    the other two synths."""
+    from synthet import storage
+    from synthet.input_router import InputRouter
+    from synthet.synth import StringSynth
+    sr, block = 48000, 256
+    Koto = ModuloKotoSynth
+    rest = Koto.SNARL_LANE_REST
+    assert rest == 0.5 == Koto.DEFAULTS["snarl"], "the lane rests where nothing changes"
+
+    def strum(synth, velocity, burst=True):
+        for string in range(6):
+            synth.pluck(string, velocity, burst=burst)
+
+    def run_out(synth):
+        """Render until the snarl is over; how long that took, in seconds."""
+        blocks = 0
+        while synth._shared_left > 0 or synth._wait_left > 0:
+            synth.render(block)
+            blocks += 1
+            assert blocks < 4000, "the snarl never ended"
+        return blocks * block / sr
+
+    def lasted(lane, velocity):
+        synth = Koto(sr, n=6)
+        if lane is not None:
+            synth.set_params(snarl=lane)
+        strum(synth, velocity)
+        return run_out(synth)
+
+    # A strum half-way between the threshold and flat out.
+    velocity = (Koto.SNARL_FROM + 1.0) / 2
+    usual = sum(Koto.SNARL_SECONDS) / 2
+    near = 2.5 * block / sr
+    assert abs(lasted(None, velocity) - usual) < near
+    assert lasted(rest, velocity) == lasted(None, velocity), "the resting value changes nothing"
+    assert abs(lasted(0.25, velocity) - usual / 2) < near
+    assert abs(lasted(1.0, velocity) - usual * 2) < near
+    assert abs(lasted(1.0, 1.0) - 2 * Koto.SNARL_SECONDS[1]) < near, "flat out, at the top: 3.5 s"
+    lengths = [lasted(lane, velocity) for lane in (0.1, 0.3, 0.5, 0.7, 0.9)]
+    assert lengths == sorted(lengths) and len(set(lengths)) == 5, lengths
+    # At the bottom nothing starts, however hard the strum, and the sound is
+    # the plain chord, sample for sample.
+    quiet, plain = Koto(sr, n=6), Koto(sr, n=6)
+    quiet.set_params(snarl=0.0)
+    plain.flicker = 0.0                                  # no snarl at all
+    strum(quiet, 1.0); strum(plain, 1.0)
+    assert quiet._shared_left == 0 and quiet._wait_left == 0
+    assert np.array_equal(np.concatenate([quiet.render(block) for _ in range(60)]),
+                          np.concatenate([plain.render(block) for _ in range(60)]))
+    # Untouched, the lane leaves the sound exactly as it was.
+    a, b = Koto(sr, n=6), Koto(sr, n=6)
+    b.set_params(snarl=rest)
+    strum(a, 0.9); strum(b, 0.9)
+    assert np.array_equal(np.concatenate([a.render(block) for _ in range(400)]),
+                          np.concatenate([b.render(block) for _ in range(400)]))
+
+    # The lane is read when the pluck starts the snarl: one under way keeps
+    # the length it was given.
+    synth = Koto(sr, n=6)
+    synth.set_params(snarl=1.0)
+    strum(synth, velocity)
+    synth.set_params(snarl=0.0)
+    assert abs(run_out(synth) - usual * 2) < near
+    # And a harder pluck while it runs can lengthen it no further than the
+    # limit it started with, whatever the lane says by then.
+    synth = Koto(sr, n=6)
+    synth.set_params(snarl=0.25)
+    strum(synth, velocity)
+    for _ in range(10):
+        synth.render(block)
+    synth.set_params(snarl=1.0)
+    synth.pluck(0, 1.0)
+    limit = Koto.SNARL_SECONDS[1] * 0.25 / rest
+    assert abs(10 * block / sr + run_out(synth) - limit) < near
+    # A snarl drawn short is not held open at its limit by the strum that
+    # started it: "still playing" shrinks with the lane, and so does how
+    # long it holds on when a pluck did come just before the limit.
+    short = Koto.SNARL_SECONDS[1] * 0.1 / rest           # 0.35 s
+    assert abs(lasted(0.1, 1.0) - short) < near
+    synth = Koto(sr, n=6)
+    synth.set_params(snarl=0.1)
+    strum(synth, 1.0)
+    for _ in range(int((short - 0.05) * sr / block)):    # 50 ms before the limit
+        synth.render(block)
+    synth.pluck(0, 0.3)                                  # soft: it starts nothing
+    held = short - 0.05 + run_out(synth)
+    hold = Koto.SNARL_WAIT * 0.1 / rest                  # 0.1 s where it was 0.5
+    assert short + hold - near < held < short + hold + Koto.SNARL_FADE + 2 * near, held
+    # The snarl key snarls at any lane value, for as long as it is held.
+    synth = Koto(sr, n=6)
+    synth.set_params(snarl=0.0)
+    strum(synth, 0.9, burst=False)
+    synth.hold_snarl(True)
+    for _ in range(400):
+        synth.render(block)
+    assert synth.snarl_depth == 1.0
+    synth.hold_snarl(False)
+    for _ in range(60):
+        synth.render(block)
+    assert synth.snarl_depth == 0.0
+
+    # The other two synths take the value and do nothing with it.
+    assert "snarl" in StringSynth.IDLE_LANES and "snarl" in BitStringSynth.IDLE_LANES
+    assert "snarl" not in getattr(Koto, "IDLE_LANES", ())
+    for Bank in (StringSynth, BitStringSynth):
+        a, b = Bank(sr, n=6), Bank(sr, n=6)
+        b.set_params(snarl=1.0)
+        for string in range(6):
+            a.pluck(string, 0.9); b.pluck(string, 0.9)
+        assert np.array_equal(a.render(4096), b.render(4096)), Bank.__name__
+
+    # Through the engine: it is a lane like the others, with a resting value
+    # and a curve that Play follows, hidden on the synths without a snarl,
+    # saved with the session, and at rest in a session from before it.
+    restore = _quiet_stream()
+    try:
+        from synthet.audio_engine import AudioEngine
+        eng = AudioEngine(sr, block, 2, 6, synth="modulokoto")
+        out = np.zeros((block, 2), dtype=np.float32)
+
+        def run(engine=None, blocks=1):
+            for _ in range(blocks):
+                (engine or eng)._callback(out, block, None, None)
+
+        def strum_engine(v):
+            for string in range(6):
+                eng.pluck(string, v)
+            run()
+            return eng.synth._shared_left / sr
+
+        assert "snarl" in eng.automation.lanes and eng.param_targets["snarl"] == rest
+        assert "snarl" not in eng.idle_lanes()
+        assert abs(strum_engine(velocity) - usual) < near
+        eng.damp_all(); run()
+        eng.set_lane_rest("snarl", 0.0); run()
+        assert strum_engine(1.0) == 0.0, "the lane at the bottom: no snarl"
+        eng.damp_all(); run()
+        eng.set_lane_rest("snarl", 1.0); run()
+        assert abs(strum_engine(velocity) - usual * 2) < near
+        eng.damp_all(); run()
+        # Play: the lane drawn at the bottom for the first half of a 2 s
+        # loop and at the top for the second.
+        eng.set_lane_rest("snarl", rest)
+        eng.automation.set_seconds(2.0)
+        eng.automation.lanes["snarl"].set_points([(0.0, 0.0), (0.99, 0.0), (1.0, 1.0), (2.0, 1.0)])
+        eng.play(True); run(blocks=20)                   # about 0.1 s in
+        assert eng.automation.playhead < 0.9 and strum_engine(velocity) == 0.0
+        eng.damp_all()
+        while eng.automation.playhead < 1.2:
+            run()
+        assert abs(strum_engine(velocity) - usual * 2) < near
+        eng.play(False); eng.damp_all(); run()
+        assert eng.param_targets["snarl"] == rest, "Play off: back to the resting value"
+
+        # Saved and loaded with the rest of the lanes.
+        eng.automation.lanes["snarl"].clear()
+        eng.set_lane_rest("snarl", 0.8); run()
+        router = InputRouter(eng, n_strings=6)
+        saved = storage.session_dict(router, eng)
+        assert saved["lanes_by_synth"]["modulokoto"]["lanes"]["snarl"]["default"] == 0.8
+        eng2 = AudioEngine(sr, block, 2, 6)
+        router2 = InputRouter(eng2, n_strings=6)
+        storage.apply_session(saved, router2, eng2); run(eng2)
+        assert eng2.synth_name == "modulokoto" and eng2.param_targets["snarl"] == 0.8
+        assert eng2.synth.snarl_f == 0.8
+        # A session from before the lane has none: it rests where it changes
+        # nothing, and what the session does have is still taken.
+        old = {"synth": "modulokoto", "lanes_by_synth": {"modulokoto": {
+            "seconds": 4.0, "lanes": {"gain": {"points": [], "default": 0.7}}}}}
+        eng3 = AudioEngine(sr, block, 2, 6)
+        storage.apply_session(old, InputRouter(eng3, n_strings=6), eng3); run(eng3)
+        assert eng3.param_targets["snarl"] == rest and eng3.param_targets["gain"] == 0.7
+        assert eng3.automation.lanes["snarl"].points() == []
+        # On the other synths the lane is there (every synth has all seven)
+        # and its button is not.
+        for name in ("strings", "bitstring"):
+            eng3.set_synth(name); run(eng3)
+            assert "snarl" in eng3.idle_lanes() and "snarl" in eng3.automation.lanes
+        assert eng.faults == 0 and eng2.faults == 0 and eng3.faults == 0
+    finally:
+        restore()
+
+
 def test_a_click_on_a_string_plucks_it():
     """While a device strums, pressing its button on a string plucks that
     string: at a set strength, since a click has no speed, and once, however
