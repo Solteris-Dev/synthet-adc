@@ -175,7 +175,9 @@ have it: `pip install pytest && python -m pytest tests/`.)
   It names the sound system in use, the delay that system reports, and how
   many times the sound card ran out of audio this run. On Windows, a system
   other than WASAPI there means the low-latency stream could not be used (the
-  status line gave the reason at start-up). There is no setting for this yet.
+  status line gave the reason at start-up). There is no setting for this yet:
+  if the low-latency stream crackles on your machine, open an issue and a
+  switch back to the older stream will be added.
   On macOS and Linux the app uses the system's default stream, and the delay
   has not been measured.
 - **Linux: the window doesn't appear / `xcb` plugin error** — install the Qt
