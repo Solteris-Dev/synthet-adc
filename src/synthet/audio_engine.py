@@ -150,6 +150,17 @@ def _finite(value):
 
 
 class AudioEngine:
+    # What Play going off does to the parameters the envelopes were driving.
+    # False (the player's choice, 2026-11-28, "for continuous play"): nothing.
+    # Each stays where its envelope left it, so the sound at the moment of
+    # stopping is the sound that goes on being played. It moves again when
+    # Play goes back on, when its lane's resting value is set, or when the
+    # synth is switched or a session loaded. The catch: stopped where the
+    # gain envelope is low, the instrument stays that quiet.
+    # True: every parameter goes back to its lane's resting value, which is
+    # what the app did before.
+    PLAY_OFF_RESTS = False
+
     # Switchable voice banks sharing one interface (pluck/set_chord/set_bend/render).
     SYNTHS = {"strings": StringSynth, "bitstring": BitStringSynth,
               "modulokoto": ModuloKotoSynth}
@@ -552,9 +563,11 @@ class AudioEngine:
         in that order, whenever in a block they arrive.
 
         A stop takes the resting values with it, as they are at this moment:
-        they are what every parameter goes back to. (Left for the audio
-        thread to look up when it gets to the stop, a resting value changed
-        after a later pluck would reach back to an earlier one.)"""
+        with PLAY_OFF_RESTS they are what every parameter goes back to.
+        (Left for the audio thread to look up when it gets to the stop, a
+        resting value changed after a later pluck would reach back to an
+        earlier one.) As the app comes, a stop changes no parameter: see
+        PLAY_OFF_RESTS."""
         on = bool(on)
         self.automation.playing = on
         rests = None if on else {name: lane.default
@@ -727,8 +740,8 @@ class AudioEngine:
     def _follow_play(self, frames):
         """Audio thread: while Play is on, move the playhead on and let the
         drawn envelopes drive the parameters. A lane overrides its resting
-        value while Play is on, and only then (the "play" command puts
-        everything back to rest when it goes off).
+        value while Play is on. When Play goes off the values stay where
+        the lanes left them, or go back to rest: see PLAY_OFF_RESTS.
 
         While a synth switch is on its way the lanes are not used: they are
         already the next synth's, and this bank goes on playing with the
@@ -775,7 +788,7 @@ class AudioEngine:
                         self.synth.release(payload)
                 elif kind == "play":
                     on, rests = payload
-                    if self._play_live and not on:
+                    if self._play_live and not on and self.PLAY_OFF_RESTS:
                         # The lanes stop driving the sound: back to the
                         # resting values, as they were when the stop was made.
                         for name, value in rests.items():

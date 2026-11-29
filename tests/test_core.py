@@ -1674,7 +1674,7 @@ def test_the_kotos_snarl_lasts_as_long_as_its_lane_says():
             run()
         assert abs(strum_engine(velocity) - usual * 2) < near
         eng.play(False); eng.damp_all(); run()
-        assert eng.param_targets["snarl"] == rest, "Play off: back to the resting value"
+        assert eng.param_targets["snarl"] == 1.0, "Play off: the lane's value stays"
 
         # Saved and loaded with the rest of the lanes.
         eng.automation.lanes["snarl"].clear()
@@ -3221,9 +3221,81 @@ def test_lane_edits_survive_quick_synth_switches():
         restore()
 
 
+def test_play_off_leaves_the_values_where_the_envelopes_left_them():
+    """Stopping Play used to put every parameter back to its lane's resting
+    value. The player would rather go on playing with the sound as it was
+    when they stopped: now a stop changes nothing. A parameter moves again
+    when Play goes back on, when its lane's resting value is set, when the
+    synth is switched and when a session is loaded."""
+    restore = _quiet_stream()
+    try:
+        from synthet.audio_engine import AudioEngine
+        from synthet import storage
+        from synthet.input_router import InputRouter
+        assert AudioEngine.PLAY_OFF_RESTS is False
+        out = np.zeros((256, 2), dtype=np.float32)
+        eng = AudioEngine(48000, 256, 2, 6)
+
+        def run(blocks=1):
+            for _ in range(blocks):
+                eng._callback(out, 256, None, None)
+
+        rest = StringSynth.DEFAULTS["brightness"]
+        eng.automation.lanes["brightness"].set_points([(0.0, 0.05), (8.0, 0.05)])
+        eng.automation.lanes["reverb"].set_points([(0.0, 0.9), (8.0, 0.9)])
+        run()
+        assert eng.param_targets["brightness"] == rest, "Play is not on yet"
+        eng.play(True); run()
+        assert abs(eng.param_targets["brightness"] - 0.05) < 1e-9
+        # Stopped: the values stay, and a note plucked now is made with them.
+        eng.play(False); eng.pluck(0, 1.0); run()
+        assert abs(eng.param_targets["brightness"] - 0.05) < 1e-9, "the stop moved a parameter"
+        assert abs(eng.synth.voices[0].brightness - 0.05) < 1e-9
+        assert abs(eng.param_targets["reverb"] - 0.9) < 1e-9
+        run(20)
+        assert abs(eng.param_targets["brightness"] - 0.05) < 1e-9, "it drifted back afterwards"
+        # A lane's resting value, set while stopped, moves that parameter
+        # and no other.
+        eng.set_lane_rest("brightness", 0.33); run()
+        assert eng.param_targets["brightness"] == 0.33
+        assert abs(eng.param_targets["reverb"] - 0.9) < 1e-9
+        # Play again: the lanes take over again.
+        eng.play(True); run()
+        assert abs(eng.param_targets["brightness"] - 0.05) < 1e-9
+        eng.play(False); run()
+        # Another synth comes with its own resting values, as it always did.
+        eng.set_synth("modulokoto"); run(2)
+        assert eng.param_targets["brightness"] == ModuloKotoSynth.DEFAULTS["brightness"]
+        assert eng.param_targets["reverb"] == ModuloKotoSynth.DEFAULTS["reverb"]
+        # And a session loaded while stopped brings its own.
+        eng.set_synth("strings"); eng.play(True); run(2)
+        eng.play(False); run()
+        assert abs(eng.param_targets["reverb"] - 0.9) < 1e-9
+        saved = {"synth": "strings", "lanes_by_synth": {"strings": {
+            "seconds": 8.0, "lanes": {"reverb": {"points": [], "default": 0.4}}}}}
+        storage.apply_session(saved, InputRouter(eng, n_strings=6), eng); run(2)
+        assert eng.param_targets["reverb"] == 0.4
+        assert eng.faults == 0
+    finally:
+        restore()
+
+
 def test_play_off_returns_to_the_resting_values():
     """A drawn lane overrides its resting value while Play is on, and only
-    then: turning Play off puts every parameter back where it rests."""
+    then: turning Play off puts every parameter back where it rests.
+
+    This is the engine with PLAY_OFF_RESTS switched on: what the app did
+    before, kept one line away. As it comes, the values stay where the
+    lanes left them (the test above)."""
+    from synthet.audio_engine import AudioEngine as _Engine
+    _Engine.PLAY_OFF_RESTS = True
+    try:
+        _play_off_returns_to_the_resting_values()
+    finally:
+        _Engine.PLAY_OFF_RESTS = False
+
+
+def _play_off_returns_to_the_resting_values():
     restore = _quiet_stream()
     try:
         from synthet.audio_engine import AudioEngine
@@ -3738,7 +3810,19 @@ def test_starting_a_take_again_starts_it_clean():
 def test_a_pluck_just_after_play_stops_uses_resting_values():
     """Play goes off and a string is plucked before the audio thread has made
     its next block: the note is made with the resting brightness, not with
-    the last value the envelope had (a note keeps its brightness as it rings)."""
+    the last value the envelope had (a note keeps its brightness as it rings).
+
+    This is the engine with PLAY_OFF_RESTS switched on: what the app did
+    before, kept one line away (see the engine)."""
+    from synthet.audio_engine import AudioEngine as _Engine
+    _Engine.PLAY_OFF_RESTS = True
+    try:
+        _a_pluck_just_after_play_stops_uses_resting_values()
+    finally:
+        _Engine.PLAY_OFF_RESTS = False
+
+
+def _a_pluck_just_after_play_stops_uses_resting_values():
     restore = _quiet_stream()
     try:
         from synthet.audio_engine import AudioEngine
