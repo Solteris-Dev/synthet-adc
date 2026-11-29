@@ -122,6 +122,7 @@ def test_app_constructs_and_wires():
         assert "bits" in LANE_NAMES and "sustain" in LANE_NAMES
         assert LANE_NAMES[-1] == "snarl" and len(LANE_NAMES) == 7
         assert win.fxbar.lane() == win.envelope.active_lane == "gain"
+        assert "Right-drag" in win.envelope.toolTip() and "Ctrl+Z" in win.envelope.toolTip()
         win.fxbar.lanes["reverb"].click()
         assert win.envelope.active_lane == "reverb" and win.fxbar.lane() == "reverb"
         win.fxbar.lanes["gain"].click()
@@ -952,6 +953,20 @@ def test_wrapped_bars_leave_the_instrument_playable():
 
         win.resize(minimum)
         qapp.processEvents()
+        output, status = win.controls.output, win.controls.status
+        labels = (output, status)
+        output.setText("Sound: Speakers (Desktop Audio Output, Device 1)")
+        status.setText("Undo: gain envelope")
+        compact_widths = tuple(label.width() for label in labels)
+        spare = sum(label.maximumWidth() - label.minimumWidth() for label in labels)
+        win.resize(win.controls.wrap.sizeHint().width() + spare + gutter, 620)
+        qapp.processEvents()
+        assert all(label.width() == label.maximumWidth() for label in labels)
+        assert any(label.width() > width for label, width in zip(labels, compact_widths))
+        win.resize(minimum)
+        qapp.processEvents()
+        assert tuple(label.width() for label in labels) == compact_widths
+        assert output.toolTip() == output.full_text
         for start in (win.start_first_steps, win.start_demo):
             start()
             win.surface.grab()
@@ -959,6 +974,16 @@ def test_wrapped_bars_leave_the_instrument_playable():
             assert hit and win.surface.rect().contains(hit)
             assert hit.bottom() < win.surface._string_rows()[0]
             win.surface.guide.skip()
+        assert win.start_demo({"name": "Last string", "steps": [["click", 5], ["wait", 2]]})
+        win.surface._tick()
+        image = win.surface.grab().toImage()
+        last = win.surface._string_rows()[-1]
+        x = int(0.62 * win.surface.width())
+        for y in range(last + 1, min(image.height(), last + 10)):
+            for col in range(x - 28, x + 29):
+                pixel = image.pixelColor(col, y)
+                assert not (pixel.red() > 220 and pixel.green() > 180 and pixel.blue() < 180)
+        win.surface.guide.skip()
     finally:
         if win is not None:
             win.close()
@@ -2719,9 +2744,12 @@ def test_the_app_plays_a_demo_of_itself():
             midi_path = os.path.join(folder, "song.mid")
             song.save(midi_path)
             assert win.open_file(midi_path) and s.guide.name == "song.mid"
+            assert win.controls.status.full_text == "Playing song.mid"
             run(0.1)
             assert 62 in win.engine.synth._held
+            assert 62 in s._string_notes(s.guide)
             s.guide.skip()
+            assert win.controls.status.full_text == ""
             assert s.guide is None
         # ...and a session, as it always did.
         saved = storage.session_dict(win.router, win.engine)

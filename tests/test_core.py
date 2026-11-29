@@ -2006,6 +2006,18 @@ def test_midi_notes_of_one_pitch_overlap_and_a_taken_string_is_left_alone():
     assert not [c for c in eng.calls if c[0] == "release"], "the taken string was cut off"
     keys.handle(off(64))
     assert eng.calls[-1] == ("release", second)
+
+    # A live release must still match its original channel after the
+    # file took the string and a new live key started on the same pitch.
+    eng.calls.clear()
+    keys.handle(Msg(type="note_on", channel=0, note=60, velocity=80))
+    keys.taken(keys._string_of[60])
+    keys.handle(Msg(type="note_on", channel=1, note=60, velocity=80))
+    keys.handle(Msg(type="note_off", channel=0, note=60))
+    assert keys.held() == [60] and eng.calls[-1][0] == "note"
+    keys.handle(Msg(type="note_off", channel=1, note=60))
+    assert keys.held() == [] and eng.calls[-1][0] == "release"
+
     # A string the pedal holds can be taken too; and every string at once.
     keys.handle(Msg(type="control_change", control=64, value=127))
     keys.handle(on(60)); keys.handle(off(60)); keys.handle(on(62))
@@ -2552,6 +2564,14 @@ def test_a_demo_is_a_list_played_on_a_clock():
         spoken = [step[1] for step in demo.load(midi_path)["steps"] if step[0] == "say"]
         assert spoken == [says["start, changed"].format(
             what="chords over six notes, far octaves, drums")], spoken
+        pedal_only = mido.MidiFile(ticks_per_beat=480)
+        pedal_track = pedal_only.add_track()
+        pedal_track.append(mido.Message("control_change", control=64, value=127))
+        pedal_track.append(mido.Message("note_on", note=60, velocity=90))
+        pedal_track.append(mido.Message("note_off", note=60, time=480))
+        pedal_only.save(midi_path)
+        spoken = [step[1] for step in demo.load(midi_path)["steps"] if step[0] == "say"]
+        assert spoken == [says["start, changed"].format(what="sustain pedal")], spoken
         # Seven parts holding one and the same note are one string's worth:
         # nothing gives way, and it does not say that anything does.
         unison = mido.MidiFile(ticks_per_beat=480)

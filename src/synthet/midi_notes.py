@@ -53,6 +53,7 @@ class MidiNotes:
         self.on_note = on_note
         self._string_of = {}                 # note -> its string, while the key is down
         self._holds = {}                     # note -> who has it down, the earliest first
+        self._live_keys = {}                 # (channel, raw pitch) -> presses awaiting note-off
         self._keys = 0                       # for naming keys that come with no name
         self._note_on = [None] * self.n      # string -> the note it was last given
         self._order = list(range(self.n))    # strings, the longest unused first
@@ -63,10 +64,8 @@ class MidiNotes:
     def handle(self, msg):
         """Act on one MIDI message. True if it was one this cares about."""
         kind = getattr(msg, "type", None)
-        if kind == "note_on" and msg.velocity > 0:
-            self.down(msg.note, msg.velocity)
-        elif kind == "note_off" or kind == "note_on":       # note_on at 0 is a note_off
-            self.up(msg.note)
+        if kind in ("note_on", "note_off"):
+            self._live_note(msg)
         elif kind == "control_change" and msg.control == SUSTAIN_PEDAL:
             self._set_pedal(msg.value >= 64)
         elif kind == "control_change" and msg.control in (ALL_SOUND_OFF, ALL_NOTES_OFF):
@@ -76,6 +75,22 @@ class MidiNotes:
         else:
             return False
         return True
+
+    def _live_note(self, msg):
+        # Match releases to the original press even if a file or another
+        # key has taken the string since. Folding applies to the voice only.
+        key = (getattr(msg, "channel", 0), msg.note)
+        if msg.type == "note_on" and msg.velocity > 0:
+            self._keys += 1
+            who = ("key", self._keys)
+            self._live_keys.setdefault(key, []).append(who)
+            self.down(msg.note, msg.velocity, who)
+        elif key in self._live_keys:
+            presses = self._live_keys[key]
+            who = presses.pop(0)
+            if not presses:
+                del self._live_keys[key]
+            self.up(msg.note, who)
 
     def held(self):
         """The notes whose keys are down, lowest first."""
@@ -89,6 +104,7 @@ class MidiNotes:
             self.engine.release_string(string)
         self._string_of.clear()
         self._holds.clear()
+        self._live_keys.clear()
         self._pedalled.clear()
         self._pedal = False
 

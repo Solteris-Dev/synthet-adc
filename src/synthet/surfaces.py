@@ -560,11 +560,9 @@ class PerformanceSurface(QtWidgets.QWidget):
             p.fillRect(QtCore.QRect(right, 0, r.width() - right, r.height()), shade)
 
         lit = guide.lit() if guide is not None else {}
-        notes = ()
-        if guide is None and self.show_readout:
-            bank = getattr(self.router.engine, "synth", None)
-            notes = getattr(bank, "base", ())
-        for i, row in enumerate(self._string_rows()):
+        notes = self._string_notes(guide) if self.show_readout else ()
+        rows = self._string_rows()
+        for i, row in enumerate(rows):
             y = r.top() + row
             glow = max(self._flash[i], lit.get(i, 0.0))
             dimmed = 1.0
@@ -587,8 +585,15 @@ class PerformanceSurface(QtWidgets.QWidget):
                 p.setPen(QtGui.QColor(EDGE))
                 p.drawLine(left - 12, y, left - 3, y)
                 p.drawLine(right + 3, y, right + 12, y)
-            if i < len(notes):
-                self._paint_string_note(p, right, y, notes[i], background, glow)
+            if i < len(notes) and notes[i] is not None:
+                p.save()
+                if guide is not None:
+                    note_font = QtGui.QFont(f)
+                    note_font.setPointSize(8)
+                    p.setFont(note_font)
+                self._paint_string_note(p, right, y, notes[i], background, glow,
+                                        minimum_top=rows[0] if guide is not None else 0)
+                p.restore()
 
         # Playing instruction and pitch readout, above the first string.
         text_x = left + 4 if rest else r.left() + 12
@@ -650,14 +655,24 @@ class PerformanceSurface(QtWidgets.QWidget):
         return next((line for line in lines if metrics.horizontalAdvance(line) <= room),
                     lines[-1])
 
-    def _paint_string_note(self, p, right, row, note, background, glow):
-        """Mark the pitch assigned to the string for its next normal pluck."""
+    def _string_notes(self, guide):
+        """Show assigned pitches, or the ringing pitches during playback."""
+        engine = self.router.engine
+        bank = getattr(engine, "synth", None)
+        if not callable(getattr(guide, "progress", None)):
+            return getattr(bank, "base", ())
+        if getattr(engine, "muted", False):
+            return ()
+        return tuple(note if voice.active else None
+                     for note, voice in zip(getattr(bank, "_held", ()), getattr(bank, "voices", ())))
+
+    def _paint_string_note(self, p, right, row, note, background, glow, minimum_top):
         label = note_name(note)
         metrics = p.fontMetrics()
         width = metrics.horizontalAdvance(label)
         height = metrics.height()
         x = right - width - 14
-        box = QtCore.QRect(x - 4, row - height // 2, width + 8, height)
+        box = QtCore.QRect(x - 4, max(minimum_top, row - height // 2), width + 8, height)
         p.fillRect(box, background)
         p.setPen(QtGui.QColor(MINT if glow > 0.3 else SECONDARY))
         p.drawText(x, box.top() + metrics.ascent(), label)
@@ -843,16 +858,16 @@ class PerformanceSurface(QtWidgets.QWidget):
         # Kept whole below the band and clear of the hint line under the
         # last string, however far past the strings the list sends it.
         highest = band.bottom() + 8.0
-        lowest = max(highest, float(r.top() + rows[-1]))
+        last_row = r.top() + rows[-1]
+        lowest = max(highest, last_row - 6.0)
         y = r.top() + rows[0] + where[1] * gap
         if where[0] != "press":             # a place to click stays on its string
             y = max(highest, min(lowest, y))
-        # Whatever is drawn for the hand stays out of the band and off the
-        # line of words under the last string: the ring round a click is
-        # larger than the dot, and is cut off there.
+        # Keep the pointer ink between the band and the last string.
+        # The ring can meet either edge while its center stays on the target.
         p.save()
         p.setClipRect(QtCore.QRectF(left, band.bottom() + 1.0, width,
-                                    r.top() + rows[-1] + 8.0 - band.bottom()))
+                                    last_row - band.bottom()))
         p.setRenderHint(QtGui.QPainter.Antialiasing, True)
         amber = QtGui.QColor(255, 226, 150)
         if where[0] == "press":                 # a ring closing in on the place to click
@@ -861,9 +876,8 @@ class PerformanceSurface(QtWidgets.QWidget):
             p.setBrush(QtCore.Qt.NoBrush)
             p.drawEllipse(QtCore.QPointF(x, y), radius, radius)
         else:                                   # the path the hand goes up and down
-            top, bottom = highest, lowest + 8.0
             p.setPen(QtGui.QPen(QtGui.QColor(255, 226, 150, 70), 1, QtCore.Qt.DashLine))
-            p.drawLine(QtCore.QPointF(x, top), QtCore.QPointF(x, bottom))
+            p.drawLine(QtCore.QPointF(x, highest), QtCore.QPointF(x, last_row))
         p.setPen(QtGui.QPen(QtGui.QColor(20, 20, 26), 1))
         p.setBrush(amber)
         p.drawEllipse(QtCore.QPointF(x, y), 6.0, 6.0)
@@ -966,6 +980,9 @@ class EnvelopeEditor(QtWidgets.QWidget):
         self._undo, self._redo = [], []  # lane states: (name, points, default)
         self.setMinimumHeight(80)
         self.setMouseTracking(True)
+        self.setToolTip("Drag to draw the envelope. Right-drag moves the whole curve.\n"
+                        "Right-click resets it. Ctrl+Z undoes an edit.\n"
+                        "Use the wheel to change the loop length.")
         self.timer = QtCore.QTimer(self)
         self.timer.timeout.connect(self.update)
         self.timer.start(16)
@@ -1214,8 +1231,14 @@ class WrapLayout(QtWidgets.QLayout):
     def __init__(self, parent=None, hspacing=14, vspacing=4):
         super().__init__(parent)
         self._items = []
+        self._extra_width = {}
         self._hspacing = hspacing
         self._vspacing = vspacing
+
+    def addWidget(self, widget, *, extra_width=0):
+        super().addWidget(widget)
+        if extra_width:
+            self._extra_width[self._items[-1]] = extra_width
 
     def addItem(self, item):
         self._items.append(item)
@@ -1227,7 +1250,11 @@ class WrapLayout(QtWidgets.QLayout):
         return self._items[index] if 0 <= index < len(self._items) else None
 
     def takeAt(self, index):
-        return self._items.pop(index) if 0 <= index < len(self._items) else None
+        if 0 <= index < len(self._items):
+            item = self._items.pop(index)
+            self._extra_width.pop(item, None)
+            return item
+        return None
 
     def expandingDirections(self):
         return QtCore.Qt.Orientation(0)
@@ -1280,36 +1307,59 @@ class WrapLayout(QtWidgets.QLayout):
         y = rect.y() + m.top()
         last = self._items[-1] if self._items else None
         for row in self.rows(rect.width()):
-            height = max(item.sizeHint().height() for item in row)
+            hints = [item.sizeHint() for item in row]
+            height = max(hint.height() for hint in hints)
+            capacity = sum(self._extra_width.get(item, 0) for item in row)
+            spare = right - left - sum(hint.width() for hint in hints) - self._hspacing * (len(row) - 1)
+            available = min(capacity, max(0, spare))
             x = left
-            for item in row:
-                hint = item.sizeHint()
+            for item, hint in zip(row, hints):
+                width = hint.width()
+                if capacity:
+                    width += available * self._extra_width.get(item, 0) // capacity
                 if item is last:
-                    x = max(x, right - hint.width())
+                    x = max(x, right - width)
                 if place:
                     item.setGeometry(QtCore.QRect(
-                        x, y + (height - hint.height()) // 2, hint.width(), hint.height()))
-                x += hint.width() + self._hspacing
+                        x, y + (height - hint.height()) // 2, width, hint.height()))
+                x += width + self._hspacing
             y += height + self._vspacing
         return y - self._vspacing + m.bottom() - rect.y()
 
 
 class StatusLabel(QtWidgets.QLabel):
-    """Status text that cannot push the bar wider: a long message (a saved
-    file's full path, say) is shortened with an ellipsis in the middle, and
-    the whole of it is in the tooltip."""
-    def __init__(self, width):
+    """Start at a compact width and elide only after the row is laid out."""
+    def __init__(self, width, maximum, elide=QtCore.Qt.ElideMiddle):
         super().__init__()
         self.full_text = ""
-        self.setFixedWidth(width)
+        self._elide = elide
+        self.setMinimumWidth(width)
+        self.setMaximumWidth(maximum)
+        self.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Preferred)
         self.setProperty("quiet", True)
         self.setTextFormat(QtCore.Qt.PlainText)
 
+    def sizeHint(self):
+        size = super().sizeHint()
+        size.setWidth(self.minimumWidth())
+        return size
+
+    def minimumSizeHint(self):
+        return self.sizeHint()
+
     def setText(self, text):
         self.full_text = text
-        shown = self.fontMetrics().elidedText(text, QtCore.Qt.ElideMiddle, self.width())
-        self.setToolTip(text if shown != text else "")
-        super().setText(shown)
+        self._show_text()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._show_text()
+
+    def _show_text(self):
+        shown = self.fontMetrics().elidedText(self.full_text, self._elide, self.width())
+        self.setToolTip(self.full_text if shown != self.full_text else "")
+        if self.text() != shown:
+            super().setText(shown)
 
 
 class LevelMeter(QtWidgets.QWidget):
@@ -1573,8 +1623,8 @@ class ControlBar(QtWidgets.QWidget):
         self.btnSave.clicked.connect(self.saveRequested.emit)
         self.btnLoad.clicked.connect(self.loadRequested.emit)
 
-        self.output = StatusLabel(116)
-        self.status = StatusLabel(90)
+        self.output = StatusLabel(116, 320, QtCore.Qt.ElideRight)
+        self.status = StatusLabel(90, 380)
         wordmark = QtWidgets.QLabel("synthet-adc")
         wordmark.setObjectName("wordmark")
         file_hint = QtWidgets.QLabel("MIDI/demo")
@@ -1585,15 +1635,14 @@ class ControlBar(QtWidgets.QWidget):
         self.wrap = WrapLayout(self, hspacing=8)
         self.wrap.setContentsMargins(6, 4, 6, 4)
         label = QtWidgets.QLabel
-        for group in (
-            _group(wordmark, self.output),
-            _group(self.btnRec, self.btnMute, label("Vol:"), self.volume, self.level),
-            _group(self.mode, self.snap),
-            _group(*self.synths.values()),
-            _group(self.warble, self.btnTuning),
-            _group(self.status, self.btnSettings, self.btnSave, self.btnLoad, file_hint),
-        ):
-            self.wrap.addWidget(group)
+        self.wrap.addWidget(_group(wordmark, self.output),
+                            extra_width=self.output.maximumWidth() - self.output.minimumWidth())
+        self.wrap.addWidget(_group(self.btnRec, self.btnMute, label("Vol:"), self.volume, self.level))
+        self.wrap.addWidget(_group(self.mode, self.snap))
+        self.wrap.addWidget(_group(*self.synths.values()))
+        self.wrap.addWidget(_group(self.warble, self.btnTuning))
+        self.wrap.addWidget(_group(self.status, self.btnSettings, self.btnSave, self.btnLoad, file_hint),
+                            extra_width=self.status.maximumWidth() - self.status.minimumWidth())
         _keys_stay_with_the_surface(self)
 
     def _volume_tip(self, percent: int):

@@ -660,7 +660,10 @@ class Main(QtWidgets.QMainWindow):
         except DemoError as exc:
             self._warn("This file cannot be played", str(exc))
             return False
-        return self.start_demo(steps)
+        if not self.start_demo(steps):
+            return False
+        self.controls.status.setText(f"Playing {self._demo.name}")
+        return True
 
     def stop_demo(self):
         if self._demo is not None:
@@ -673,9 +676,12 @@ class Main(QtWidgets.QMainWindow):
         player is playing is theirs and is not touched. Then what the demo
         itself changed is put back to the player's latest choice: see
         _DemoStage."""
-        saved, stage = self._demo_saved, self._demo.stage
+        player = self._demo
+        saved, stage = self._demo_saved, player.stage
         self._demo, self._demo_saved = None, None
         self.surface.guide = None
+        if self.controls.status.full_text == f"Playing {player.name}":
+            self.controls.status.setText("")
         stage.let_go(stopped)
         self._demo_acting = True
         try:

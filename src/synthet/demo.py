@@ -162,7 +162,8 @@ FILE_SAYS = {
     "crowded": "It has up to {most} different notes at once. Six strings play the newest six.",
     "folded": "Its notes too low or too high for the strings are moved by octaves.",
     "drums": "Its drum part plays as notes: there are no drums here yet.",
-    "left out": "Pitch bends, the pedal and its instruments are left out.",
+    "left out": "Pitch bends are left out. The file uses the sound you chose.",
+    "pedal": "The MIDI sustain pedal is left out.",
     "along": "Play along: your mouse and keys work as ever. Stop, on the right, ends it.",
 }
 
@@ -172,15 +173,17 @@ FILE_TAGS = {
     "folded": "far octaves",
     "drums": "drums",
     "left out": "bends",
+    "pedal": "sustain pedal",
 }
 
 
-def file_says(most=0, folded=False, drums=False, left_out=False):
+def file_says(most=0, folded=False, drums=False, left_out=False, pedal=False):
     """The captions for a MIDI file, in order: what is true of it. `most`
     is the most different notes it has sounding at once, counted as the
     strings will play them (see from_midi)."""
     true = [name for name, is_so in (("crowded", most > 6), ("folded", folded),
-                                     ("drums", drums), ("left out", left_out)) if is_so]
+                                     ("drums", drums), ("left out", left_out),
+                                     ("pedal", pedal)) if is_so]
     if not true:
         return [FILE_SAYS["start"], FILE_SAYS["along"]]
     what = ", ".join(FILE_TAGS[name] for name in true)
@@ -207,13 +210,15 @@ def from_midi(path, name=None):
         raise DemoError(f"could not read {path} as a MIDI file: {exc}") from exc
     now, last, down, steps = 0.0, 0.0, {}, []
     notes = []                          # (start, note, strength, seconds)
-    drums = left_out = False
+    drums = bends = pedal = False
     for msg in messages:
         now += float(getattr(msg, "time", 0.0) or 0.0)
         kind = getattr(msg, "type", "")
         key = (getattr(msg, "channel", 0), getattr(msg, "note", None))
-        if kind == "pitchwheel" or (kind == "control_change" and msg.control == 64):
-            left_out = True
+        if kind == "pitchwheel":
+            bends = True
+        elif kind == "control_change" and msg.control == 64:
+            pedal = True
         if kind == "note_on" and msg.velocity > 0:
             drums = drums or getattr(msg, "channel", 0) == 9      # the drum channel
             down.setdefault(key, []).append((now, msg.velocity))
@@ -240,7 +245,7 @@ def from_midi(path, name=None):
             del sounding[pitch]
         most = max(most, len(sounding))
     says = file_says(most=most, folded=any(in_range(note) != note for _, note, _, _ in notes),
-                     drums=drums, left_out=left_out)
+                     drums=drums, left_out=bends, pedal=pedal)
     # Captions and notes in one list, in time. A caption that would come
     # after the last note has ended is not said.
     timeline = [(at * FILE_SAY_SECONDS, 0, ["say", text]) for at, text in enumerate(says)
