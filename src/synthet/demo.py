@@ -96,7 +96,8 @@ def check(demo):
     steps = []
     for number, step in enumerate(demo["steps"], 1):
         where = f"step {number}"
-        if not isinstance(step, (list, tuple)) or not step or step[0] not in KINDS:
+        if not isinstance(step, (list, tuple)) or not step \
+                or not isinstance(step[0], str) or step[0] not in KINDS:
             raise DemoError(f"{where} is not a step this app knows: {step!r}")
         kind, values = step[0], list(step[1:])
         if len(values) != KINDS[kind]:
@@ -154,7 +155,11 @@ def load(path):
 FILE_SAY_SECONDS = 6.0
 FILE_SAYS = {
     "start": "This file plays on the six strings, with the sound you have chosen.",
-    "crowded": "It has up to {most} notes at once. Six strings play the newest six.",
+    # The first caption of a file that loses something: {what} is the
+    # FILE_TAGS of what is true of it, so that even a file too short for
+    # the sentences after it has said so.
+    "start, changed": "On six strings this file changes: {what}.",
+    "crowded": "It has up to {most} different notes at once. Six strings play the newest six.",
     "folded": "Its notes too low or too high for the strings are moved by octaves.",
     "drums": "Its drum part plays as notes: there are no drums here yet.",
     "left out": "Pitch bends, the pedal and its instruments are left out.",
@@ -162,18 +167,25 @@ FILE_SAYS = {
 }
 
 
+FILE_TAGS = {
+    "crowded": "chords over six notes",
+    "folded": "far octaves",
+    "drums": "drums",
+    "left out": "bends",
+}
+
+
 def file_says(most=0, folded=False, drums=False, left_out=False):
-    """The captions for a MIDI file, in order: what is true of it."""
-    says = [FILE_SAYS["start"]]
-    if most > 6:
-        says.append(FILE_SAYS["crowded"].format(most=most))
-    if folded:
-        says.append(FILE_SAYS["folded"])
-    if drums:
-        says.append(FILE_SAYS["drums"])
-    if left_out:
-        says.append(FILE_SAYS["left out"])
-    return says + [FILE_SAYS["along"]]
+    """The captions for a MIDI file, in order: what is true of it. `most`
+    is the most different notes it has sounding at once, counted as the
+    strings will play them (see from_midi)."""
+    true = [name for name, is_so in (("crowded", most > 6), ("folded", folded),
+                                     ("drums", drums), ("left out", left_out)) if is_so]
+    if not true:
+        return [FILE_SAYS["start"], FILE_SAYS["along"]]
+    what = ", ".join(FILE_TAGS[name] for name in true)
+    return ([FILE_SAYS["start, changed"].format(what=what)]
+            + [FILE_SAYS[name].format(most=most) for name in true] + [FILE_SAYS["along"]])
 
 
 def from_midi(path, name=None):
@@ -215,14 +227,18 @@ def from_midi(path, name=None):
         raise DemoError(f"{path} has no notes in it")
     notes.sort()
     end = max(start + seconds for start, _, _, seconds in notes)
-    # The most notes sounding at once: ends before starts where they meet.
-    edges = sorted([(start, 1) for start, _, _, _ in notes]
-                   + [(start + seconds, -1) for start, _, _, seconds in notes],
+    # The most different notes sounding at once, as the strings will play
+    # them: moved into range, and one string for a pitch however many parts
+    # have it. Ends come before starts where they meet.
+    edges = sorted([(start, 1, in_range(note)) for start, note, _, _ in notes]
+                   + [(start + seconds, 0, in_range(note)) for start, note, _, seconds in notes],
                    key=lambda edge: (edge[0], edge[1]))
-    most = sounding = 0
-    for _, change in edges:
-        sounding += change
-        most = max(most, sounding)
+    most, sounding = 0, {}
+    for _, starts, pitch in edges:
+        sounding[pitch] = sounding.get(pitch, 0) + (1 if starts else -1)
+        if sounding[pitch] <= 0:
+            del sounding[pitch]
+        most = max(most, len(sounding))
     says = file_says(most=most, folded=any(in_range(note) != note for _, note, _, _ in notes),
                      drums=drums, left_out=left_out)
     # Captions and notes in one list, in time. A caption that would come
@@ -273,7 +289,9 @@ class DemoPlayer:
     def __init__(self, demo, stage, n_strings=6, on_done=None):
         """`stage` does what the list says: pluck(string, strength),
         click(string), key_down(control), key_up(control), set_synth(name),
-        set_mode(name), note_on(note, strength), note_off(note). If it has
+        set_mode(name), note_on(note, strength, which), note_off(note,
+        which), where `which` numbers the list's notes, so that the end of
+        one is never taken for the end of another of the same pitch. If it has
         a `heard(kind, string)`, it is told what is played on the app while
         the demo runs, the player's doings and its own alike.
         `on_done(stopped)` is called once, when the list has run out or the
@@ -297,7 +315,7 @@ class DemoPlayer:
 
     # -- the list, laid out in time ----------------------------------------
     def _compile(self, steps):
-        now, order = 0.0, 0
+        now, order, notes = 0.0, 0, 0
 
         def at(time, kind, *values):
             nonlocal order
@@ -338,8 +356,9 @@ class DemoPlayer:
                 at(now, "set_mode", step[1])
             elif kind == "note":
                 note, strength, seconds = int(step[1]), float(step[2]), step[3]
-                at(now, "note_on", note, strength)
-                at(now + seconds, "note_off", note)
+                notes += 1
+                at(now, "note_on", note, strength, notes)
+                at(now + seconds, "note_off", note, notes)
         self._events.sort(key=lambda event: (event[0], event[1]))
         last = max([event[0] for event in self._events] + [now])
         self.seconds = last + TAIL_SECONDS

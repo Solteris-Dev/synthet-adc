@@ -161,6 +161,8 @@ class PerformanceSurface(QtWidgets.QWidget):
 
     def _on_played(self, kind, string=None):
         if self.guide is not None:
+            if string is not None and getattr(self.router.engine, "muted", False):
+                return          # a pluck while muted made no sound: not told as one
             self.guide.note(kind, string)
 
     def _tick(self):
@@ -686,14 +688,17 @@ class PerformanceSurface(QtWidgets.QWidget):
         # "Skip" is quiet.
         loud = bool(getattr(guide, "stop_loud", False))
         skip = f"\u25a0 {guide.stop_word}" if loud else f"{guide.stop_word} \u2715"
-        tail = guide.title()
-        # How far along it is, for a guide that runs on a clock (a demo, a
-        # file): the time after its title, and a line under the band.
+        # What goes before the buttons: the guide's title, and for one that
+        # runs on a clock (a demo, a file) how far along it is. Where room
+        # is short the title goes first and the time stays; the line under
+        # the band is there at any width.
+        tails = [guide.title(), ""]
         progress = getattr(guide, "progress", None)
         progress = progress() if callable(progress) else None
         if progress is not None and progress[1] > 0:
             gone, in_all = (int(seconds) for seconds in progress)
-            tail += f"  {gone // 60}:{gone % 60:02d} / {in_all // 60}:{in_all % 60:02d}"
+            clock = f"{gone // 60}:{gone % 60:02d} / {in_all // 60}:{in_all % 60:02d}"
+            tails = [f"{guide.title()}  {clock}", clock, ""]
         else:
             progress = None
         small = QtGui.QFont(p.font()); small.setPointSize(9)
@@ -715,23 +720,24 @@ class PerformanceSurface(QtWidgets.QWidget):
         self._offer_rect = None
         skip_w += offer_w               # the room both buttons take, at the right
         chosen = None
-        for with_tail in (True, False):
-            tail_w = sm.horizontalAdvance(tail) + 16 if with_tail else 0
+        for tail in tails:
+            tail_w = sm.horizontalAdvance(tail) + 16 if tail else 0
             for size, bold in ((12, True), (11, True), (10, True), (10, False), (9, False)):
                 font = QtGui.QFont(p.font()); font.setPointSize(size); font.setBold(bold)
                 fm = QtGui.QFontMetrics(font)
                 fits_across = fm.horizontalAdvance(caption) <= width - skip_w - tail_w - 20
                 fits_above = fm.height() + 4 <= rows[0] - 2
                 if fits_across and fits_above:
-                    chosen = (font, fm, with_tail)
+                    chosen = (font, fm, tail)
                     break
             if chosen:
                 break
         over_a_string = chosen is None          # too short or too narrow: small, over the top
         if over_a_string:
             font = QtGui.QFont(small)
-            chosen = (font, QtGui.QFontMetrics(font), False)
-        font, fm, with_tail = chosen
+            chosen = (font, QtGui.QFontMetrics(font), "")
+        font, fm, tail = chosen
+        with_tail = bool(tail)
         height = fm.height() + 4
         band = QtCore.QRect(left, r.top(), width, height)
         # Where it lies over the top string, the string shows through it.
@@ -837,8 +843,16 @@ class PerformanceSurface(QtWidgets.QWidget):
         # Kept whole below the band and clear of the hint line under the
         # last string, however far past the strings the list sends it.
         highest = band.bottom() + 8.0
-        lowest = max(highest, r.top() + rows[-1] + min(0.4 * gap, 10.0))
-        y = max(highest, min(lowest, r.top() + rows[0] + where[1] * gap))
+        lowest = max(highest, float(r.top() + rows[-1]))
+        y = r.top() + rows[0] + where[1] * gap
+        if where[0] != "press":             # a place to click stays on its string
+            y = max(highest, min(lowest, y))
+        # Whatever is drawn for the hand stays out of the band and off the
+        # line of words under the last string: the ring round a click is
+        # larger than the dot, and is cut off there.
+        p.save()
+        p.setClipRect(QtCore.QRectF(left, band.bottom() + 1.0, width,
+                                    r.top() + rows[-1] + 8.0 - band.bottom()))
         p.setRenderHint(QtGui.QPainter.Antialiasing, True)
         amber = QtGui.QColor(255, 226, 150)
         if where[0] == "press":                 # a ring closing in on the place to click
@@ -847,7 +861,7 @@ class PerformanceSurface(QtWidgets.QWidget):
             p.setBrush(QtCore.Qt.NoBrush)
             p.drawEllipse(QtCore.QPointF(x, y), radius, radius)
         else:                                   # the path the hand goes up and down
-            top, bottom = highest, lowest
+            top, bottom = highest, lowest + 8.0
             p.setPen(QtGui.QPen(QtGui.QColor(255, 226, 150, 70), 1, QtCore.Qt.DashLine))
             p.drawLine(QtCore.QPointF(x, top), QtCore.QPointF(x, bottom))
         p.setPen(QtGui.QPen(QtGui.QColor(20, 20, 26), 1))
@@ -855,6 +869,7 @@ class PerformanceSurface(QtWidgets.QWidget):
         p.drawEllipse(QtCore.QPointF(x, y), 6.0, 6.0)
         p.setBrush(QtCore.Qt.NoBrush)
         p.setRenderHint(QtGui.QPainter.Antialiasing, False)
+        p.restore()
 
     def _text_lines(self, readout_metrics, hint_metrics):
         """Baselines (y) for the readout and the hint line. They go in the

@@ -163,25 +163,34 @@ class _DemoStage:
     def set_synth(self, name):
         win = self.win
         if name in win.engine.SYNTHS and name != win.engine.synth_name:
+            saved = win._demo_saved
             if "synth" not in self.owns:
                 # Choosing a synth forgets the envelope edits that could be
                 # undone: they were the other synth's. The demo only borrows
                 # this one, so the player's are kept for when theirs is back.
-                win._demo_saved["history"] = win.envelope.take_history()
+                saved["history"] = win.envelope.take_history()
             self.owns.add("synth")
             self._do(win._pick_synth, name)
+            if name == saved["synth"]:
+                # The list has gone back to the player's own synth by
+                # itself: their undo steps are due back now, and the synth
+                # is not borrowed any more.
+                if saved["history"] is not None:
+                    win.envelope.give_history(saved["history"])
+                    saved["history"] = None
+                self.owns.discard("synth")
 
     def set_mode(self, name):
         if name in Mode.__members__ and self.win.router.mode is not Mode[name]:
             self.owns.add("mode")
             self._do(self.win.router.set_mode, Mode[name])
 
-    def note_on(self, note, strength):
-        self.notes.handle(_Note("note_on", note, max(1, min(127, round(strength * 127)))))
+    def note_on(self, note, strength, which=None):
+        self.notes.down(note, max(1, min(127, round(strength * 127))), which)
         self.mine |= set(self.notes._string_of.values())
 
-    def note_off(self, note):
-        self.notes.handle(_Note("note_off", note))
+    def note_off(self, note, which=None):
+        self.notes.up(note, which)
 
     def heard(self, kind, string=None):
         """Something was played on the app, by the demo or by the player.
@@ -251,6 +260,7 @@ class Main(QtWidgets.QMainWindow):
         self._show_synth_options()
         self.controls.recordToggled.connect(self._on_record)
         self.controls.modeChanged.connect(self.router.set_mode)
+        self.controls.mode.activated.connect(self._on_mode_picked)
         self.controls.synthChanged.connect(self._on_synth)
         self.controls.warbleToggled.connect(self.engine.set_warble)
         self.controls.muteToggled.connect(self._on_mute)
@@ -301,7 +311,7 @@ class Main(QtWidgets.QMainWindow):
         # they used to, switch the mode: `midi_plays`, a choice in Settings
         # that is remembered per machine.
         self.midi_plays = self._saved_midi_plays()
-        self.midi_notes = MidiNotes(self.engine, N_STRINGS, on_note=self._show_midi_note)
+        self.midi_notes = MidiNotes(self.engine, N_STRINGS, on_note=self._on_live_note)
         self.midiReceived.connect(self._on_midi)
         self.midi = MidiIn(self.midiReceived.emit)
         opened = self.midi.open()
@@ -471,6 +481,12 @@ class Main(QtWidgets.QMainWindow):
             self._players_choice("mode")
         self.controls.set_mode_display(mode)
 
+    def _on_mode_picked(self, _index):
+        """The player picked a mode in the list by hand, even the one the
+        app is already in (a demo may have put it there): it is theirs."""
+        if self._demo is not None and not self._demo_acting:
+            self._players_choice("mode")
+
     def _show_synth_options(self):
         """Show only what the current synth has: its lanes, and Warble."""
         unused = self.engine.idle_lanes()
@@ -506,7 +522,7 @@ class Main(QtWidgets.QMainWindow):
                        on_change=self._save_view, midi=self,
                        on_first_steps=self.start_first_steps,
                        details=self.report_details, on_demo=self.start_demo,
-                       on_file=self._on_load).exec()
+                       on_file=self._on_play_file).exec()
 
     # -- the first steps, and Help ------------------------------------------
     def _flag(self, key, default):
@@ -520,7 +536,9 @@ class Main(QtWidgets.QMainWindow):
     def start_first_steps(self):
         """Walk the player through making a sound, on the strings panel (see
         firststeps.py). Done by itself the first time the app runs on a
-        machine, and from Settings, Help, whenever it is asked for."""
+        machine, and from Settings, Help, whenever it is asked for. A demo
+        that is playing is stopped first, and puts back what it borrowed."""
+        self.stop_demo()
         self.surface.guide = FirstSteps(N_STRINGS, on_done=self._first_steps_over,
                                         on_seen=self._first_steps_seen,
                                         on_demo=self.start_demo)
@@ -605,8 +623,22 @@ class Main(QtWidgets.QMainWindow):
         return True
 
     def _show_demo_note(self, string, strength, note):
+        """A note of the file's was played on `string`. A key of the MIDI
+        keyboard that was holding that string holds it no longer (letting
+        the key go must not cut the file's note off)."""
+        self.midi_notes.taken(string)
         self._show_midi_note(string, strength, note)
         self._demo_label = self.surface._pitch_label
+
+    def _on_live_note(self, string, strength, note):
+        """A key of the MIDI keyboard played `string`. If a file is playing
+        and had a note on that string, the string is the player's now: the
+        file's note ending, or Stop, leaves it alone."""
+        if self._demo is not None:
+            stage = self._demo.stage
+            stage.notes.taken(string)
+            stage.mine.discard(string)
+        self._show_midi_note(string, strength, note)
 
     def open_file(self, path):
         """A file chosen with Load…: a MIDI file, or a demo saved as a list
@@ -649,8 +681,8 @@ class Main(QtWidgets.QMainWindow):
         try:
             if "synth" in stage.owns and saved["synth"] != self.engine.synth_name:
                 self._pick_synth(saved["synth"])
-                if saved["history"] is not None:
-                    self.envelope.give_history(saved["history"])
+            if saved["history"] is not None and saved["synth"] == self.engine.synth_name:
+                self.envelope.give_history(saved["history"])
             if "mode" in stage.owns and self.router.mode is not saved["mode"]:
                 self.router.set_mode(saved["mode"])
             if "chord" in stage.owns:
@@ -664,6 +696,8 @@ class Main(QtWidgets.QMainWindow):
                 if saved["root"] is None:
                     self.router._chord_root = None
                     self.engine.open_strings()
+                    if saved["label"] is None:      # the player let go of the chord
+                        self.surface._on_pitch("open strings")
                 else:
                     self.router._fret(saved["root"])
                 self.router.current_bend = bend
@@ -846,6 +880,16 @@ class Main(QtWidgets.QMainWindow):
             self, "Load a session, or a MIDI file to play", "",
             "Sessions, MIDI files and demos (*.json *.mid *.midi);;"
             "Sessions and demos (*.json);;MIDI files (*.mid *.midi)")
+        if path:
+            self.open_file(path)
+
+    def _on_play_file(self):
+        """Help's "Play a MIDI file": the same route as Load, asking for a
+        MIDI file first."""
+        path, _ = QtWidgets.QFileDialog.getOpenFileName(
+            self, "Play a MIDI file", "",
+            "MIDI files (*.mid *.midi);;"
+            "Sessions, MIDI files and demos (*.json *.mid *.midi)")
         if path:
             self.open_file(path)
 

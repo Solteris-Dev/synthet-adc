@@ -52,7 +52,8 @@ class MidiNotes:
         self.n = int(n_strings)
         self.on_note = on_note
         self._string_of = {}                 # note -> its string, while the key is down
-        self._downs = {}                     # note -> how many keys are down on it
+        self._holds = {}                     # note -> who has it down, the earliest first
+        self._keys = 0                       # for naming keys that come with no name
         self._note_on = [None] * self.n      # string -> the note it was last given
         self._order = list(range(self.n))    # strings, the longest unused first
         self._pedal = False
@@ -63,9 +64,9 @@ class MidiNotes:
         """Act on one MIDI message. True if it was one this cares about."""
         kind = getattr(msg, "type", None)
         if kind == "note_on" and msg.velocity > 0:
-            self._down(msg.note, msg.velocity)
+            self.down(msg.note, msg.velocity)
         elif kind == "note_off" or kind == "note_on":       # note_on at 0 is a note_off
-            self._up(msg.note)
+            self.up(msg.note)
         elif kind == "control_change" and msg.control == SUSTAIN_PEDAL:
             self._set_pedal(msg.value >= 64)
         elif kind == "control_change" and msg.control in (ALL_SOUND_OFF, ALL_NOTES_OFF):
@@ -87,7 +88,7 @@ class MidiNotes:
         for string in sorted(set(self._string_of.values()) | self._pedalled):
             self.engine.release_string(string)
         self._string_of.clear()
-        self._downs.clear()
+        self._holds.clear()
         self._pedalled.clear()
         self._pedal = False
 
@@ -100,20 +101,27 @@ class MidiNotes:
         for note, held in list(self._string_of.items()):
             if held in strings:
                 del self._string_of[note]
-                self._downs.pop(note, None)
+                self._holds.pop(note, None)
         self._pedalled -= strings
 
     # -- keys ---------------------------------------------------------------
-    def _down(self, note, velocity):
+    def down(self, note, velocity, who=None):
+        """A note starts. `who` names this one note among others of its
+        pitch, for `up` to end exactly this one (a file's notes are
+        numbered: two of one pitch may overlap, and end in either order).
+        Without it, notes of one pitch end in the order they began."""
         note = in_range(note)
+        if who is None:
+            self._keys += 1
+            who = ("key", self._keys)
         string = self._string_of.get(note)
         if string is None:
             string = self._string_for(note)
-            self._downs.pop(note, None)
+            self._holds.pop(note, None)
         self._string_of[note] = string
-        # Two keys can be down on one note (a file with the same note in
-        # two parts): the string is that note's until the last one is up.
-        self._downs[note] = self._downs.get(note, 0) + 1
+        # Two can be down on one note (a file with the same note in two
+        # parts): the string is that note's until the last of them is up.
+        self._holds.setdefault(note, []).append(who)
         self._note_on[string] = note
         self._pedalled.discard(string)
         self._order.remove(string)
@@ -142,17 +150,26 @@ class MidiNotes:
         for other, string in list(self._string_of.items()):
             if string == stolen:
                 del self._string_of[other]
-                self._downs.pop(other, None)
+                self._holds.pop(other, None)
         return stolen
 
-    def _up(self, note):
+    def up(self, note, who=None):
+        """A note ends: the one `who` names, or with no name the earliest
+        still down on that pitch. A note whose string has gone to something
+        else since (another note, the player's pluck) ends nothing."""
         note = in_range(note)
-        if note not in self._string_of:
+        holds = self._holds.get(note)
+        if note not in self._string_of or not holds:
             return                           # its string went to another note
-        self._downs[note] = self._downs.get(note, 1) - 1
-        if self._downs[note] > 0:
-            return                           # another key is still down on it
-        del self._downs[note]
+        if who is None:
+            holds.pop(0)
+        elif who in holds:
+            holds.remove(who)
+        else:
+            return                           # not this note's string any more
+        if holds:
+            return                           # another is still down on it
+        del self._holds[note]
         string = self._string_of.pop(note)
         if self._pedal:
             self._pedalled.add(string)

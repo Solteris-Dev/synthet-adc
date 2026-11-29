@@ -2889,6 +2889,16 @@ def test_playback_keeps_what_is_the_players():
             win.engine._callback(out, 256, None, None)
             QTest.keyClick(s, QtCore.Qt.Key_Q)             # back as it was, for the next round
             QTest.keyClick(s, QtCore.Qt.Key_D)
+        # The player lets go of the chord (open strings) between two chords
+        # of the list's: open strings is what the app is left on, and what
+        # the readout says. (It went on saying the list's last chord.)
+        play(*chords)
+        run(0.5)
+        QTest.keyClick(s, QtCore.Qt.Key_L)
+        run(5.0)
+        assert s.guide is None and win.router._chord_root is None
+        assert s._pitch_label == "open strings", s._pitch_label
+        QTest.keyClick(s, QtCore.Qt.Key_D)
         # With no chord key of the player's in between, it is the one from
         # before the demo, as ever.
         play(*chords)
@@ -2913,6 +2923,18 @@ def test_playback_keeps_what_is_the_players():
             "the player's own mode and synth were not what the app was left on"
         assert win.controls.synth_name() == "bitstring"
         assert win.controls.mode.currentData() == "MOUSE_PITCH"
+        # The mode the demo has put the app in, picked in the list by the
+        # player's own hand (the list tells of that even when nothing
+        # changes): theirs from then, though the demo's list changes the
+        # mode again afterwards.
+        win.router.set_mode("MOUSE_PITCH")
+        play(("mode", "MOUSE_STRUM"), ("wait", 1.0), ("mode", "DUAL_ANALOG"), ("wait", 1.0))
+        run(0.3)
+        assert win.router.mode.name == "MOUSE_STRUM"
+        win.controls.mode.activated.emit(win.controls.mode.findData("MOUSE_STRUM"))
+        run(3.0)
+        assert s.guide is None and win.router.mode.name == "MOUSE_STRUM", win.router.mode.name
+        win.router.set_mode("MOUSE_STRUM")
         # The synth the demo is on, clicked by the player: theirs from then.
         play(("synth", "strings"), ("wait", 1.0))
         run(0.3)
@@ -2933,6 +2955,22 @@ def test_playback_keeps_what_is_the_players():
         run(3.0)
         assert s.guide is None and win.engine.synth_name == "modulokoto"
         assert win.envelope.undo() == "gain", "the undo step from before the demo was lost"
+        assert win.envelope.redo() == "gain"
+        # The list goes back to the player's synth by itself before it
+        # ends: the undo steps are back from that moment (they were lost),
+        # and a new edit made after that is the newest one to undo.
+        assert win.envelope.undo() == "gain" and len(win.envelope._undo) == 0
+        assert win.envelope.redo() == "gain" and len(win.envelope._undo) == 1
+        play(("synth", "strings"), ("wait", 1.0), ("synth", "modulokoto"), ("wait", 2.0))
+        run(0.5)
+        assert win.engine.synth_name == "strings" and win.envelope._undo == []
+        run(1.0)
+        assert win.engine.synth_name == "modulokoto" and len(win.envelope._undo) == 1, \
+            "back on the player's synth, their undo steps were not"
+        win.envelope._remember("brightness")
+        run(3.0)
+        assert s.guide is None and win.engine.synth_name == "modulokoto"
+        assert win.envelope.undo() == "brightness" and win.envelope.undo() == "gain"
         assert win.envelope.redo() == "gain"
         # A synth the player picks for themselves forgets them, as always.
         play(("synth", "strings"), ("wait", 1.0))
@@ -2994,6 +3032,63 @@ def test_playback_keeps_what_is_the_players():
         QTest.keyClick(s, getattr(QtCore.Qt, f"Key_{theirs + 1}"))
         stop()
         assert let_go == [mine], let_go
+        # A key of the MIDI keyboard takes the string a file's note is on:
+        # that string is the player's, and Stop leaves it alone. And the
+        # other way round: a file's note on a string a key is holding, and
+        # the key coming up does not cut the file's note off.
+        from types import SimpleNamespace as Msg
+        del let_go[:]
+        guide = play(("note", 61, 0.6, 4.0), ("wait", 5.0))
+        run(0.2)
+        on_file = guide.stage.notes._string_of[61]
+        win._on_midi(Msg(type="note_on", note=70, velocity=90))
+        assert win.midi_notes._string_of[70] == on_file, "the test needs both on one string"
+        stop()
+        assert let_go == [], let_go
+        win._on_midi(Msg(type="note_off", note=70, velocity=0))
+        assert let_go == [on_file]
+        del let_go[:]
+        win._on_midi(Msg(type="note_on", note=72, velocity=90))
+        held = win.midi_notes._string_of[72]
+        guide = play(*[("note", 50 + n, 0.6, 3.0) for n in range(6)], ("wait", 4.0))
+        run(0.2)
+        assert held in guide.stage.notes._string_of.values()
+        win._on_midi(Msg(type="note_off", note=72, velocity=0))
+        assert let_go == [], "a key coming up cut off the file's note on its old string"
+        stop()
+        win.midi_notes.release_all()
+        del let_go[:]
+
+        # The first steps asked for while a demo plays: the demo is over
+        # first, and what it had borrowed is back.
+        win.controls.mode.setCurrentIndex(win.controls.mode.findData("MOUSE_PITCH"))
+        guide = play(("mode", "MOUSE_STRUM"), ("synth", "strings"), ("wait", 5.0))
+        run(0.3)
+        assert win.engine.synth_name == "strings"
+        win.start_first_steps()
+        assert guide.done and win._demo is None and s.guide is not guide
+        assert s.guide is not None and not s.guide.stop_loud
+        assert win.engine.synth_name == "modulokoto" and win.router.mode.name == "MOUSE_PITCH"
+        s.guide.skip()
+        win.router.set_mode("MOUSE_STRUM")
+
+        # In the first steps, a pluck made while muted made no sound, and
+        # is not said to be one.
+        win.start_first_steps()
+        steps = s.guide
+        win.controls.btnMute.setChecked(True)
+        QTest.keyClick(s, QtCore.Qt.Key_2)
+        for row in rows[:5]:
+            s.mouseMoveEvent(QtGui.QMouseEvent(
+                QtCore.QEvent.MouseMove, QtCore.QPointF(300, row + 3), none, none,
+                QtCore.Qt.NoModifier))
+        win.controls.btnMute.setChecked(False)
+        assert steps.step == "sweep" and steps._plucks == 0 and not steps._other
+        assert s._guide_caption(steps) == "Move the mouse up and down across the strings."
+        QTest.keyClick(s, QtCore.Qt.Key_2)
+        assert s._guide_caption(steps).startswith("That is a sound.")
+        steps.skip()
+
         win.engine.damp_all, win.engine.release_string = real_damp, real_release
         assert win.engine.faults == 0
         win.close()

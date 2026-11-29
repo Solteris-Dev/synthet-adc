@@ -1963,6 +1963,39 @@ def test_midi_notes_of_one_pitch_overlap_and_a_taken_string_is_left_alone():
     assert not [c for c in eng.calls if c[0] == "release"]
     keys.release_all()
 
+    # Named notes (a file's are numbered) end exactly the one named, in
+    # either order.
+    eng.calls.clear()
+    keys.down(60, 80, who=1); keys.down(60, 80, who=2)
+    keys.up(60, who=2)                                   # the later one ends first
+    assert keys.held() == [60] and not [c for c in eng.calls if c[0] == "release"]
+    keys.up(60, who=2)                                   # twice: nothing
+    assert keys.held() == [60]
+    keys.up(60, who=1)
+    assert keys.held() == [] and eng.calls[-1][0] == "release"
+    # A file's note, its string taken by the player, the file's same note
+    # again before the first has ended: the first one's end is not the
+    # second one's. (This cut the second note off.)
+    eng.calls.clear()
+    keys.down(60, 80, who=1)
+    keys.taken(keys._string_of[60])
+    keys.down(60, 80, who=2)
+    keys.up(60, who=1)
+    assert keys.held() == [60] and not [c for c in eng.calls if c[0] == "release"], \
+        "the end of a note whose string was taken ended the next note of that pitch"
+    keys.up(60, who=2)
+    assert keys.held() == [] and eng.calls[-1][0] == "release"
+    # The same when the string was stolen by a seventh note in between.
+    eng.calls.clear()
+    keys.down(60, 80, who=1)
+    for n, note in enumerate((62, 64, 65, 67, 69, 71), 10):
+        keys.down(note, 80, who=n)
+    assert 60 not in keys.held()
+    keys.down(60, 80, who=2)
+    keys.up(60, who=1)
+    assert 60 in keys.held()
+    keys.release_all()
+
     # taken: the hold is forgotten and nothing is let go, then or later.
     eng.calls.clear()
     keys.handle(on(60)); keys.handle(on(64))
@@ -2239,8 +2272,8 @@ def test_a_demo_is_a_list_played_on_a_clock():
     assert calls == [("set_synth", "strings"), ("click", 2),
                      ("key_down", "root_4"), ("key_down", "snarl"), ("key_up", "root_4"),
                      ("key_up", "snarl"),
-                     ("note_on", 60, 0.5), ("note_on", 64, 0.5), ("note_on", 67, 0.5),
-                     ("note_off", 60), ("note_off", 67), ("note_off", 64)], calls
+                     ("note_on", 60, 0.5, 1), ("note_on", 64, 0.5, 2), ("note_on", 67, 0.5, 3),
+                     ("note_off", 60, 1), ("note_off", 67, 3), ("note_off", 64, 2)], calls
     assert abs(times[2] - 0.5) < 0.02 and abs(times[5] - 1.6) < 0.02 and abs(times[-1] - 3.6) < 0.02
 
     # What the panel draws: the caption with the keys filled in, the dot
@@ -2435,6 +2468,12 @@ def test_a_demo_is_a_list_played_on_a_clock():
         # this small file nothing else is true (four notes at most, all in
         # range, no drums, no bends), and it is over before a second caption
         # would come.
+        # (A step whose kind is not even text is a bad step, said as one.)
+        try:
+            demo.check({"steps": [[["wait"], 0]]})
+            raise AssertionError("a step with a list for its kind was taken")
+        except DemoError as said:
+            assert "step 1" in str(said)
         assert made["name"] == "song.mid" and made["what"] == "MIDI file"
         assert made["steps"][0] == ["say", demo.FILE_SAYS["start"]]
         assert [step for step in made["steps"] if step[0] == "say"] == [made["steps"][0]]
@@ -2483,15 +2522,50 @@ def test_a_demo_is_a_list_played_on_a_clock():
             elif step[0] == "say":
                 said.append((round(at, 3), step[1]))
         says = demo.FILE_SAYS
+        # The first caption already names everything that is true of the
+        # file, in a few words, so that a file too short for the sentences
+        # after it has still said so.
+        first = says["start, changed"].format(
+            what="chords over six notes, far octaves, drums, bends")
         assert [text for _, text in said] == [
-            says["start"], says["crowded"].format(most=9), says["folded"], says["drums"],
+            first, says["crowded"].format(most=9), says["folded"], says["drums"],
             says["left out"], says["along"]], said
         assert [time for time, _ in said] == [n * demo.FILE_SAY_SECONDS for n in range(6)]
         assert all(len(text) <= 90 for _, text in said)
         assert demo.file_says() == [says["start"], says["along"]]
         assert demo.file_says(most=6) == demo.file_says(most=0), "six at once is not too many"
-        # Notes that meet end to end are not counted as sounding together.
-        assert "9 notes" in said[1][1]
+        assert "9 different notes" in said[1][1]
+        # A file of one second that loses the same things: its one caption
+        # says so.
+        brief = mido.MidiFile(ticks_per_beat=480)
+        track = mido.MidiTrack()
+        brief.tracks.append(track)
+        track.append(mido.MetaMessage("set_tempo", tempo=500000, time=0))
+        for note in (12, 50, 52, 55, 57, 59, 62):
+            track.append(mido.Message("note_on", note=note, velocity=90, time=0))
+        track.append(mido.Message("note_on", channel=9, note=36, velocity=90, time=0))
+        track.append(mido.Message("note_off", note=12, velocity=0, time=960))
+        for note in (50, 52, 55, 57, 59, 62):
+            track.append(mido.Message("note_off", note=note, velocity=0, time=0))
+        track.append(mido.Message("note_off", channel=9, note=36, velocity=0, time=0))
+        brief.save(midi_path)
+        spoken = [step[1] for step in demo.load(midi_path)["steps"] if step[0] == "say"]
+        assert spoken == [says["start, changed"].format(
+            what="chords over six notes, far octaves, drums")], spoken
+        # Seven parts holding one and the same note are one string's worth:
+        # nothing gives way, and it does not say that anything does.
+        unison = mido.MidiFile(ticks_per_beat=480)
+        track = mido.MidiTrack()
+        unison.tracks.append(track)
+        track.append(mido.MetaMessage("set_tempo", tempo=500000, time=0))
+        for channel in range(7):
+            track.append(mido.Message("note_on", channel=channel, note=60, velocity=90, time=0))
+        for channel in range(7):
+            track.append(mido.Message("note_off", channel=channel, note=60, velocity=0,
+                                      time=480 * 20 if channel == 0 else 0))
+        unison.save(midi_path)
+        spoken = [step[1] for step in demo.load(midi_path)["steps"] if step[0] == "say"]
+        assert spoken == [says["start"], says["along"]], spoken
         empty = mido.MidiFile()
         empty.tracks.append(mido.MidiTrack())
         empty.save(midi_path)

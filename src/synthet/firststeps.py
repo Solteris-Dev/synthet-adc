@@ -43,7 +43,7 @@ WORDS = {
     "strum, move": "Now strum again: the strings play that chord.",
     "strum, drag": "Now hold the left button and drag across again: the strings play that chord.",
     "choke": "Press {choke} to stop the strings.",
-    "last": "That is all it takes. The demo puts it together; F1 lists every control.",
+    "last": "That is all it takes. The demo puts it together.",
     "last, no demo": "That is all it takes. The gear button has Help and a demo; F1 lists every control.",
     # The button beside the last sentence.
     "offer": "Play the demo",

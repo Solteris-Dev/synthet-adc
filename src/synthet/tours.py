@@ -18,6 +18,8 @@ How the tour is put together, for whoever tunes it:
     hand does changes, and not before.
   * It ends on a phrase, four bars of the three chords it has just shown,
     so that the last thing heard is music and not a sentence.
+  * It leaves the player room: a few seconds of nothing before the phrase,
+    and after it the one bar to try, key by key.
 
 The phrase is in time. BEAT is the length of one beat in seconds and STRUM
 how long the hand takes to cross the strings on the first beat of a bar:
@@ -88,6 +90,10 @@ TOUR = {
         ["say", "And the {root_5} key."],
         ["key", "root_5", 0.5], ["wait", 0.5],
         ["sweep", -0.5, 5.5, 0.7, SOFT], ["wait", 1.7],
+        # A space for the player, before the phrase (Codex's tour had one,
+        # and it is the better invitation).
+        ["say", "Try one: hold a chord key and cross the strings. Here is a space."],
+        ["wait", 4.8],
 
         # -- the phrase -----------------------------------------------------
         ["say", "Put together, that is music. Play along: your mouse and keys work as ever."],
@@ -99,7 +105,8 @@ TOUR = {
         ["sweep", -0.5, 5.5, 0.9, SOFT], ["wait", 3.2],
 
         # -- over to the player ---------------------------------------------
-        ["say", "Your turn. Cross the strings. The keys {root_1} {root_4} {root_5} are the chords you heard."],
-        ["wait", 4.0],
+        # What to try, in so many keys: the bar the phrase was made of.
+        ["say", "Your turn: hold {root_1}, cross the strings, then press {pick_4} {pick_5} {pick_4}."],
+        ["wait", 6.0],
     ],
 }
