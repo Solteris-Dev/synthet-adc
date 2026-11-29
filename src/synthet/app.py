@@ -17,9 +17,10 @@ import time
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from .audio_engine import AudioEngine
+from .appearance import INSTRUMENT_STYLE
 from .input_router import CLICK_VELOCITY, InputRouter, Mode
 from .surfaces import (PerformanceSurface, EnvelopeEditor, ControlBar, FxBar,
-                       DEFAULT_SYNTH, is_key_name)
+                       InstrumentLayout, DEFAULT_SYNTH, is_key_name)
 from .settings import SettingsDialog
 from .tuning import TuningDialog
 from .fx_panel import FxPanel
@@ -249,18 +250,20 @@ class Main(QtWidgets.QMainWindow):
             QtGui.QShortcut(keys, self).activated.connect(action)
 
         central = QtWidgets.QWidget()
-        lay = QtWidgets.QVBoxLayout(central)
+        central.setObjectName("instrument")
+        central.setStyleSheet(INSTRUMENT_STYLE)
+        lay = InstrumentLayout(central)
+        lay.setContentsMargins(8, 8, 8, 8)
+        lay.setSpacing(4)
         lay.addWidget(self.controls)
         lay.addWidget(self.surface, stretch=3)
         lay.addWidget(self.fxbar)
-        lay.addWidget(self.envelope, stretch=2)
+        lay.addWidget(self.envelope, stretch=1)
         self.setCentralWidget(central)
-        # Wide enough for the control bar on one row where the screen allows;
-        # on a smaller screen the bar wraps onto a second row instead.
-        one_row = self.controls.sizeHint().width() + 24
+        # The control groups wrap if the opening width is reduced.
         screen = QtGui.QGuiApplication.primaryScreen()
         room = screen.availableGeometry().width() - 80 if screen else 1200
-        self.resize(max(1060, min(one_row, room)), 620)
+        self.resize(max(self.minimumSizeHint().width(), min(1336, room)), 620)
 
         # Optional MIDI. Its notes play the strings (see midi_notes), or, as
         # they used to, switch the mode: `midi_plays`, a choice in Settings
@@ -272,27 +275,16 @@ class Main(QtWidgets.QMainWindow):
         opened = self.midi.open()
         ports = MidiIn.available()
         if opened and ports:
-            midi = f"MIDI: {ports[0]}"
+            self.controls.status.setText(f"MIDI: {ports[0]}")
         elif self.midi.error:
-            midi = f"MIDI: could not open {self.midi.error}"
-        else:
-            midi = "MIDI: none"
-        # Where the sound is going, by the device's own name: the first thing
-        # to check when the app is silent is whether that is the device being
-        # listened on. The meter beside Vol says the same when hovered over.
-        # The line is short and shortens long text from the middle, so the
-        # device's name is not made to share it more than it must: "MIDI:
-        # none" is left out beside it, and a MIDI port that would not open
-        # has the line to itself, being a fault to read.
+            self.controls.status.setText(f"MIDI: could not open {self.midi.error}")
+        # Keep the audio device visible when a session, MIDI, or transport
+        # message takes over the status field.
         device = self.engine.audio_device
-        if self.midi.error or not device:
-            said = midi
-        elif opened and ports:
-            said = f"Sound: {device} · {midi}"
-        else:
-            said = f"Sound: {device}"
-        self.controls.status.setText(said)
-        self.controls.level.set_output(device, working=self.engine.stream is not None)
+        working = self.engine.stream is not None
+        output = f"Sound: {device or 'name unavailable'}" if working else "No audio output"
+        self.controls.output.setText(output)
+        self.controls.level.set_output(device, working=working)
         self._blocks_seen = 0
         self._level_watch = QtCore.QTimer(self)
         self._level_watch.timeout.connect(self._show_level)
@@ -462,7 +454,7 @@ class Main(QtWidgets.QMainWindow):
         if self.engine.set_synth(name):
             self._show_synth_options()
             self.envelope.clear_history()      # undo steps belonged to the other synth's lanes
-            self.controls.status.setText(f"Synth: {name}")
+            self.controls.status.setText(self.controls.synths[name].text())
 
     # -- envelope undo ----------------------------------------------------
     def _on_undo(self):

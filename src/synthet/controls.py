@@ -11,6 +11,8 @@ without buttons, so the window shows the whole instrument.
 from PySide6 import QtCore, QtWidgets
 
 from . import keymap as km
+from .appearance import INSTRUMENT_STYLE, SECONDARY
+from .input_router import MODE_LABELS, Mode
 from .surfaces import key_name
 
 _WAITING = "press a key…"
@@ -24,6 +26,7 @@ class ControlsDialog(QtWidgets.QDialog):
         self.keymap = keymap
         self.setWindowTitle("synthet-adc · Controls")
         self.setMinimumSize(520, 420)
+        self.setStyleSheet(INSTRUMENT_STYLE)
         self._listening = None              # the action waiting for a key, if any
         outer = QtWidgets.QVBoxLayout(self)
 
@@ -39,7 +42,8 @@ class ControlsDialog(QtWidgets.QDialog):
         self.buttons = {}                   # action -> the button showing its key
 
         for context, (mode, summary) in km.CONTEXTS.items():
-            self._heading(f"{mode} mode", summary)
+            title = MODE_LABELS[Mode[mode]] if mode in Mode.__members__ else "Every mode"
+            self._heading(title, summary)
             for gesture, what in km.POINTER[context]:
                 self._fixed(what, gesture)
             for action, label, ctx, _key in km.ACTIONS:
@@ -73,7 +77,8 @@ class ControlsDialog(QtWidgets.QDialog):
 
     # -- building the list --------------------------------------------------
     def _heading(self, title, summary):
-        label = QtWidgets.QLabel(f"<b>{title}</b> &nbsp; <span style='color:#8a8a96'>{summary}</span>")
+        label = QtWidgets.QLabel(
+            f"<b>{title}</b> &nbsp; <span style='color:{SECONDARY}'>{summary}</span>")
         if self._row:
             self._grid.setRowMinimumHeight(self._row, 10)
             self._row += 1
@@ -83,7 +88,7 @@ class ControlsDialog(QtWidgets.QDialog):
     def _fixed(self, what, how):
         self._grid.addWidget(QtWidgets.QLabel(what), self._row, 0)
         shown = QtWidgets.QLabel(how)
-        shown.setStyleSheet("color:#8a8a96;")
+        shown.setProperty("quiet", True)
         shown.setWordWrap(True)
         self._grid.addWidget(shown, self._row, 1)
         self._row += 1

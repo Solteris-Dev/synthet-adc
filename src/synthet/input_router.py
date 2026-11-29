@@ -48,6 +48,12 @@ class Mode(Enum):
     MOUSE_PITCH = "mouse=pitch, keyboard=strum"
     DUAL_ANALOG = "tablet=pitch, mouse=strum, keyboard=aux(TBD)"
 
+MODE_LABELS = {
+    Mode.MOUSE_STRUM: "Mouse strums",
+    Mode.MOUSE_PITCH: "Mouse bends pitch",
+    Mode.DUAL_ANALOG: "Tablet pitch",
+}
+
 
 class Role(Enum):
     STRUM = "strum"

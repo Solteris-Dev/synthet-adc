@@ -10,6 +10,7 @@ not a longer list. A tab is only there when it has something on it.
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from .about import AboutDialog, REPO_URL
+from .appearance import INSTRUMENT_STYLE
 from .input_router import PITCH_RANGE_LIMITS
 
 # Where "Report a problem" goes.
@@ -42,8 +43,11 @@ class SettingsDialog(QtWidgets.QDialog):
         self._on_demo = on_demo
         self.setWindowTitle("synthet-adc · Settings")
         self.setMinimumWidth(400)
+        self.setStyleSheet(INSTRUMENT_STYLE)
 
         outer = QtWidgets.QVBoxLayout(self)
+        outer.setContentsMargins(12, 12, 12, 12)
+        outer.setSpacing(10)
         self.tabs = QtWidgets.QTabWidget()
         outer.addWidget(self.tabs)
 
@@ -51,6 +55,7 @@ class SettingsDialog(QtWidgets.QDialog):
             """A new tab holding a form; returns the form."""
             holder = QtWidgets.QWidget()
             form = QtWidgets.QFormLayout(holder)
+            form.setContentsMargins(12, 12, 12, 12)
             form.setSpacing(10)
             self.tabs.addTab(holder, title)
             return form
@@ -61,7 +66,7 @@ class SettingsDialog(QtWidgets.QDialog):
         # --- Mouse strum: hover vs. click ---------------------------------
         self.hover = QtWidgets.QCheckBox("Strum on hover")
         self.hover.setToolTip(
-            "MOUSE_STRUM: sweep the cursor across the strings to strum.\n"
+            "Mouse strums: sweep the cursor across the strings to strum.\n"
             "Off = hold the left button and drag to strum (click-strum).")
         self.hover.setChecked(bool(router.hover_strum))
         self.hover.toggled.connect(self._set_hover)
@@ -168,7 +173,7 @@ class SettingsDialog(QtWidgets.QDialog):
 
         foot = QtWidgets.QHBoxLayout()
         note = QtWidgets.QLabel("Changes apply live.")
-        note.setStyleSheet("color:#8a8a96; font-style:italic;")
+        note.setProperty("quiet", True)
         foot.addWidget(note)
         foot.addStretch(1)
         close = QtWidgets.QPushButton("Close")
