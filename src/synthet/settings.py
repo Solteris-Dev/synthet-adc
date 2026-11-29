@@ -13,11 +13,13 @@ from .input_router import PITCH_RANGE_LIMITS
 
 class SettingsDialog(QtWidgets.QDialog):
     def __init__(self, router, parent=None, on_controls=None, surface=None,
-                 envelope=None, on_change=None):
+                 envelope=None, on_change=None, midi=None):
         """`on_controls`, if given, is called by a "Controls…" button: the
         app passes what opens the list of controls. `surface` and `envelope`
         are the two panels whose on-screen text can be switched off here;
-        `on_change` is called after any such switch, so the app can save it."""
+        `on_change` is called after any such switch, so the app can save it.
+        `midi`, if given, has `midi_plays` and `set_midi_plays(on)`: what the
+        notes of a MIDI keyboard do (the app saves that choice itself)."""
         super().__init__(parent)
         self.router = router
         self.setWindowTitle("synthet-adc · Settings")
@@ -44,6 +46,20 @@ class SettingsDialog(QtWidgets.QDialog):
                              "width of the surface (also sets the marker grid).")
         self.bend.valueChanged.connect(lambda v: setattr(self.router, "pitch_range", float(v)))
         form.addRow("Pitch bend range", self.bend)
+
+        # --- What a MIDI keyboard's notes do -------------------------------
+        self.midi_plays = None
+        if midi is not None:
+            self.midi_plays = QtWidgets.QCheckBox("Notes play the strings")
+            self.midi_plays.setToolTip(
+                "On: each note plucks a string at that pitch, six at a time. Letting\n"
+                "a key go damps its string; the sustain pedal holds; the pitch wheel\n"
+                "bends. Only a very hard key bursts or starts a snarl on the Modulo Koto.\n"
+                "Off: a note switches the input mode, as it used to.\n"
+                "Controller 80 steps through the modes either way.")
+            self.midi_plays.setChecked(bool(midi.midi_plays))
+            self.midi_plays.toggled.connect(midi.set_midi_plays)
+            form.addRow("MIDI keyboard", self.midi_plays)
 
         # --- What is written on the panels --------------------------------
         self.view = {}                   # name -> its checkbox

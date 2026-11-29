@@ -9,6 +9,7 @@ Three pillars:
 1. **A switchable articulation matrix** — continuous pointer motion and
    discrete keys trade the roles of *strumming* and *pitch* depending on a mode
    you can flip live (from the UI or from a MIDI device).
+   A MIDI keyboard's notes play the strings.
    
    **Input is handled in a specifically opinionated way that's primarily meant for having fun with no special hardware.**
    
@@ -29,7 +30,7 @@ Three pillars:
 synthet-adc's code is **substantially AI-generated** — mostly-to-entirely, by design and
 out in the open; we'd rather say so than pretend otherwise. The author mostly worked with Claude models/GPT-5.6/Gemini/Cursor models.
 We stand behind it and test
-what matters (89 headless tests, bit-exact DSP equivalence checks, a human in the loop),
+what matters (90 headless tests, bit-exact DSP equivalence checks, a human in the loop),
 and we treat AI-written code as first-class — but it is provided **as-is, with no
 guarantees** (see [`LICENSE`](LICENSE) and [`SECURITY.md`](SECURITY.md)). Run it at your
 own risk, and if something's off, [open an issue](../../issues/new/choose). 
@@ -73,7 +74,7 @@ Both are 64-bit, for Windows 10 and 11. Three things to expect:
   the output below full scale whatever the settings.
 
 Everything the app does is in the download: the reverb and the overdrive are
-built in, and MIDI mode switching works when a MIDI device is connected.
+built in, and a MIDI keyboard plays the strings when one is connected.
 `pedalboard`, which is GPLv3, is still left out of it; the licences of what is
 bundled are in the About box.
 
@@ -120,8 +121,8 @@ python run.py
 ```
 
 Both paths are equivalent; use whichever you prefer. The optional `midi`
-extra adds MIDI mode switching; without it the app runs the same and the mode
-is switched from the window. The reverb and the overdrive are built in and
+extra adds MIDI (notes that play the strings, and mode switching); without it
+the app runs the same, played and switched from the window. The reverb and the overdrive are built in and
 need nothing extra. (There is also an `fx` extra, which installs `pedalboard`,
 a GPLv3 library, for hosting VST3 plugins from code. Nothing in the app's
 window uses it yet.)
@@ -145,7 +146,7 @@ window uses it yet.)
 
 ```bash
 python examples/render_demo.py        # renders a ~30 s audio tour to a WAV
-python tests/test_core.py             # 76 headless self-tests (no pytest needed)
+python tests/test_core.py             # 77 headless self-tests (no pytest needed)
 python tests/test_gui.py              # 13 more: the whole window, built off-screen
 ```
 
@@ -301,10 +302,21 @@ a bend lands: a solid line and a number for the bend that is sounding, and a
 thin dashed line where the cursor is. The **Snap** toggle quantises to in-tune
 semitones (off = continuous / microtonal).
 
-The mode switch is itself an input: MIDI `note_on` selects a mode by note
-number, CC 80 cycles them — plug in a footswitch and flip roles hands-free.
-That is all MIDI does so far: the notes of a MIDI keyboard switch modes, they
-do not play the strings.
+**A MIDI keyboard plays the strings.** Each note plucks a string at that
+pitch, at the key's strength, and six notes can sound at once; a seventh
+takes the string whose key went down first. Letting a key go damps its
+string (each synth in its own way: the Koto's evaporates), the sustain pedal
+holds, and the pitch wheel bends two semitones either way. Notes below C1 or
+above C7 are brought in by octaves. Only a very hard key (velocity 112 and
+up) counts as forceful on the Modulo Koto, where it can burst and start a
+snarl; ordinary playing is clean. The strings' own notes are not touched: a
+string plucked from the mouse or the computer keyboard afterwards is back on
+its tuning or chord. MIDI goes in only; the app sends none.
+
+The mode switch is itself an input: CC 80 steps through the modes — plug in
+a footswitch and flip roles hands-free. With **Notes play the strings**
+switched off in Settings, a `note_on` selects a mode by its note number
+instead, which is all MIDI did at first. The choice is remembered per machine.
 
 **Emergency kill switch:** the **Mute** button (or **`Esc`**) instantly silences
 the output and chokes every ringing string — hammer it while trying settings so
@@ -385,7 +397,8 @@ out of audio this run, and names the sound system in use and its delay.
 
 ## Known limits
 
-- **MIDI switches modes; it does not play notes.**
+- **MIDI goes in only.** Notes play the strings; nothing is sent out, and
+  there is no choice of MIDI port yet (the first one found is used).
 - **Sound delay is measured on one Windows machine only.** There is no setting
   yet to choose the sound device, the sound system or the buffer size.
 - **Changing or unplugging the sound device while the app is open** has not
@@ -399,7 +412,7 @@ out of audio this run, and names the sound system in use and its delay.
 
 | File | Role |
 | ---- | ---- |
-| `src/synthet/app.py` | Qt window; wiring; MIDI mode switch; save/load; recorded takes |
+| `src/synthet/app.py` | Qt window; wiring; what MIDI does; save/load; recorded takes |
 | `src/synthet/input_router.py` | **Ask 1** — the strum/pitch role matrix |
 | `src/synthet/keymap.py` / `controls.py` | every control in one table; the Controls window that lists them and changes the keys |
 | `src/synthet/modulokoto.py` | **the Modulo Koto** — integer-arithmetic physics |
@@ -414,10 +427,10 @@ out of audio this run, and names the sound system in use and its delay.
 | `src/synthet/fx_panel.py` | the FX panel |
 | `src/synthet/settings.py` / `tuning.py` / `about.py` | Settings dialog; the open-tuning editor; the About box |
 | `src/synthet/branding.py` | the logo, as the windows' icon |
-| `src/synthet/midi_io.py` / `storage.py` | optional MIDI; JSON sessions, checked when loaded |
+| `src/synthet/midi_io.py` / `midi_notes.py` / `storage.py` | optional MIDI in; which string a MIDI note plays; JSON sessions, checked when loaded |
 | `packaging/windows/` | the Windows download: PyInstaller spec, a launcher with a self-test, the Inno Setup installer |
 | `run.py` · `requirements.txt` · `pyproject.toml` | launch from source · deps · package/install config |
-| `tests/` | 89 headless tests, incl. **bit-exact** equivalence of both banks' chunk-vectorised loops against naive per-sample references, and the effects' block versions against per-sample ones |
+| `tests/` | 90 headless tests, incl. **bit-exact** equivalence of both banks' chunk-vectorised loops against naive per-sample references, and the effects' block versions against per-sample ones |
 | `examples/render_demo.py` | offline audio tour, no device needed |
 | `examples/defaults_from_session.py` | turns a saved session into built-in defaults for the synths |
 

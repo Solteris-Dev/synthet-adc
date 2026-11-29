@@ -57,6 +57,28 @@ class BitVoice:
         self._preserve = True       # resample loop content on the next retune?
         self._floor = 0             # existence-threshold gate counter
         self.active = False
+        self._release_left = 0      # samples until a let-go note is cut (see release)
+
+    # A note that is let go (a MIDI key coming up) halves every so many
+    # seconds, and is gone for certain after RELEASE_SECONDS: on a coarse
+    # lattice the loop rounds a faded wave back up, so the fade alone cannot
+    # be trusted to end.
+    RELEASE_HALVING = 0.008
+    RELEASE_SECONDS = 0.06
+
+    def release(self):
+        """Let the note go: it fades over RELEASE_SECONDS and is then gone."""
+        if self.active and self._release_left <= 0:
+            self._release_left = max(1, int(self.RELEASE_SECONDS * self.sr))
+
+    def fade(self, frames: int):
+        """One block of a release under way (see release)."""
+        if self._release_left <= 0:
+            return
+        self._release_left -= frames
+        self.buf[: self.L] *= np.float32(0.5 ** (frames / (self.RELEASE_HALVING * self.sr)))
+        if self._release_left <= 0:
+            self.damp()
 
     # -- control ----------------------------------------------------------
     def set_hz(self, hz: float, preserve: bool = True):
@@ -86,11 +108,13 @@ class BitVoice:
         self.err[idx] = 0.0                          # a pluck forgives all debts
         self.active = True
         self._floor = 0
+        self._release_left = 0                       # ...and is a new note
 
     def damp(self):
         """Choke the string dead (a palm mute for an impossible string)."""
         self.buf[: self.L] = 0.0
         self.active = False
+        self._release_left = 0
 
     # -- loop geometry ------------------------------------------------------
     def _retune(self, w: float):
@@ -364,19 +388,31 @@ class BitStringSynth:
 
     # -- articulation -----------------------------------------------------------
     def pluck(self, string: int, velocity: float = 1.0,
-              brightness: float | None = None, burst: bool = True):
-        """`burst` is for the Modulo Koto (see there); it means nothing here."""
+              brightness: float | None = None, burst: bool = True,
+              note: int | None = None):
+        """`burst` is for the Modulo Koto (see there); it means nothing here.
+        With `note` (a MIDI key) the string sounds that note for this pluck,
+        whatever it is tuned or fretted to; its own note is not changed, and
+        the next pluck without one puts it back."""
         if not 0 <= string < self.n:
             return
         duty = (0.125 + 0.375 * float(np.clip(brightness, 0.0, 1.0))
                 if brightness is not None else self._duty)
         v = self.voices[string]
-        if string < len(self.base) and self._held[string] != self.base[string]:
+        if note is not None:
+            self._held[string] = int(note)
+            self._apply_pitch()
+        elif string < len(self.base) and self._held[string] != self.base[string]:
             # It was ringing out an older note: this pluck is its new one.
             self._held[string] = self.base[string]
             self._apply_pitch()
         v._retune(self._w)                       # excite at the current length
         v.excite(velocity, duty)
+
+    def release(self, string: int):
+        """Let one string's note go (a MIDI key coming up): a short fade."""
+        if 0 <= string < self.n:
+            self.voices[string].release()
 
     def damp_all(self):
         for v in self.voices:
@@ -388,5 +424,6 @@ class BitStringSynth:
         step, w, a = self._step, self._w, self._a
         out = np.zeros(frames, dtype=np.float32)
         for v in self.voices:
+            v.fade(frames)                       # nothing, unless it was let go
             out += v.render(frames, step, w, a)
         return out * (0.9 / self.n)

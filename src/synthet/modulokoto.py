@@ -625,23 +625,30 @@ class ModuloKotoSynth:
 
     # -- articulation ------------------------------------------------------------------
     def pluck(self, string: int, velocity: float = 1.0,
-              brightness: float | None = None, burst: bool = True):
+              brightness: float | None = None, burst: bool = True,
+              note: int | None = None):
         """Pluck a string. `burst=False` is a pluck that carries no force
         however hard its velocity says it was (a key press): it is always the
-        clean note. See KotoVoice.pluck for what a burst is."""
+        clean note. See KotoVoice.pluck for what a burst is.
+
+        With `note` (a MIDI key) the string sounds that note for this pluck,
+        whatever it is tuned or fretted to; its own note is not changed, and
+        the next pluck without one puts it back."""
         if not 0 <= string < self.n:
             return
         duty = (0.125 + 0.375 * float(np.clip(brightness, 0.0, 1.0))
                 if brightness is not None else self._duty)
-        if string < len(self.base) and self._held[string] != self.base[string]:
-            # It was ringing out an older note: this pluck is its new one,
-            # at its new length from the first sample (the pluck writes the
-            # whole string, so there is nothing to glide).
-            self._held[string] = self.base[string]
+        if note is not None or (string < len(self.base)
+                                and self._held[string] != self.base[string]):
+            # A note of its own for this pluck; or it was ringing out an
+            # older note and this pluck is its new one. Either way at its
+            # new length from the first sample (the pluck writes the whole
+            # string, so there is nothing to glide).
+            self._held[string] = int(note) if note is not None else self.base[string]
             off = (self.warble_intervals[self._warble_idx]
                    if self.warble_on and self.warble_intervals else 0)
             voice = self.voices[string]
-            voice.set_f0(midi_to_hz(self.base[string] + self.bend + off), glide=0.0)
+            voice.set_f0(midi_to_hz(self._held[string] + self.bend + off), glide=0.0)
             voice.L = voice.L_target
         self.voices[string].pluck(
             velocity, duty, self._M, self.pick_material, self._noise_off,
@@ -684,6 +691,12 @@ class ModuloKotoSynth:
             self._shared_left = min(self._shared_left, max(1, int(self.SNARL_FADE * self.sr)))
             self._wait_left = 0
             self._closing = True
+
+    def release(self, string: int):
+        """Let one string's note go (a MIDI key coming up): it evaporates,
+        as in a choke. A snarl under way is left to the other strings."""
+        if 0 <= string < self.n and self.voices[string].active:
+            self.voices[string].damp()
 
     def damp_all(self):
         """Choke: commanded evaporation on every ringing string. A snarl

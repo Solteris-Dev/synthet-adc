@@ -1705,6 +1705,221 @@ def test_the_kotos_snarl_lasts_as_long_as_its_lane_says():
         restore()
 
 
+def test_midi_notes_play_the_strings():
+    """A MIDI keyboard's notes used to do one thing: switch the input mode.
+    Now each note plucks a string at that pitch, at the key's strength, six
+    at a time; letting the key go damps the string, the sustain pedal holds,
+    the pitch wheel bends. Ordinary playing never bursts or snarls on the
+    koto: only a very hard key counts as forceful. The strings' own notes
+    (the tuning, a chord) are left alone, and no note can be left sounding
+    with nothing to end it."""
+    from types import SimpleNamespace as Msg
+    from synthet import midi_notes
+    from synthet.midi_notes import MidiNotes, in_range
+    from synthet.synth import StringSynth
+
+    class Recorder:
+        def __init__(self): self.calls = []
+        def play_note(self, string, note, velocity=1.0, burst=False):
+            self.calls.append(("note", string, note, round(velocity, 3), burst))
+        def release_string(self, string): self.calls.append(("release", string))
+        def set_bend(self, semitones): self.calls.append(("bend", round(semitones, 3)))
+
+    def on(note, velocity=80): return Msg(type="note_on", note=note, velocity=velocity)
+    def off(note): return Msg(type="note_off", note=note, velocity=0)
+    def pedal(down): return Msg(type="control_change", control=64, value=127 if down else 0)
+
+    assert midi_notes.RELEASE_DAMPS is True and midi_notes.FORCE_FROM == 112
+    eng, shown = Recorder(), []
+    keys = MidiNotes(eng, 6, on_note=lambda string, strength, note: shown.append((string, note)))
+
+    # One note: a string, the note, the key's strength, no force. Its key
+    # coming up lets that string go. (note_on at velocity 0 is a note_off.)
+    assert keys.handle(on(60, 80)) is True
+    assert eng.calls == [("note", 0, 60, round(80 / 127, 3), False)] and shown == [(0, 60)]
+    assert keys.held() == [60]
+    keys.handle(Msg(type="note_on", note=60, velocity=0))
+    assert eng.calls[-1] == ("release", 0) and keys.held() == []
+    keys.handle(off(60))                                 # a second release: nothing
+    assert eng.calls[-1] == ("release", 0) and len(eng.calls) == 2
+    # The same note again is the same string plucked again.
+    keys.handle(on(60)); keys.handle(off(60))
+    assert [c for c in eng.calls if c[0] == "note"][-1][1] == 0
+    # A chord: a string each. Then more notes than strings: with a key on
+    # every string, the one whose key went down first loses its note, and
+    # that key coming up later lets nothing go.
+    del eng.calls[:]
+    chord = [48, 52, 55, 60, 64, 67]
+    for note in chord:
+        keys.handle(on(note))
+    strings = [c[1] for c in eng.calls]
+    assert sorted(strings) == [0, 1, 2, 3, 4, 5], strings
+    keys.handle(on(72))
+    assert eng.calls[-1][1] == strings[0] and keys.held() == sorted(chord[1:] + [72])
+    before = len(eng.calls)
+    keys.handle(off(48))
+    assert len(eng.calls) == before, "a stolen string was let go by its old key"
+    # Keys let go free their strings, the longest unused first.
+    keys.handle(off(52))
+    assert eng.calls[-1] == ("release", strings[1])
+    keys.handle(on(53))
+    assert eng.calls[-1][1] == strings[1]
+    keys.release_all()
+    assert keys.held() == [] and sorted(c[1] for c in eng.calls[-6:]) == [0, 1, 2, 3, 4, 5]
+
+    # The pedal holds strings whose keys come up, and lets them go when it
+    # comes up. New notes go to strings nobody is holding first.
+    del eng.calls[:]
+    keys.handle(pedal(True))
+    keys.handle(on(60)); keys.handle(off(60))
+    keys.handle(on(64)); keys.handle(off(64))
+    assert [c[0] for c in eng.calls] == ["note", "note"], "the pedal did not hold"
+    held = {c[1] for c in eng.calls}
+    for note in (65, 67, 69, 71):
+        keys.handle(on(note)); keys.handle(off(note))
+    assert not held & {c[1] for c in eng.calls[2:]}, "a pedalled string was taken while others were free"
+    keys.handle(pedal(False))
+    assert sorted(c[1] for c in eng.calls if c[0] == "release") == [0, 1, 2, 3, 4, 5]
+    del eng.calls[:]
+    keys.handle(on(60)); keys.handle(off(60))
+    assert eng.calls[-1][0] == "release", "the pedal is up: a key coming up damps again"
+
+    # Force: only a very hard key. Strength follows the key all the way.
+    del eng.calls[:]
+    for velocity in (1, 64, 100, 111, 112, 127):
+        keys.handle(on(60, velocity)); keys.handle(off(60))
+    notes = [c for c in eng.calls if c[0] == "note"]
+    assert [c[4] for c in notes] == [False, False, False, False, True, True]
+    assert [c[3] for c in notes] == [round(v / 127, 3) for v in (1, 64, 100, 111, 112, 127)]
+    # Notes off the ends come in by octaves, and their keys still end them.
+    assert in_range(0) == 24 and in_range(127) == 91 and in_range(23) == 35 and in_range(60) == 60
+    del eng.calls[:]
+    keys.handle(on(12)); keys.handle(off(12))
+    assert eng.calls[0][2] == 24 and eng.calls[1][0] == "release"
+    # The pitch wheel, all-notes-off, and what is not this class's business.
+    keys.handle(Msg(type="pitchwheel", pitch=8191))
+    assert eng.calls[-1] == ("bend", round(2.0 * 8191 / 8192, 3))
+    keys.handle(Msg(type="pitchwheel", pitch=-8192))
+    assert eng.calls[-1] == ("bend", -2.0)
+    keys.handle(on(60)); keys.handle(pedal(True)); keys.handle(on(62)); keys.handle(off(62))
+    keys.handle(Msg(type="control_change", control=123, value=0))
+    assert keys.held() == [] and [c[0] for c in eng.calls[-2:]] == ["release", "release"]
+    keys.handle(on(60)); keys.handle(off(60))
+    assert eng.calls[-1][0] == "release", "all-notes-off left the pedal down"
+    assert keys.handle(Msg(type="control_change", control=1, value=5)) is False
+    assert keys.handle(Msg(type="clock")) is False and keys.handle(object()) is False
+
+    # On each synth: a note of its own sounds at that pitch and leaves the
+    # string's own note alone; the ordinary pluck puts it back; letting go
+    # ends the note soon, and only that string's.
+    def pitch(bank, string):
+        voice = bank.voices[string]
+        for name in ("target_freq", "hz", "f0"):
+            if hasattr(voice, name):
+                return getattr(voice, name)
+
+    for Bank in (StringSynth, BitStringSynth, ModuloKotoSynth):
+        name = Bank.__name__
+        s = Bank(48000, n=6)
+        s.set_params(sustain=0.9)
+        own = list(s.base)
+        s.pluck(2, 0.8, burst=False, note=72)
+        assert abs(pitch(s, 2) - midi_to_hz(72)) < 1e-6 * midi_to_hz(72), name
+        assert s.base == own and s.open == own, f"{name}: the note changed the string's own"
+        s.set_bend(1.0)
+        assert abs(pitch(s, 2) - midi_to_hz(73)) < 1e-6 * midi_to_hz(73), f"{name}: the bend"
+        s.set_bend(0.0)
+        s.pluck(0, 0.8, burst=False)
+        loud = float(np.abs(s.render(4096)).max())
+        assert loud > 0.01 and s.voices[2].active and s.voices[0].active, name
+        s.release(2)
+        heard = np.concatenate([s.render(256) for _ in range(400)])      # about 2 s
+        assert not s.voices[2].active, f"{name}: the released note never ended"
+        assert s.voices[0].active, f"{name}: letting one string go ended another"
+        assert np.all(np.isfinite(heard))
+        s.pluck(2, 0.8, burst=False)                                     # the ordinary pluck
+        assert abs(pitch(s, 2) - midi_to_hz(own[2])) < 1e-6 * midi_to_hz(own[2]), name
+        s.release(2); s.release(2); s.release(5); s.release(99)          # harmless
+        s.render(256)
+    # The strings synth: letting go makes no step in the sound, and the
+    # next note on that string rings as long as any other.
+    s = StringSynth(48000, n=6)
+    s.set_params(sustain=0.9)
+    s.pluck(0, 1.0, note=45)
+    before = s.render(2048)
+    s.release(0)
+    after = s.render(2048)
+    seam = abs(float(after[0]) - float(before[-1]))
+    assert seam < 2.5 * float(np.abs(np.diff(before)).max()), "the release clicks"
+    assert float(np.abs(after[-256:]).max()) < 0.2 * float(np.abs(before[-256:]).max())
+
+    def level_a_fifth_of_a_second_on(bank):
+        bank.set_params(sustain=0.9)                     # the engine does this every block
+        bank.pluck(0, 1.0, note=45)
+        bank.render(256)
+        bank.set_params(sustain=0.9)
+        rung = np.concatenate([bank.render(256) for _ in range(40)])
+        return float(np.abs(rung[-256:]).max())
+
+    again = level_a_fifth_of_a_second_on(s)
+    never_let_go = level_a_fifth_of_a_second_on(StringSynth(48000, n=6))
+    assert never_let_go > 0.01 and abs(again - never_let_go) < 0.1 * never_let_go, (
+        "the note after a release died early")
+
+    # Through the engine, on the koto: an ordinary chord from the keys does
+    # not snarl or burst, a very hard one does; muted, nothing is played.
+    restore = _quiet_stream()
+    try:
+        from synthet.audio_engine import AudioEngine
+        eng = AudioEngine(48000, 256, 2, 6, synth="modulokoto")
+        out = np.zeros((256, 2), dtype=np.float32)
+        keys = MidiNotes(eng, 6)
+
+        def run(blocks=1):
+            for _ in range(blocks):
+                eng._callback(out, 256, None, None)
+
+        tuning = list(eng.synth.base)
+        for note in (48, 52, 55, 60, 64, 67):
+            keys.handle(on(note, 100))
+        run()
+        assert eng.synth._held == [48, 52, 55, 60, 64, 67] and eng.synth.base == tuning
+        assert eng.synth._shared_left == 0, "an ordinary chord from the keys snarled"
+        assert not any(v._burst_alive for v in eng.synth.voices), "or burst"
+        run(20)
+        assert np.abs(out).max() > 0
+        for note in (48, 52, 55):
+            keys.handle(off(note))
+        run()
+        assert all(eng.synth.voices[i].evaporating for i in range(3))
+        assert not any(eng.synth.voices[i].evaporating for i in range(3, 6))
+        keys.handle(on(72, 127)); run()
+        assert eng.synth._shared_left > 0, "a very hard key is forceful: it starts a snarl"
+        keys.release_all(); eng.damp_all(); run(4)
+        # The mouse plucks a string afterwards: it is on its own note again.
+        eng.pluck(0, 0.5); run()
+        assert eng.synth._held[0] == tuning[0]
+        # Muted: not played, and not kept for later.
+        eng.set_mute(True); run()
+        keys.handle(on(60, 100)); run()
+        eng.set_mute(False); run()
+        assert not any(v.active for v in eng.synth.voices)
+        keys.handle(off(60)); run()
+        # The engine takes no nonsense for a note.
+        for junk in (None, "c", float("nan"), -1, 128, 1e9):
+            eng.play_note(0, junk, 0.5)
+        assert eng.q_cmd.empty()
+        for name in ("strings", "bitstring"):
+            eng.set_synth(name); run()
+            keys.handle(on(64, 90)); run(2)
+            assert any(v.active for v in eng.synth.voices), name
+            keys.handle(off(64)); run(40)
+            assert not any(v.active for v in eng.synth.voices), f"{name}: the key came up, the note stayed"
+        assert eng.faults == 0
+    finally:
+        restore()
+
+
 def test_a_click_on_a_string_plucks_it():
     """While a device strums, pressing its button on a string plucks that
     string: at a set strength, since a click has no speed, and once, however

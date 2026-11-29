@@ -332,6 +332,25 @@ class AudioEngine:
             return                 # the kill switch is down: not played, not kept
         self._push("pluck", (int(string), float(velocity), bool(burst)))
 
+    def play_note(self, string, note, velocity=1.0, burst=False):
+        """Pluck a string at a note of its own (a MIDI key): the string
+        sounds `note` (a MIDI note number) for this pluck, whatever it is
+        tuned or fretted to. Its own note is not changed: plucked again in
+        the ordinary way, it is back on it. `burst` as for pluck."""
+        if self.muted:
+            return                 # the kill switch is down: not played, not kept
+        try:
+            note = int(note)
+        except (TypeError, ValueError, OverflowError):
+            return
+        if 0 <= note <= 127:
+            self._push("note", (int(string), note, float(velocity), bool(burst)))
+
+    def release_string(self, string):
+        """Let one string's note go (a MIDI key coming up): it dies away
+        quickly, each synth in its own way."""
+        self._push("release", int(string))
+
     def set_chord(self, root_midi, quality="maj", ring_out=False):
         """Fret a chord. With `ring_out`, strings that are ringing keep
         their note and take the new one when they are next plucked;
@@ -765,6 +784,16 @@ class AudioEngine:
                     self._tell_bank()      # struck with the values of this moment
                     self.synth.pluck(i, vel, brightness=self.param_targets["brightness"],
                                      burst=burst)
+                elif kind == "note":
+                    if muted:
+                        continue
+                    i, note, vel, burst = payload
+                    self._tell_bank()
+                    self.synth.pluck(i, vel, brightness=self.param_targets["brightness"],
+                                     burst=burst, note=note)
+                elif kind == "release":
+                    if hasattr(self.synth, "release"):
+                        self.synth.release(payload)
                 elif kind == "play":
                     on, rests = payload
                     if self._play_live and not on:

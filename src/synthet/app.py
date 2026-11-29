@@ -27,6 +27,8 @@ from .controls import ControlsDialog
 from .keymap import KeyMap
 from . import branding
 from .midi_io import MidiIn
+from .midi_notes import MidiNotes
+from .synth import note_name
 from . import storage
 
 N_STRINGS = 6
@@ -91,6 +93,7 @@ VOLUME_KEY = "audio/master_percent"
 # machine has would otherwise decide which path they take.
 LOW_LATENCY = True
 KEYS_KEY = "controls/keys"
+MIDI_PLAYS_KEY = "midi/plays"
 # (setting, the panel it belongs to, the panel's attribute)
 VIEW_KEYS = (("view/readout", "surface", "show_readout"),
              ("view/hints", "surface", "show_hints"),
@@ -168,7 +171,11 @@ class Main(QtWidgets.QMainWindow):
         room = screen.availableGeometry().width() - 80 if screen else 1200
         self.resize(max(1060, min(one_row, room)), 620)
 
-        # Optional MIDI: notes 0..2 (or any note) cycle/select the mode.
+        # Optional MIDI. Its notes play the strings (see midi_notes), or, as
+        # they used to, switch the mode: `midi_plays`, a choice in Settings
+        # that is remembered per machine.
+        self.midi_plays = self._saved_midi_plays()
+        self.midi_notes = MidiNotes(self.engine, N_STRINGS, on_note=self._show_midi_note)
         self.midiReceived.connect(self._on_midi)
         self.midi = MidiIn(self.midiReceived.emit)
         opened = self.midi.open()
@@ -366,7 +373,7 @@ class Main(QtWidgets.QMainWindow):
     def _on_settings(self):
         SettingsDialog(self.router, self, on_controls=self._on_controls,
                        surface=self.surface, envelope=self.envelope,
-                       on_change=self._save_view).exec()
+                       on_change=self._save_view, midi=self).exec()
 
     def _save_view(self):
         """Remember which on-screen text is switched on."""
@@ -438,19 +445,51 @@ class Main(QtWidgets.QMainWindow):
         self.engine.set_mute(on)           # muting kills what is ringing, see there
         self.controls.status.setText("MUTED — press Esc / Mute to resume" if on else "")
 
-    def _on_midi(self, msg):
-        """A separate IO device drives the mode switch.
+    def _saved_midi_plays(self):
+        """Whether MIDI notes play the strings (as it comes) or switch the
+        mode (as they used to), as last chosen on this machine."""
+        saved = self.prefs.value(MIDI_PLAYS_KEY) if self.prefs is not None else None
+        if saved is None:
+            return True
+        return saved if isinstance(saved, bool) else str(saved).lower() == "true"
 
-        note_on maps note number -> mode (mod 3); control_change 80 also cycles.
+    def set_midi_plays(self, on):
+        """Choose what MIDI notes do (see _on_midi). Any string a key or the
+        pedal is holding is let go first, so no note is left behind with
+        nothing to end it."""
+        self.midi_notes.release_all()
+        self.midi_plays = bool(on)
+        if self.prefs is not None:
+            self.prefs.setValue(MIDI_PLAYS_KEY, self.midi_plays)
+
+    def _show_midi_note(self, string, strength, note):
+        self.surface._on_strum(string, strength)        # the string lights up
+        self.surface._on_pitch(note_name(note))
+
+    def _on_midi(self, msg):
+        """A MIDI message has come in.
+
+        With `midi_plays`, notes play the strings: each note_on plucks a
+        string at that note, note_off lets it go, the sustain pedal holds,
+        the pitch wheel bends (see midi_notes.MidiNotes). Without, a note_on
+        picks the mode by its note number (mod 3), which is all MIDI did at
+        first. Controller 80 steps through the modes either way, so a foot
+        switch keeps its job.
+
         Runs on the GUI thread: the MIDI thread only emits `midiReceived`,
         because changing the mode redraws the mode list and no widget may be
-        touched from another thread.
+        touched from another thread. The notes take that road too, so that
+        everything that plays the engine does it from one thread.
         """
-        if msg.type == "note_on" and msg.velocity > 0:
+        kind = getattr(msg, "type", None)
+        if kind == "control_change" and msg.control == 80:
+            if msg.value > 0:
+                self.router.cycle_mode()
+        elif self.midi_plays:
+            self.midi_notes.handle(msg)
+        elif kind == "note_on" and msg.velocity > 0:
             modes = list(Mode)
             self.router.set_mode(modes[msg.note % len(modes)])
-        elif msg.type == "control_change" and msg.control == 80 and msg.value > 0:
-            self.router.cycle_mode()
 
     # -- session persistence ---------------------------------------------
     def _warn(self, title, text):

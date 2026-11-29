@@ -138,6 +138,12 @@ class Voice:
         self.brightness = 0.7
         self.age = 0               # samples since the last pluck
         self.active = False
+        self.released = False      # let go (see release): dying fast, whatever the sustain
+        self._kept_decay = self.decay
+
+    # A note that is let go (a MIDI key coming up) dies at this rate, 1/sec:
+    # gone in about 80 ms.
+    RELEASE_RATE = 60.0
 
     # -- control ----------------------------------------------------------
     def set_freq(self, hz: float, glide: float = 0.0):
@@ -146,7 +152,30 @@ class Voice:
         if self.glide <= 0.0:
             self.freq = self.target_freq
 
+    def set_decay(self, decay: float):
+        """The decay rate the sustain asks for. A note that has been let go
+        keeps dying at its own rate; the next pluck takes this one."""
+        if self.released:
+            self._kept_decay = float(decay)
+        else:
+            self.decay = float(decay)
+
+    def release(self):
+        """Let the note go: it dies away from the level it has now, with no
+        step, at RELEASE_RATE. The next pluck is an ordinary note again."""
+        if not self.active or self.released:
+            return
+        level = float(self._envelope(np.array([self.age]))[0])
+        self._kept_decay = self.decay
+        self.vel = level
+        self.age = self.attack_samples     # the start of the tail, at `vel`
+        self.decay = self.RELEASE_RATE
+        self.released = True
+
     def pluck(self, velocity: float = 1.0, brightness: float | None = None):
+        if self.released:
+            self.decay = self._kept_decay
+            self.released = False
         self.vel = float(np.clip(velocity, 0.0, 1.0))
         if brightness is not None:
             self.brightness = float(np.clip(brightness, 0.0, 1.0))
@@ -268,19 +297,31 @@ class StringSynth:
         if sustain is not None:
             decay = 12.0 * (1.0 - float(np.clip(sustain, 0.0, 1.0))) + 0.5
             for v in self.voices:
-                v.decay = decay
+                v.set_decay(decay)
 
     # -- articulation -----------------------------------------------------
     def pluck(self, string: int, velocity: float = 1.0, brightness: float | None = None,
-              burst: bool = True):
-        """`burst` is for the Modulo Koto (see there); it means nothing here."""
+              burst: bool = True, note: int | None = None):
+        """`burst` is for the Modulo Koto (see there); it means nothing here.
+        With `note` (a MIDI key) the string sounds that note for this pluck,
+        whatever it is tuned or fretted to; its own note is not changed, and
+        the next pluck without one puts it back."""
         if 0 <= string < self.n:
-            if string < len(self.base) and self._held[string] != self.base[string]:
+            if note is not None:
+                self._held[string] = int(note)
+                self.voices[string].set_freq(midi_to_hz(note + self.bend), glide=0.0)
+            elif string < len(self.base) and self._held[string] != self.base[string]:
                 # It was ringing out an older note: this pluck is its new one.
                 self._held[string] = self.base[string]
                 self.voices[string].set_freq(
                     midi_to_hz(self.base[string] + self.bend), glide=0.0)
             self.voices[string].pluck(velocity, brightness)
+
+    def release(self, string: int):
+        """Let one string's note go (a MIDI key coming up): it dies away
+        quickly, without a click."""
+        if 0 <= string < self.n:
+            self.voices[string].release()
 
     def damp_all(self):
         """Choke every ringing string dead."""

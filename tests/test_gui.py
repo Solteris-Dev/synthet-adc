@@ -64,12 +64,16 @@ def test_app_constructs_and_wires():
         win.controls.modeChanged.emit("MOUSE_PITCH")
         assert win.router.mode.name == "MOUSE_PITCH"
 
-        # MIDI note flips the mode and syncs the combo
+        # With MIDI notes set to switch the mode, as they did at first, a
+        # note flips the mode and syncs the combo. (As it comes they play the
+        # strings: see the MIDI keyboard checks further down.)
         class Msg:
             type = "note_on"; note = 0; velocity = 100
+        win.set_midi_plays(False)
         win._on_midi(Msg())
         assert win.router.mode.name == "MOUSE_STRUM"
         assert win.controls.mode.currentData() == "MOUSE_STRUM"
+        win.set_midi_plays(True)
 
         # The synths are buttons, the Modulo Koto first and the one the app
         # opens on, the Bitstring right beside it.
@@ -512,6 +516,44 @@ def test_app_constructs_and_wires():
         win.engine.set_tuning(custom)                   # as the checks above left it
         win.engine._callback(out, 256, None, None)
         assert win.engine.tuning == custom and win.engine.fit_chords is False
+
+        # --- a MIDI keyboard: its notes play the strings, or switch the mode ---
+        from types import SimpleNamespace as Msg
+        assert win.midi_plays is True, "as it comes, MIDI notes play"
+        pick_synth("modulokoto")
+        mode_before = win.router.mode
+        win.surface._flash = [0.0] * 6
+        win._on_midi(Msg(type="note_on", note=70, velocity=90))
+        win.engine._callback(out, 256, None, None)
+        assert win.router.mode is mode_before, "a note switched the mode"
+        assert win.engine.synth._held.count(70) == 1 and win.midi_notes.held() == [70]
+        string = win.engine.synth._held.index(70)
+        assert win.surface._flash[string] > 0, "the string a MIDI note plays lights up"
+        assert win.surface._pitch_label == "A#4"
+        win._on_midi(Msg(type="note_off", note=70, velocity=0))
+        win.engine._callback(out, 256, None, None)
+        assert win.engine.synth.voices[string].evaporating and win.midi_notes.held() == []
+        # Controller 80 steps through the modes whichever way it is set.
+        win._on_midi(Msg(type="control_change", control=80, value=127))
+        assert win.router.mode is not mode_before
+        win.router.set_mode(mode_before)
+        # The swap is in Settings. Switching lets go of whatever is held.
+        win._on_midi(Msg(type="note_on", note=60, velocity=90))
+        mdlg = SettingsDialog(win.router, surface=win.surface, envelope=win.envelope, midi=win)
+        assert mdlg.midi_plays.isChecked() and "switches the input mode" in mdlg.midi_plays.toolTip()
+        mdlg.midi_plays.setChecked(False)
+        assert win.midi_plays is False and win.midi_notes.held() == []
+        win.engine._callback(out, 256, None, None)
+        held_before = list(win.engine.synth._held)
+        win._on_midi(Msg(type="note_on", note=61, velocity=90))     # 61 % 3 == 1
+        win.engine._callback(out, 256, None, None)
+        assert win.router.mode is list(type(mode_before))[1], "switched off, a note picks the mode again"
+        assert win.engine.synth._held == held_before, "and plays nothing"
+        mdlg.midi_plays.setChecked(True)
+        assert win.midi_plays is True
+        win.router.set_mode(mode_before)
+        assert SettingsDialog(win.router).midi_plays is None, "no MIDI row without the app"
+        pick_synth("bitstring")
 
         # --- the Controls window: every control listed, keys changeable ---
         from PySide6.QtTest import QTest
@@ -1476,6 +1518,7 @@ def test_keys_always_reach_the_instrument():
         class Msg:
             type = "note_on"; note = 2; velocity = 100
 
+        win.set_midi_plays(False)                         # notes switch the mode
         worker = threading.Thread(target=lambda: win.midi.on_message(Msg()))
         worker.start(); worker.join()
         assert where == [], "the MIDI thread changed the mode itself"
@@ -1483,6 +1526,20 @@ def test_keys_always_reach_the_instrument():
             qapp.processEvents()
         assert where == [True] and win.router.mode.name == "DUAL_ANALOG"
         assert win.controls.mode.currentData() == "DUAL_ANALOG"
+        # A note that plays takes the same road: nothing reaches the engine
+        # from the MIDI thread itself.
+        win.set_midi_plays(True)
+        played = []
+        win.engine.play_note = lambda *a, **k: played.append(
+            threading.current_thread() is threading.main_thread())
+        worker = threading.Thread(target=lambda: win.midi.on_message(Msg()))
+        worker.start(); worker.join()
+        assert played == [], "the MIDI thread played the note itself"
+        for _ in range(5):
+            qapp.processEvents()
+        assert played == [True] and win.router.mode.name == "DUAL_ANALOG"
+        del win.engine.play_note
+        win.midi_notes.release_all()
 
         # A block the audio thread could not make costs that block only, so
         # nothing would be heard of it: the status line says it happened.
