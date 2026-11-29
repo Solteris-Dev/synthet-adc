@@ -475,8 +475,8 @@ def test_app_constructs_and_wires():
         tdlg.chords.setCurrentIndex(1)
         win.engine._callback(out, 256, None, None)
         assert win.engine.fit_chords is True and win.engine._fit_live is True
-        assert TuningDialog(win.engine).chords.currentData() is True, \
-            "opened again, the window forgot the choice"
+        again = TuningDialog(win.engine)                # kept: its widgets go with it
+        assert again.chords.currentData() is True, "opened again, the window forgot the choice"
         tdlg.chords.setCurrentIndex(0)
         win.engine._callback(out, 256, None, None)
         assert win.engine.fit_chords is False and win.engine._fit_live is False

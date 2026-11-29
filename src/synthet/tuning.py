@@ -85,8 +85,7 @@ class TuningDialog(QtWidgets.QDialog):
         self.chords.addItem("the chord they are named for", True)
         self.chords.setCurrentIndex(1 if engine.fit_chords else 0)
         self.chords.setToolTip(CHORDS_TIP)
-        self.chords.currentIndexChanged.connect(
-            lambda _index: self.engine.set_fit_chords(bool(self.chords.currentData())))
+        self.chords.currentIndexChanged.connect(self._on_chords)
         crow.addWidget(self.chords, 1)
         lay.addLayout(crow)
 
@@ -129,6 +128,9 @@ class TuningDialog(QtWidgets.QDialog):
         self.preset.blockSignals(False)
 
     # -- slots ------------------------------------------------------------
+    def _on_chords(self, _index):
+        self.engine.set_fit_chords(bool(self.chords.currentData()))
+
     def _on_preset(self, _idx):
         name = self.preset.currentText()
         if name in PRESETS:
