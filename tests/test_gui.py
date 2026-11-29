@@ -2526,17 +2526,20 @@ def test_the_app_plays_a_demo_of_itself():
         assert win.engine.synth_name == "strings"
 
         # Stop: a click on its button. It plucks nothing, and the strings
-        # are choked.
+        # the demo plucked last are let go (here, all of them: the player
+        # has plucked none since). Nothing is choked: see
+        # test_playback_keeps_what_is_the_players.
         del plucked[:]
-        choked = []
-        real_damp = win.engine.damp_all
+        choked, let_go = [], []
+        real_damp, real_release = win.engine.damp_all, win.engine.release_string
         win.engine.damp_all = lambda: (choked.append(1), real_damp())[1]
+        win.engine.release_string = lambda string: (let_go.append(string), real_release(string))[1]
         s.grab()
         stop = s._skip_rect
         press(stop.center().x(), stop.center().y())
         assert s.guide is None and win._demo is None, "its Stop button did not stop the demo"
-        assert plucked == [] and choked == [1]
-        win.engine.damp_all = real_damp
+        assert plucked == [] and choked == [] and let_go == [0, 1, 2, 3, 4, 5], let_go
+        win.engine.damp_all, win.engine.release_string = real_damp, real_release
         # What the player chose meanwhile is theirs and stays. What the demo
         # changed is put back: the chord, and with it the bend its chord
         # keys had taken off (the marker says what sounds).
@@ -2560,10 +2563,16 @@ def test_the_app_plays_a_demo_of_itself():
         run(s.guide.seconds + 0.5)
         assert s.guide is None and win.router.mode.name == "MOUSE_PITCH"
         assert chord() == chord_before and win.router.current_bend == bend_before
-        # Asked for while muted, it unmutes: a demo is to be heard.
+        # Asked for while muted, it plays unheard and says so: Mute is the
+        # player's, and a demo does not take it off.
         win.controls.btnMute.setChecked(True)
-        assert win.start_demo() and not win.engine.muted and not win.controls.btnMute.isChecked()
+        assert win.start_demo() and win.engine.muted and win.controls.btnMute.isChecked()
+        assert s._guide_caption(s.guide).startswith("The sound is muted.")
+        assert "Space" in s._guide_caption(s.guide)
+        run(0.5)
         s.guide.skip()
+        assert win.engine.muted and win.controls.btnMute.isChecked()
+        win.controls.btnMute.setChecked(False)
         assert win.engine.faults == 0 and warned == []
 
         # Load…: a demo saved as a list, with a synth switch and notes in
@@ -2641,6 +2650,202 @@ def test_the_app_plays_a_demo_of_itself():
         assert win.start_demo() and s.guide.stop_loud
         s.guide.skip()
         assert s.guide is None
+        win.close()
+    finally:
+        sd.OutputStream = orig
+        surfaces.time = real_time
+
+
+def test_playback_keeps_what_is_the_players():
+    """Playing along with a demo or a file, the player's own doings stay
+    theirs. What they choose while it plays (the chord, the mode, the
+    synth) is what the app is left on when it ends, even if the list
+    changed the same thing again after them. The envelope edits they could
+    undo before a demo borrowed another synth can be undone after it. And
+    Stop lets go of the strings the demo plucked last, not of a string the
+    player has plucked since, whether the demo plucked it or a file's note
+    was on it."""
+    orig = sd.OutputStream
+    sd.OutputStream = DummyStream
+    try:
+        from PySide6 import QtWidgets, QtCore, QtGui
+        from PySide6.QtTest import QTest
+        from synthet import app as app_module
+        from synthet import surfaces
+        qapp = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+        class Clock:
+            now = 500.0
+            def perf_counter(self): return self.now
+
+        real_time = surfaces.time
+        clock = surfaces.time = Clock()
+        win = app_module.Main()
+        win.resize(1100, 620)
+        win.show()
+        for _ in range(5):
+            qapp.processEvents()
+        s = win.surface
+        s.rest_strips = False
+        out = np.zeros((256, 2), dtype=np.float32)
+        left, none = QtCore.Qt.LeftButton, QtCore.Qt.NoButton
+
+        def run(seconds):
+            for _ in range(int(round(seconds * 60))):
+                clock.now += 1 / 60
+                s._tick()
+                win.engine._callback(out, 256, None, None)
+
+        def press(x, y):
+            s.mousePressEvent(QtGui.QMouseEvent(
+                QtCore.QEvent.MouseButtonPress, QtCore.QPointF(x, y), left, left,
+                QtCore.Qt.NoModifier))
+            s.mouseReleaseEvent(QtGui.QMouseEvent(
+                QtCore.QEvent.MouseButtonRelease, QtCore.QPointF(x, y), left, none,
+                QtCore.Qt.NoModifier))
+
+        def play(*steps):
+            assert win.start_demo({"name": "A test", "steps": [list(step) for step in steps]})
+            return s.guide
+
+        def stop():
+            s.grab()
+            button = s._skip_rect
+            press(button.center().x(), button.center().y())
+            assert s.guide is None and win._demo is None
+
+        # -- the chord: list, then player, then list again -------------------
+        chords = (("key", "root_4", 0.2), ("wait", 1.0), ("key", "root_5", 0.2), ("wait", 3.0))
+        win.router.set_mode("MOUSE_STRUM")
+        QTest.keyClick(s, QtCore.Qt.Key_D)                 # before: the chord on E
+        before = win.router._chord_root
+        for ending in ("stopped", "run out"):
+            play(*chords)
+            run(0.5)
+            assert win.router._chord_root == before + 1    # the list's first chord, on F
+            QTest.keyClick(s, QtCore.Qt.Key_S)             # the player's: the chord on D
+            QTest.keyClick(s, QtCore.Qt.Key_W)             # and minor
+            assert win.router._chord_root == before - 2 and win.router.quality == "min"
+            run(1.0)
+            assert win.router._chord_root == before + 3, "the list's second chord did not come"
+            if ending == "stopped":
+                stop()
+            else:
+                run(4.0)
+                assert s.guide is None
+            assert (win.router._chord_root, win.router.quality) == (before - 2, "min"), \
+                f"{ending}: the player's own chord was not what the app was left on"
+            assert s._pitch_label == "D min"
+            win.engine._callback(out, 256, None, None)
+            QTest.keyClick(s, QtCore.Qt.Key_Q)             # back as it was, for the next round
+            QTest.keyClick(s, QtCore.Qt.Key_D)
+        # With no chord key of the player's in between, it is the one from
+        # before the demo, as ever.
+        play(*chords)
+        run(2.0)
+        stop()
+        assert (win.router._chord_root, win.router.quality) == (before, "maj")
+
+        # -- the mode and the synth, the same way -----------------------------
+        win.controls.mode.setCurrentIndex(win.controls.mode.findData("DUAL_ANALOG"))
+        assert win.engine.synth_name == "modulokoto" and win.router.mode.name == "DUAL_ANALOG"
+        play(("mode", "MOUSE_STRUM"), ("synth", "strings"), ("wait", 1.0),
+             ("mode", "DUAL_ANALOG"), ("synth", "modulokoto"), ("wait", 2.0))
+        run(0.5)
+        assert win.router.mode.name == "MOUSE_STRUM" and win.engine.synth_name == "strings"
+        win.controls.mode.setCurrentIndex(win.controls.mode.findData("MOUSE_PITCH"))
+        win.controls.synths["bitstring"].click()
+        run(1.0)
+        assert win.router.mode.name == "DUAL_ANALOG" and win.engine.synth_name == "modulokoto"
+        run(3.0)
+        assert s.guide is None
+        assert win.router.mode.name == "MOUSE_PITCH" and win.engine.synth_name == "bitstring", \
+            "the player's own mode and synth were not what the app was left on"
+        assert win.controls.synth_name() == "bitstring"
+        assert win.controls.mode.currentData() == "MOUSE_PITCH"
+        # The synth the demo is on, clicked by the player: theirs from then.
+        play(("synth", "strings"), ("wait", 1.0))
+        run(0.3)
+        win.controls.synths["strings"].click()
+        run(2.0)
+        assert s.guide is None and win.engine.synth_name == "strings"
+        win.controls.synths["modulokoto"].click()
+        win.router.set_mode("MOUSE_STRUM")
+
+        # -- envelope undo, through a synth the demo borrows ------------------
+        lane = win.engine.automation.lane("gain")
+        win.envelope._remember("gain")
+        lane.set_points([(0.0, 0.2), (4.0, 0.9), (8.0, 0.2)])
+        assert len(win.envelope._undo) == 1
+        play(("synth", "strings"), ("wait", 1.0), ("synth", "bitstring"), ("wait", 1.0))
+        run(0.5)
+        assert win.engine.synth_name == "strings" and win.envelope._undo == []
+        run(3.0)
+        assert s.guide is None and win.engine.synth_name == "modulokoto"
+        assert win.envelope.undo() == "gain", "the undo step from before the demo was lost"
+        assert win.envelope.redo() == "gain"
+        # A synth the player picks for themselves forgets them, as always.
+        play(("synth", "strings"), ("wait", 1.0))
+        run(0.3)
+        win.controls.synths["bitstring"].click()
+        run(2.0)
+        assert s.guide is None and win.engine.synth_name == "bitstring"
+        assert win.envelope.undo() is None
+        win.controls.synths["modulokoto"].click()
+
+        # -- Stop lets go of the demo's strings, not the player's -------------
+        choked, let_go = [], []
+        real_damp, real_release = win.engine.damp_all, win.engine.release_string
+        win.engine.damp_all = lambda: (choked.append(1), real_damp())[1]
+        win.engine.release_string = lambda string: (let_go.append(string), real_release(string))[1]
+        rows = s._string_rows()
+        play(("sweep", -0.5, 5.5, 0.3, 0.4), ("wait", 5.0))
+        run(0.5)
+        press(300, rows[2])                                # the player's pluck: theirs
+        QTest.keyClick(s, QtCore.Qt.Key_5)
+        stop()
+        assert let_go == [0, 1, 3, 5] and choked == [], (let_go, choked)
+        # The demo plucks a string again after the player: it is the demo's again.
+        del let_go[:]
+        play(("click", 2), ("wait", 1.0), ("click", 2), ("wait", 3.0))
+        run(0.2)
+        press(300, rows[2])
+        run(1.0)
+        stop()
+        assert let_go == [2]
+        # A choke of the player's while it plays: nothing of the demo's is ringing.
+        del let_go[:]
+        play(("sweep", -0.5, 5.5, 0.3, 0.4), ("wait", 5.0))
+        run(0.5)
+        QTest.keyClick(s, QtCore.Qt.Key_Space)
+        stop()
+        assert let_go == [] and choked == [1]
+        # Run out, nothing is let go: its last notes ring as it left them.
+        del let_go[:], choked[:]
+        play(("sweep", -0.5, 5.5, 0.3, 0.4), ("wait", 0.5))
+        run(2.5)
+        assert s.guide is None and let_go == [] and choked == []
+
+        # -- a file's notes: the player takes one of its strings --------------
+        guide = play(("note", 61, 0.6, 1.0), ("note", 66, 0.6, 1.0), ("wait", 3.0))
+        run(0.2)
+        notes = guide.stage.notes
+        mine, theirs = notes._string_of[61], notes._string_of[66]
+        QTest.keyClick(s, getattr(QtCore.Qt, f"Key_{theirs + 1}"))   # the player plucks it
+        run(1.2)                                           # both of the file's notes end
+        assert let_go == [mine], "the file's note ending cut the player's string off"
+        stop()
+        assert let_go == [mine, mine] and choked == []
+        del let_go[:]
+        guide = play(("note", 61, 0.6, 4.0), ("note", 66, 0.6, 4.0), ("wait", 5.0))
+        run(0.2)
+        notes = guide.stage.notes
+        mine, theirs = notes._string_of[61], notes._string_of[66]
+        QTest.keyClick(s, getattr(QtCore.Qt, f"Key_{theirs + 1}"))
+        stop()
+        assert let_go == [mine], let_go
+        win.engine.damp_all, win.engine.release_string = real_damp, real_release
+        assert win.engine.faults == 0
         win.close()
     finally:
         sd.OutputStream = orig
@@ -2732,3 +2937,5 @@ if __name__ == "__main__":
     print("test_first_steps_walk_a_newcomer_to_a_sound: OK")
     test_the_app_plays_a_demo_of_itself()
     print("test_the_app_plays_a_demo_of_itself: OK")
+    test_playback_keeps_what_is_the_players()
+    print("test_playback_keeps_what_is_the_players: OK")

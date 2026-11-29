@@ -118,12 +118,17 @@ class _DemoStage:
 
     The player may be playing along, so the stage keeps note of what the
     demo itself has changed (`owns`: the synth, the mode, the chord). When
-    the demo ends, those are put back, and not one of them that the player
-    has set for themselves in the meantime: theirs stays."""
+    the demo ends, each of those is put back to the player's own latest
+    choice: the one from before the demo, or one they made while it played
+    (see Main._players_choice). The same goes for the strings: `mine` holds
+    the strings whose last pluck was the demo's, and those are all that is
+    let go when the demo is stopped. A string the player has plucked since
+    is theirs, and rings on."""
 
     def __init__(self, win, notes):
         self.win, self.notes = win, notes
         self.owns = set()
+        self.mine = set()                   # strings the demo plucked last
         self.snarling = False               # the demo has the snarl key down
 
     def _do(self, what, *args):
@@ -155,9 +160,15 @@ class _DemoStage:
             self._do(self.win.router.release_held)
 
     def set_synth(self, name):
-        if name in self.win.engine.SYNTHS and name != self.win.engine.synth_name:
+        win = self.win
+        if name in win.engine.SYNTHS and name != win.engine.synth_name:
+            if "synth" not in self.owns:
+                # Choosing a synth forgets the envelope edits that could be
+                # undone: they were the other synth's. The demo only borrows
+                # this one, so the player's are kept for when theirs is back.
+                win._demo_saved["history"] = win.envelope.take_history()
             self.owns.add("synth")
-            self._do(self.win._pick_synth, name)
+            self._do(win._pick_synth, name)
 
     def set_mode(self, name):
         if name in Mode.__members__ and self.win.router.mode is not Mode[name]:
@@ -166,19 +177,40 @@ class _DemoStage:
 
     def note_on(self, note, strength):
         self.notes.handle(_Note("note_on", note, max(1, min(127, round(strength * 127)))))
+        self.mine |= set(self.notes._string_of.values())
 
     def note_off(self, note):
         self.notes.handle(_Note("note_off", note))
 
     def heard(self, kind, string=None):
-        """Something was played on the app. A chord key that the player
-        pressed makes the chord theirs."""
-        if kind in ("chord", "open") and not self.win._demo_acting:
-            self.owns.discard("chord")
+        """Something was played on the app, by the demo or by the player.
+        A chord key the player pressed makes the chord theirs; a string
+        they plucked is theirs; and a choke of theirs leaves nothing of the
+        demo's ringing."""
+        ours = self.win._demo_acting
+        if kind in ("chord", "open"):
+            if not ours:
+                self.win._players_choice("chord")
+        elif kind == "choke":
+            if not ours:
+                self.mine.clear()
+        elif string is not None:
+            if ours:
+                self.mine.add(int(string))
+            else:
+                self.mine.discard(int(string))
+                self.notes.taken(int(string))    # a note of the file's on it is over
 
-    def let_go(self):
-        """The demo is over: nothing of its own is left held."""
+    def let_go(self, stopped=False):
+        """The demo is over: nothing of its own is left held. Stopped, the
+        strings it plucked last are let go as well (run out, they ring as
+        it left them). The player's strings are not touched either way."""
+        held = set(self.notes._string_of.values()) | set(self.notes._pedalled)
         self.notes.release_all()
+        if stopped:
+            for string in sorted(self.mine - held):
+                self.win.engine.release_string(string)
+        self.mine.clear()
         if self.snarling:
             self.snarling = False
             self.win.router.release_held()
@@ -443,8 +475,8 @@ class Main(QtWidgets.QMainWindow):
     def _on_mode_change(self, mode: Mode):
         if self._demo is not None and not self._demo_acting:
             # The player chose a mode while a demo was on: it is theirs, and
-            # stays when the demo ends.
-            self._demo.stage.owns.discard("mode")
+            # is what the app is left in when the demo ends.
+            self._players_choice("mode")
         self.controls.set_mode_display(mode)
 
     def _show_synth_options(self):
@@ -455,14 +487,17 @@ class Main(QtWidgets.QMainWindow):
         self.controls.set_warble_available(self.engine.has_warble())
 
     def _on_synth(self, name: str):
-        if self._demo is not None and not self._demo_acting:
-            self._demo.stage.owns.discard("synth")   # as for a mode chosen during a demo
+        by_the_player = self._demo is not None and not self._demo_acting
         if name == self.engine.synth_name:
+            if by_the_player:
+                self._players_choice("synth")  # the demo's synth, picked: theirs now
             return                             # its button was clicked again: nothing to do
         if self.engine.set_synth(name):
             self._show_synth_options()
             self.envelope.clear_history()      # undo steps belonged to the other synth's lanes
             self.controls.status.setText(f"Synth: {name}")
+            if by_the_player:
+                self._players_choice("synth")  # as for a mode chosen during a demo
 
     # -- envelope undo ----------------------------------------------------
     def _on_undo(self):
@@ -523,6 +558,26 @@ class Main(QtWidgets.QMainWindow):
         self.controls.set_synth_display(name)
         self._on_synth(name)
 
+    def _players_choice(self, what):
+        """The player set the mode, the synth or the chord for themselves
+        while a demo was playing. It is theirs: what they chose is what is
+        put back when the demo ends, even if the demo's list changes the
+        same thing again later."""
+        saved = self._demo_saved
+        if self._demo is None or saved is None:
+            return
+        self._demo.stage.owns.discard(what)
+        if what == "mode":
+            saved["mode"] = self.router.mode
+        elif what == "synth":
+            saved["synth"] = self.engine.synth_name
+            saved["history"] = None            # their own switch forgot it, as always
+        elif what == "chord":
+            # The readout's words for it are whatever fretting it says
+            # (None: leave them to that).
+            saved.update(root=self.router._chord_root, quality=self.router.quality,
+                         label=None, bend=0.0)
+
     def start_demo(self, steps=None):
         """Play a demo on the strings panel (see demo.py): the tour the app
         comes with, or `steps`, a demo from a file. True if it started.
@@ -532,7 +587,8 @@ class Main(QtWidgets.QMainWindow):
         When it is over, what the demo itself changed (the mode, the synth,
         the chord) is put back, but not what the player has set for
         themselves meanwhile. Nothing remembered between runs is touched,
-        and neither are the envelopes."""
+        and neither are the envelopes, their undo steps, or Mute: a demo
+        started while the app is muted plays unheard, and says so."""
         if not isinstance(steps, dict):         # a button's "checked", or nothing
             steps = demos.tour(snarls=self.engine.synth_name == "modulokoto")
         self.stop_demo()
@@ -546,10 +602,8 @@ class Main(QtWidgets.QMainWindow):
         self._demo_saved = {"synth": self.engine.synth_name, "mode": self.router.mode,
                             "root": self.router._chord_root, "quality": self.router.quality,
                             "label": self.surface._pitch_label,
-                            "bend": self.router.current_bend}
+                            "bend": self.router.current_bend, "history": None}
         self._demo_label = None
-        if self.engine.muted:
-            self.controls.btnMute.setChecked(False)      # asked for: to be heard
         self._demo = player
         self.surface.guide = player
         self.surface.setFocus()
@@ -588,19 +642,21 @@ class Main(QtWidgets.QMainWindow):
 
     def _demo_over(self, stopped):
         """The demo has run out, or its Stop button was pressed. Nothing of
-        its own is left held; stopped, the strings are choked as well (run
-        out, its last notes ring as it left them). Then what the demo
-        itself changed is put back as it was: see _DemoStage."""
+        its own is left held; stopped, the strings it plucked last are let
+        go as well (run out, its last notes ring as it left them). What the
+        player is playing is theirs and is not touched. Then what the demo
+        itself changed is put back to the player's latest choice: see
+        _DemoStage."""
         saved, stage = self._demo_saved, self._demo.stage
         self._demo, self._demo_saved = None, None
         self.surface.guide = None
-        stage.let_go()
-        if stopped:
-            self.engine.damp_all()
+        stage.let_go(stopped)
         self._demo_acting = True
         try:
             if "synth" in stage.owns and saved["synth"] != self.engine.synth_name:
                 self._pick_synth(saved["synth"])
+                if saved["history"] is not None:
+                    self.envelope.give_history(saved["history"])
             if "mode" in stage.owns and self.router.mode is not saved["mode"]:
                 self.router.set_mode(saved["mode"])
             if "chord" in stage.owns:
@@ -618,7 +674,8 @@ class Main(QtWidgets.QMainWindow):
                     self.router._fret(saved["root"])
                 self.router.current_bend = bend
                 self.engine.set_bend(bend)
-                self.surface._on_pitch(saved["label"])
+                if saved["label"] is not None:
+                    self.surface._on_pitch(saved["label"])
             elif self._demo_label is not None and self.surface._pitch_label == self._demo_label:
                 # The readout still says the demo's last note: back to what it said.
                 self.surface._on_pitch(saved["label"])

@@ -293,11 +293,18 @@ class DemoPlayer:
         """The words on screen now. `keys(prefix)` gives the keys bound to
         the controls whose names start with `prefix`. (The other three are
         for the first steps, which share the panel's way of asking.)"""
+        if muted:
+            # Mute is the player's, and a demo does not take it off.
+            return f"The sound is muted. Press {keys('choke')} or Esc to hear this."
         text = ""
         for time, said in self._says:
             if time <= self._elapsed:
                 text = said
         return _filled(text, keys)
+
+    def progress(self):
+        """How far along it is: (seconds gone, seconds in all)."""
+        return (min(self._elapsed, self.seconds), self.seconds)
 
     def pointer(self):
         """Where the dot is: None before the hand has been anywhere;

@@ -1923,6 +1923,67 @@ def test_midi_notes_play_the_strings():
         restore()
 
 
+def test_midi_notes_of_one_pitch_overlap_and_a_taken_string_is_left_alone():
+    """A file can hold the same note in two parts, one starting before the
+    other ends: the string is that note's until the last of them is let go.
+    And a string that something else has plucked meanwhile (the player,
+    playing along with a file) is not this one's any more: letting the
+    file's key go does not cut the player's note off."""
+    from types import SimpleNamespace as Msg
+    from synthet.midi_notes import MidiNotes
+
+    class Recorder:
+        def __init__(self): self.calls = []
+        def play_note(self, string, note, velocity=1.0, burst=False):
+            self.calls.append(("note", string, note))
+        def release_string(self, string): self.calls.append(("release", string))
+        def set_bend(self, semitones): pass
+
+    def on(note): return Msg(type="note_on", note=note, velocity=80)
+    def off(note): return Msg(type="note_off", note=note, velocity=0)
+
+    eng = Recorder()
+    keys = MidiNotes(eng, 6)
+    keys.handle(on(60)); keys.handle(on(60))             # two parts on one note
+    assert eng.calls == [("note", 0, 60), ("note", 0, 60)] and keys.held() == [60]
+    keys.handle(off(60))                                 # the first ends: it still sounds
+    assert eng.calls[-1] == ("note", 0, 60) and keys.held() == [60]
+    keys.handle(off(60))                                 # the last ends: now it is let go
+    assert eng.calls[-1] == ("release", 0) and keys.held() == []
+    keys.handle(off(60))
+    assert eng.calls.count(("release", 0)) == 1
+    # Stolen while two keys were down on it, then both come up: nothing of
+    # the new owner's is let go.
+    eng.calls.clear()
+    for note in (60, 60, 62, 64, 65, 67, 69):
+        keys.handle(on(note))
+    keys.handle(on(71))                                  # a seventh pitch: 60's string goes
+    assert 60 not in keys.held()
+    keys.handle(off(60)); keys.handle(off(60))
+    assert not [c for c in eng.calls if c[0] == "release"]
+    keys.release_all()
+
+    # taken: the hold is forgotten and nothing is let go, then or later.
+    eng.calls.clear()
+    keys.handle(on(60)); keys.handle(on(64))
+    first, second = keys._string_of[60], keys._string_of[64]
+    keys.taken(first)
+    assert keys.held() == [64] and not [c for c in eng.calls if c[0] == "release"]
+    keys.handle(off(60))
+    assert not [c for c in eng.calls if c[0] == "release"], "the taken string was cut off"
+    keys.handle(off(64))
+    assert eng.calls[-1] == ("release", second)
+    # A string the pedal holds can be taken too; and every string at once.
+    keys.handle(Msg(type="control_change", control=64, value=127))
+    keys.handle(on(60)); keys.handle(off(60)); keys.handle(on(62))
+    eng.calls.clear()
+    keys.taken()
+    keys.handle(Msg(type="control_change", control=64, value=0))
+    keys.handle(off(62))
+    keys.release_all()
+    assert eng.calls == [] and keys.held() == []
+
+
 def test_the_first_steps_follow_what_the_player_does():
     """A newcomer is told one thing to do at a time, and the next when it is
     done: sweep, click, a number key, a chord key and a strum, stop. The

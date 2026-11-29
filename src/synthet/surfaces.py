@@ -871,6 +871,18 @@ class EnvelopeEditor(QtWidgets.QWidget):
         self._undo.clear()
         self._redo.clear()
 
+    def take_history(self):
+        """The edits that can be undone and redone, handed over and
+        forgotten here: for give_history, when the synth they belong to is
+        back (a demo borrowed another one for a while)."""
+        history = (list(self._undo), list(self._redo))
+        self.clear_history()
+        return history
+
+    def give_history(self, history):
+        """Put back what take_history handed over."""
+        self._undo[:], self._redo[:] = list(history[0]), list(history[1])
+
     # -- whole-lane edits -------------------------------------------------
     def reset_lane(self, name=None):
         """Back to the current synth's default for this lane: its built-in

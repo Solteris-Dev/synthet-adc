@@ -52,6 +52,7 @@ class MidiNotes:
         self.n = int(n_strings)
         self.on_note = on_note
         self._string_of = {}                 # note -> its string, while the key is down
+        self._downs = {}                     # note -> how many keys are down on it
         self._note_on = [None] * self.n      # string -> the note it was last given
         self._order = list(range(self.n))    # strings, the longest unused first
         self._pedal = False
@@ -86,8 +87,21 @@ class MidiNotes:
         for string in sorted(set(self._string_of.values()) | self._pedalled):
             self.engine.release_string(string)
         self._string_of.clear()
+        self._downs.clear()
         self._pedalled.clear()
         self._pedal = False
+
+    def taken(self, string=None):
+        """`string` (every string, with None) has been plucked by something
+        else, so whatever it sounds now is not this one's note: any hold on
+        it is forgotten, and nothing is let go. Letting a key go later, or
+        release_all, then leaves that string to whoever plucked it."""
+        strings = set(range(self.n)) if string is None else {int(string)}
+        for note, held in list(self._string_of.items()):
+            if held in strings:
+                del self._string_of[note]
+                self._downs.pop(note, None)
+        self._pedalled -= strings
 
     # -- keys ---------------------------------------------------------------
     def _down(self, note, velocity):
@@ -95,7 +109,11 @@ class MidiNotes:
         string = self._string_of.get(note)
         if string is None:
             string = self._string_for(note)
+            self._downs.pop(note, None)
         self._string_of[note] = string
+        # Two keys can be down on one note (a file with the same note in
+        # two parts): the string is that note's until the last one is up.
+        self._downs[note] = self._downs.get(note, 0) + 1
         self._note_on[string] = note
         self._pedalled.discard(string)
         self._order.remove(string)
@@ -124,12 +142,18 @@ class MidiNotes:
         for other, string in list(self._string_of.items()):
             if string == stolen:
                 del self._string_of[other]
+                self._downs.pop(other, None)
         return stolen
 
     def _up(self, note):
-        string = self._string_of.pop(in_range(note), None)
-        if string is None:
+        note = in_range(note)
+        if note not in self._string_of:
             return                           # its string went to another note
+        self._downs[note] = self._downs.get(note, 1) - 1
+        if self._downs[note] > 0:
+            return                           # another key is still down on it
+        del self._downs[note]
+        string = self._string_of.pop(note)
         if self._pedal:
             self._pedalled.add(string)
         elif RELEASE_DAMPS:
