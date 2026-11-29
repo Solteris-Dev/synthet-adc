@@ -590,7 +590,7 @@ class Main(QtWidgets.QMainWindow):
         and neither are the envelopes, their undo steps, or Mute: a demo
         started while the app is muted plays unheard, and says so."""
         if not isinstance(steps, dict):         # a button's "checked", or nothing
-            steps = demos.tour(snarls=self.engine.synth_name == "modulokoto")
+            steps = demos.tour()
         self.stop_demo()
         notes = MidiNotes(self.engine, N_STRINGS, on_note=self._show_demo_note)
         try:

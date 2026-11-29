@@ -2507,12 +2507,12 @@ def test_the_app_plays_a_demo_of_itself():
         while len(plucked) < 3:                            # into the first sweep
             run(0.05)
             assert s.guide is demo, "the demo ended before it plucked anything"
-        assert plucked == [(0, 0.3), (1, 0.3), (2, 0.3)], plucked
+        assert plucked == [(0, 0.35), (1, 0.35), (2, 0.35)], plucked
         assert s._flash[2] > 0, "the strings the demo plucks light up"
         kind, place = demo.pointer()
         assert kind == "move" and 1.9 < place < 3.0, "the dot is where the hand is"
         # The keys it presses are shown, by the names they are bound to.
-        while "root_4" not in demo.keys_down():
+        while "root_1" not in demo.keys_down():
             run(0.1)
             assert s.guide is demo, "the demo ended before its chord keys"
         s.grab()

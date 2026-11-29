@@ -611,6 +611,15 @@ class PerformanceSurface(QtWidgets.QWidget):
         loud = bool(getattr(guide, "stop_loud", False))
         skip = f"\u25a0 {guide.stop_word}" if loud else f"{guide.stop_word} \u2715"
         tail = guide.title()
+        # How far along it is, for a guide that runs on a clock (a demo, a
+        # file): the time after its title, and a line under the band.
+        progress = getattr(guide, "progress", None)
+        progress = progress() if callable(progress) else None
+        if progress is not None and progress[1] > 0:
+            gone, in_all = (int(seconds) for seconds in progress)
+            tail += f"  {gone // 60}:{gone % 60:02d} / {in_all // 60}:{in_all % 60:02d}"
+        else:
+            progress = None
         small = QtGui.QFont(p.font()); small.setPointSize(9)
         sm = QtGui.QFontMetrics(small)
         button_font = QtGui.QFont(small)
@@ -688,6 +697,12 @@ class PerformanceSurface(QtWidgets.QWidget):
         p.setFont(button_font)
         p.drawText(face, QtCore.Qt.AlignCenter, skip)
         p.setFont(small)
+        if progress is not None:
+            done = max(0.0, min(1.0, progress[0] / progress[1]))
+            line = QtCore.QRect(band.left(), band.bottom() - 1, band.width(), 2)
+            p.fillRect(line, QtGui.QColor(70, 70, 84))
+            p.fillRect(QtCore.QRect(line.left(), line.top(), int(round(line.width() * done)), 2),
+                       QtGui.QColor(255, 226, 150))
 
         # The pointer: a mark for the hand, not a copy of the real cursor.
         muted = bool(getattr(self.router.engine, "muted", False))
@@ -696,7 +711,11 @@ class PerformanceSurface(QtWidgets.QWidget):
             return
         gap = rows[1] - rows[0] if len(rows) > 1 else 30
         x = left + 0.62 * width
-        y = r.top() + rows[0] + where[1] * gap
+        # Kept whole below the band and clear of the hint line under the
+        # last string, however far past the strings the list sends it.
+        highest = band.bottom() + 8.0
+        lowest = max(highest, r.top() + rows[-1] + min(0.4 * gap, 10.0))
+        y = max(highest, min(lowest, r.top() + rows[0] + where[1] * gap))
         p.setRenderHint(QtGui.QPainter.Antialiasing, True)
         amber = QtGui.QColor(255, 226, 150)
         if where[0] == "press":                 # a ring closing in on the place to click
@@ -705,8 +724,7 @@ class PerformanceSurface(QtWidgets.QWidget):
             p.setBrush(QtCore.Qt.NoBrush)
             p.drawEllipse(QtCore.QPointF(x, y), radius, radius)
         else:                                   # the path the hand goes up and down
-            top = r.top() + rows[0] - 0.4 * gap
-            bottom = r.top() + rows[-1] + 0.4 * gap
+            top, bottom = highest, lowest
             p.setPen(QtGui.QPen(QtGui.QColor(255, 226, 150, 70), 1, QtCore.Qt.DashLine))
             p.drawLine(QtCore.QPointF(x, top), QtCore.QPointF(x, bottom))
         p.setPen(QtGui.QPen(QtGui.QColor(20, 20, 26), 1))

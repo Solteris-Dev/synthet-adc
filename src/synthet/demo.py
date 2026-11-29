@@ -56,6 +56,9 @@ The player can play along the whole time: their mouse and keys work as
 ever while a demo plays, and only its Stop button ends it. So a demo is
 also something to play over, a MIDI file most of all.
 
+Beside "name" and "steps" a demo may say what kind of thing it is, in
+"what" ("MIDI file"): the panel then shows that in place of "Demo".
+
 This is the logic only, with no window in it.
 """
 import json
@@ -111,7 +114,10 @@ def check(demo):
         if kind == "note" and not 0 <= int(values[0]) <= 127:
             raise DemoError(f"{where} is not a MIDI note: {values[0]!r}")
         steps.append([kind] + values)
-    return {"name": name if isinstance(name, str) and name else "A demo", "steps": steps}
+    checked = {"name": name if isinstance(name, str) and name else "A demo", "steps": steps}
+    if isinstance(demo.get("what"), str) and demo["what"]:
+        checked["what"] = demo["what"]
+    return checked
 
 
 def is_demo_file(path):
@@ -141,11 +147,42 @@ def load(path):
         raise DemoError(f"could not read {path}: {exc}") from exc
 
 
+# What a MIDI file is told at its start, and what it is left saying. The
+# first two are always said; each of the others only of a file it is true
+# of ({most} is the most notes the file has sounding at once). A caption
+# stays up for FILE_SAY_SECONDS, then the next one comes.
+FILE_SAY_SECONDS = 6.0
+FILE_SAYS = {
+    "start": "This file plays on the six strings, with the sound you have chosen.",
+    "crowded": "It has up to {most} notes at once. Six strings play the newest six.",
+    "folded": "Its notes too low or too high for the strings are moved by octaves.",
+    "drums": "Its drum part plays as notes: there are no drums here yet.",
+    "left out": "Pitch bends, the pedal and its instruments are left out.",
+    "along": "Play along: your mouse and keys work as ever. Stop, on the right, ends it.",
+}
+
+
+def file_says(most=0, folded=False, drums=False, left_out=False):
+    """The captions for a MIDI file, in order: what is true of it."""
+    says = [FILE_SAYS["start"]]
+    if most > 6:
+        says.append(FILE_SAYS["crowded"].format(most=most))
+    if folded:
+        says.append(FILE_SAYS["folded"])
+    if drums:
+        says.append(FILE_SAYS["drums"])
+    if left_out:
+        says.append(FILE_SAYS["left out"])
+    return says + [FILE_SAYS["along"]]
+
+
 def from_midi(path, name=None):
     """A demo that plays a MIDI file: every note in it, at its time and
     strength, on whichever string is free (see midi_notes.MidiNotes). All
     its steps are notes, not moves: it plays the piece, it does not teach
-    how to play it. Needs the `mido` package, as MIDI in does."""
+    how to play it. Its captions say what the file loses on six strings
+    (see file_says). Needs the `mido` package, as MIDI in does."""
+    from .midi_notes import in_range
     try:
         import mido
     except Exception as exc:            # not installed, or no backend
@@ -158,11 +195,15 @@ def from_midi(path, name=None):
         raise DemoError(f"could not read {path} as a MIDI file: {exc}") from exc
     now, last, down, steps = 0.0, 0.0, {}, []
     notes = []                          # (start, note, strength, seconds)
+    drums = left_out = False
     for msg in messages:
         now += float(getattr(msg, "time", 0.0) or 0.0)
         kind = getattr(msg, "type", "")
         key = (getattr(msg, "channel", 0), getattr(msg, "note", None))
+        if kind == "pitchwheel" or (kind == "control_change" and msg.control == 64):
+            left_out = True
         if kind == "note_on" and msg.velocity > 0:
+            drums = drums or getattr(msg, "channel", 0) == 9      # the drum channel
             down.setdefault(key, []).append((now, msg.velocity))
         elif kind in ("note_off", "note_on") and down.get(key):
             start, velocity = down[key].pop(0)
@@ -173,14 +214,31 @@ def from_midi(path, name=None):
     if not notes:
         raise DemoError(f"{path} has no notes in it")
     notes.sort()
-    for start, note, strength, seconds in notes:
-        if start > last:
-            steps.append(["wait", round(start - last, 4)])
-            last = start
-        steps.append(["note", note, round(strength, 3), round(seconds, 4)])
-    steps.append(["wait", round(max(0.0, max(s + d for s, _, _, d in notes) - last), 4)])
+    end = max(start + seconds for start, _, _, seconds in notes)
+    # The most notes sounding at once: ends before starts where they meet.
+    edges = sorted([(start, 1) for start, _, _, _ in notes]
+                   + [(start + seconds, -1) for start, _, _, seconds in notes],
+                   key=lambda edge: (edge[0], edge[1]))
+    most = sounding = 0
+    for _, change in edges:
+        sounding += change
+        most = max(most, sounding)
+    says = file_says(most=most, folded=any(in_range(note) != note for _, note, _, _ in notes),
+                     drums=drums, left_out=left_out)
+    # Captions and notes in one list, in time. A caption that would come
+    # after the last note has ended is not said.
+    timeline = [(at * FILE_SAY_SECONDS, 0, ["say", text]) for at, text in enumerate(says)
+                if at == 0 or at * FILE_SAY_SECONDS < end]
+    timeline += [(start, 1, ["note", note, round(strength, 3), round(seconds, 4)])
+                 for start, note, strength, seconds in notes]
+    for at, _, step in sorted(timeline, key=lambda item: (item[0], item[1])):
+        if at > last:
+            steps.append(["wait", round(at - last, 4)])
+            last = at
+        steps.append(step)
+    steps.append(["wait", round(max(0.0, end - last), 4)])
     title = name or os.path.basename(str(path))
-    return check({"name": title, "steps": [["say", f"Playing {title}."]] + steps})
+    return check({"name": title, "what": "MIDI file", "steps": steps})
 
 
 def read_seconds(text):
@@ -222,6 +280,7 @@ class DemoPlayer:
         demo is stopped."""
         demo = check(demo)
         self.name = demo["name"]
+        self.what = demo.get("what", "Demo")
         self.stage = stage
         self.n = int(n_strings)
         self.on_done = on_done
@@ -287,7 +346,7 @@ class DemoPlayer:
 
     # -- what the panel draws -----------------------------------------------
     def title(self):
-        return f"Demo · {self.name}"
+        return f"{self.what} · {self.name}"
 
     def caption(self, keys, hover=True, strumming=True, muted=False):
         """The words on screen now. `keys(prefix)` gives the keys bound to
@@ -390,57 +449,11 @@ def _filled(text, keys):
         return text
 
 
-# The demo the app comes with: a short tour of making a sound. Its words are
-# meant for someone who has never seen the app and may not play anything.
-#
-# It begins by putting the app in the mode its words are about, where the
-# mouse strums. It plays on whichever synth is in use: switching synth would throw away
-# the undo steps of the player's envelope edits, as switching always does,
-# and a demo is not to cost them anything. So the one sentence that is only
-# true of the Modulo Koto (a hard strum snarls) is there only when that is
-# the synth: see tour().
-SNARLS = " A hard strum makes this synth snarl."
-TOUR = {
-    "name": "A short tour",
-    "steps": [
-        ["mode", "MOUSE_STRUM"],
-        ["say", "A demo: the app plays by itself. Play along if you like. Stop, on the right, ends it."],
-        ["wait", 6.0],
-        ["say", "Moving across the strings plays them."],
-        ["sweep", -0.5, 5.5, 1.2, 0.3], ["wait", 1.4],
-        ["sweep", 5.5, -0.5, 1.0, 0.3], ["wait", 1.6],
-        ["say", "Move slowly and it is soft."],
-        ["sweep", -0.5, 5.5, 2.0, 0.25], ["wait", 1.6],
-        ["say", "Move fast and it is loud."],
-        ["sweep", 5.5, -0.5, 0.22, 0.95], ["wait", 4.2],
-        ["say", "A click plays one string."],
-        ["click", 2], ["wait", 0.8], ["click", 3], ["wait", 0.8], ["click", 1], ["wait", 1.4],
-        ["say", "So do the number keys: {pick_}."],
-        ["key", "pick_1", 0.2], ["wait", 0.4], ["key", "pick_3", 0.2], ["wait", 0.4],
-        ["key", "pick_5", 0.2], ["wait", 0.4], ["key", "pick_6", 0.2], ["wait", 1.6],
-        ["say", "A chord key changes the notes of all six strings. It is silent until you play."],
-        ["wait", 1.6],
-        ["key", "root_4", 0.5], ["wait", 1.0],
-        ["sweep", -0.5, 5.5, 0.9, 0.35], ["wait", 1.6],
-        ["key", "root_5", 0.5], ["wait", 0.7],
-        ["sweep", -0.5, 5.5, 0.9, 0.35], ["wait", 1.6],
-        ["key", "root_1", 0.5], ["wait", 0.7],
-        ["sweep", -0.5, 5.5, 1.1, 0.35], ["wait", 2.4],
-        ["say", "{choke} stops the strings."],
-        ["wait", 1.4],
-        ["key", "choke", 0.3], ["wait", 1.6],
-        ["say", "Now you. Settings, Help has this demo and the first steps."],
-        ["wait", 3.4],
-    ],
-}
+# The demo the app comes with is in tours.py, a file of nothing but lists:
+# that is where its words and its timing are changed.
+from .tours import TOUR  # noqa: E402
 
 
-def tour(snarls=False):
-    """The tour, for a synth that snarls when strummed hard or one that
-    does not."""
-    steps = [list(step) for step in TOUR["steps"]]
-    if snarls:
-        for step in steps:
-            if step[0] == "say" and step[1] == "Move fast and it is loud.":
-                step[1] += SNARLS
-    return {"name": TOUR["name"], "steps": steps}
+def tour():
+    """The tour the app comes with, as a list of its own to play."""
+    return {"name": TOUR["name"], "steps": [list(step) for step in TOUR["steps"]]}

@@ -2217,22 +2217,65 @@ def test_a_demo_is_a_list_played_on_a_clock():
     assert over == [True] and len(stage.calls) == done and 0 < done < 6
     assert player.name == "A demo"
 
-    # The tour the app comes with: every caption stays up long enough to
-    # read, it is under a minute, it never switches synth (that would cost
-    # the player their envelope undo steps), and it says the koto's sentence
-    # only for the koto.
-    for snarls in (False, True):
-        tour = demo.check(demo.tour(snarls=snarls))
-        assert tour["steps"][0] == ["mode", "MOUSE_STRUM"], "its words are about that mode"
-        for text, seconds in demo.captions(tour):
-            assert seconds >= demo.read_seconds(text), (text, seconds, demo.read_seconds(text))
-        assert not any(step[0] in ("synth", "note") for step in tour["steps"])
-        said = " ".join(step[1] for step in tour["steps"] if step[0] == "say")
-        assert ("snarl" in said) is snarls
-        assert 20 < DemoPlayer(tour, Stage(), 6).seconds < 60
+    # The tour the app comes with. It is plain lists in a file of its own,
+    # checked like a list from anywhere. Its words are about the mode and
+    # the sound the app opens in, so it puts the app there first (both are
+    # put back afterwards, and borrowing the synth costs the player no undo
+    # steps: see test_playback_keeps_what_is_the_players).
+    from synthet import tours
+    from synthet.keymap import KeyMap
+    tour = demo.check(demo.tour())
+    assert tour["steps"][:2] == [["mode", "MOUSE_STRUM"], ["synth", "modulokoto"]]
+    assert demo.tour()["steps"] is not tours.TOUR["steps"] and demo.TOUR is tours.TOUR
+    # Every caption stays up long enough to read, and is short enough for
+    # the band (in characters: see the window test).
+    def keys(prefix):
+        return " ".join(KeyMap().keys(prefix))
+    for text, seconds in demo.captions(tour):
+        assert seconds >= demo.read_seconds(text), (text, seconds, demo.read_seconds(text))
+        shown = demo._filled(text, keys)
+        assert len(shown) <= 90 and "{" not in shown, shown
+    # Moves only, no bare notes: everything it does, a hand can do after it.
+    assert not any(step[0] == "note" for step in tour["steps"])
+    # It snarls once, on purpose: one strum is hard enough to start a snarl
+    # on the koto, and its chords and its phrase are all strummed under that.
+    from synthet.modulokoto import ModuloKotoSynth
+    hard = [step for step in tour["steps"]
+            if step[0] == "sweep" and step[4] >= ModuloKotoSynth.SNARL_FROM]
+    assert len(hard) == 1 and tours.SOFT < ModuloKotoSynth.SNARL_FROM, hard
+    touring = DemoPlayer(tour, Stage(), 6)
+    assert 30 < touring.seconds <= 75
+    # It opens on a sound: a string is plucked within two seconds, with the
+    # caption that names what is happening already up.
+    plucks = [event[0] for event in touring._events if event[2] == "pluck"]
+    assert plucks[0] <= 2.0 and touring._says[0][0] <= plucks[0]
+    # It ends on a phrase, in time: the three chords it has shown, a bar of
+    # four beats each, a strum on the first beat and single strings on the
+    # other three; then the first chord again to finish. The last caption
+    # hands over to the player.
+    chords = [(event[0], event[3][0]) for event in touring._events
+              if event[2] == "key_down" and event[3][0].startswith("root_")]
+    phrase = chords[-5:]
+    assert [name for _, name in phrase] == ["root_1", "root_4", "root_5", "root_1", "root_1"]
+    bar = 4 * tours.BEAT
+    assert all(abs((later[0] - earlier[0]) - bar) < 1e-6
+               for earlier, later in zip(phrase, phrase[1:]))
+    assert [name for _, name in chords[:3]] == ["root_1", "root_4", "root_5"], \
+        "the phrase uses a chord the tour has not shown"
+    start = phrase[0][0]
+    picks = [event[0] - start for event in touring._events
+             if event[2] == "key_down" and event[3][0].startswith("pick_") and event[0] >= start]
+    assert len(picks) == 12
+    assert all(abs(at / tours.BEAT - round(at / tours.BEAT)) < 1e-6 for at in picks), \
+        "a single string in the phrase is off the beat"
+    assert touring._says[-1][0] > phrase[-1][0] and "{root_1}" in touring._says[-1][1]
+    # The same list is kept as a file, to play with Load… and to compare.
+    here = os.path.dirname(os.path.abspath(__file__))
+    with open(os.path.join(here, "..", "examples", "demos", "tour-claude.json"),
+              encoding="utf-8") as f:
+        assert demo.check(json.load(f)) == tour, "examples/demos/tour-claude.json is out of date"
     assert demo.read_seconds("One two.") == demo.READ_SECONDS
     assert demo.read_seconds("w " * 20) == 20 * demo.READ_SECONDS_A_WORD
-    assert demo.tour()["steps"] is not demo.TOUR["steps"]
 
     # Anything may be in a file.
     for bad in (None, 5, [], {}, {"steps": 5}, {"steps": [5]}, {"steps": [[]]},
@@ -2305,7 +2348,13 @@ def test_a_demo_is_a_list_played_on_a_clock():
         track.append(mido.MetaMessage("end_of_track", time=480))                 # the end, at 2.0
         song.save(midi_path)
         made = demo.load(midi_path)
-        assert made["name"] == "song.mid" and made["steps"][0] == ["say", "Playing song.mid."]
+        # It is named as a file, and its first words say where it plays. Of
+        # this small file nothing else is true (four notes at most, all in
+        # range, no drums, no bends), and it is over before a second caption
+        # would come.
+        assert made["name"] == "song.mid" and made["what"] == "MIDI file"
+        assert made["steps"][0] == ["say", demo.FILE_SAYS["start"]]
+        assert [step for step in made["steps"] if step[0] == "say"] == [made["steps"][0]]
         notes = [step for step in made["steps"] if step[0] == "note"]
         assert [n[1] for n in notes] == [60, 64, 67, 72]
         assert [n[2] for n in notes] == [round(v / 127, 3) for v in (100, 50, 127, 80)]
@@ -2317,6 +2366,49 @@ def test_a_demo_is_a_list_played_on_a_clock():
         assert all(abs(t - want) < 0.02 for (_, t), want in zip(ons, (0.0, 0.0, 1.0, 1.5))), ons
         assert sum(c[0] == "note_off" for c in calls) == 4, "a note was left sounding"
         assert abs(player.seconds - (2.0 + demo.TAIL_SECONDS)) < 0.01
+        # The panel is told what it is and how far along: a file, not "Demo".
+        assert DemoPlayer(made, None).title() == "MIDI file \u00b7 song.mid"
+        assert DemoPlayer({"name": "Mine", "steps": [["wait", 1.0]]}, None).title() \
+            == "Demo \u00b7 Mine"
+        gone, in_all = player.progress()
+        assert gone == in_all == player.seconds, "run out, it is all the way along"
+        fresh = DemoPlayer(made, None)
+        assert fresh.progress() == (0.0, fresh.seconds)
+
+        # A file that loses something on six strings says what, in order,
+        # one caption every FILE_SAY_SECONDS, and ends on the invitation to
+        # play along: eight notes at once, one far too low, a drum part, a
+        # pitch bend. Every word of it is a plain value in FILE_SAYS.
+        big = mido.MidiFile(ticks_per_beat=480)
+        track = mido.MidiTrack()
+        big.tracks.append(track)
+        track.append(mido.MetaMessage("set_tempo", tempo=500000, time=0))
+        for note in (12, 50, 52, 55, 57, 59, 62, 64):
+            track.append(mido.Message("note_on", note=note, velocity=90, time=0))
+        track.append(mido.Message("note_on", channel=9, note=36, velocity=90, time=0))
+        track.append(mido.Message("pitchwheel", pitch=2000, time=0))
+        track.append(mido.Message("note_off", note=12, velocity=0, time=480 * 80))   # 40 s on
+        for note in (50, 52, 55, 57, 59, 62, 64):
+            track.append(mido.Message("note_off", note=note, velocity=0, time=0))
+        track.append(mido.Message("note_off", channel=9, note=36, velocity=0, time=0))
+        big.save(midi_path)
+        made = demo.load(midi_path)
+        said, at = [], 0.0
+        for step in made["steps"]:
+            if step[0] == "wait":
+                at += step[1]
+            elif step[0] == "say":
+                said.append((round(at, 3), step[1]))
+        says = demo.FILE_SAYS
+        assert [text for _, text in said] == [
+            says["start"], says["crowded"].format(most=9), says["folded"], says["drums"],
+            says["left out"], says["along"]], said
+        assert [time for time, _ in said] == [n * demo.FILE_SAY_SECONDS for n in range(6)]
+        assert all(len(text) <= 90 for _, text in said)
+        assert demo.file_says() == [says["start"], says["along"]]
+        assert demo.file_says(most=6) == demo.file_says(most=0), "six at once is not too many"
+        # Notes that meet end to end are not counted as sounding together.
+        assert "9 notes" in said[1][1]
         empty = mido.MidiFile()
         empty.tracks.append(mido.MidiTrack())
         empty.save(midi_path)
