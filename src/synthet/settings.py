@@ -19,7 +19,7 @@ REPORT_URL = REPO_URL + "/issues"
 class SettingsDialog(QtWidgets.QDialog):
     def __init__(self, router, parent=None, on_controls=None, surface=None,
                  envelope=None, on_change=None, midi=None, on_first_steps=None,
-                 details=None, open_url=None):
+                 details=None, open_url=None, on_demo=None, on_demo_file=None):
         """`on_controls`, if given, is called by a "Controls…" button: the
         app passes what opens the list of controls. `surface` and `envelope`
         are the two panels whose on-screen text can be switched off here;
@@ -28,7 +28,9 @@ class SettingsDialog(QtWidgets.QDialog):
         notes of a MIDI keyboard do (the app saves that choice itself).
 
         For the Help tab: `on_first_steps` starts the first steps again (the
-        window closes, since they happen on the strings); `details` returns
+        window closes, since they happen on the strings); `on_demo` plays
+        the demo the app comes with and `on_demo_file` asks for a file to
+        play as one (the window closes for those too); `details` returns
         a line about this copy of the app and its sound, for a report;
         `open_url` opens a web page (the browser, unless a test says
         otherwise)."""
@@ -37,6 +39,7 @@ class SettingsDialog(QtWidgets.QDialog):
         self._details = details
         self._open_url = open_url or QtGui.QDesktopServices.openUrl
         self._on_first_steps = on_first_steps
+        self._on_demo, self._on_demo_file = on_demo, on_demo_file
         self.setWindowTitle("synthet-adc · Settings")
         self.setMinimumWidth(400)
 
@@ -128,6 +131,27 @@ class SettingsDialog(QtWidgets.QDialog):
                 "stop.\nThis window closes, since they happen on the strings.")
             self.btnFirstSteps.clicked.connect(self._first_steps)
             form.addRow("First steps", self.btnFirstSteps)
+        self.btnDemo = self.btnDemoFile = None
+        if on_demo is not None:
+            demos = QtWidgets.QHBoxLayout()
+            self.btnDemo = QtWidgets.QPushButton("Play the demo")
+            self.btnDemo.setToolTip(
+                "The app plays by itself for under a minute, to show how the strings,\n"
+                "the number keys and the chord keys work. A click or any key stops it.\n"
+                "This window closes, since it happens on the strings.")
+            self.btnDemo.clicked.connect(self._demo)
+            demos.addWidget(self.btnDemo)
+            if on_demo_file is not None:
+                self.btnDemoFile = QtWidgets.QPushButton("Play a file…")
+                self.btnDemoFile.setToolTip(
+                    "Play a MIDI file (.mid) on the strings, or a demo saved as a list\n"
+                    "of steps (.json). A MIDI file is played, note for note, on whichever\n"
+                    "strings are free: you hear the piece, but it is not shown how to\n"
+                    "play it with the chord keys.")
+                self.btnDemoFile.clicked.connect(self._demo_file)
+                demos.addWidget(self.btnDemoFile)
+            demos.addStretch(1)
+            form.addRow("Demo", demos)
         self.btnControls = None
         if on_controls is not None:
             self.btnControls = QtWidgets.QPushButton("All controls…")
@@ -182,6 +206,14 @@ class SettingsDialog(QtWidgets.QDialog):
     def _first_steps(self):
         self.accept()
         self._on_first_steps()
+
+    def _demo(self):
+        self.accept()
+        self._on_demo()
+
+    def _demo_file(self):
+        self.accept()
+        self._on_demo_file()
 
     def _report(self):
         self._open_url(QtCore.QUrl(REPORT_URL))

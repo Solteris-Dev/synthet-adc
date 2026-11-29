@@ -30,7 +30,7 @@ Three pillars:
 synthet-adc's code is **substantially AI-generated** — mostly-to-entirely, by design and
 out in the open; we'd rather say so than pretend otherwise. The author mostly worked with Claude models/GPT-5.6/Gemini/Cursor models.
 We stand behind it and test
-what matters (93 headless tests, bit-exact DSP equivalence checks, a human in the loop),
+what matters (95 headless tests, bit-exact DSP equivalence checks, a human in the loop),
 and we treat AI-written code as first-class — but it is provided **as-is, with no
 guarantees** (see [`LICENSE`](LICENSE) and [`SECURITY.md`](SECURITY.md)). Run it at your
 own risk, and if something's off, [open an issue](../../issues/new/choose). 
@@ -144,8 +144,8 @@ need nothing extra.
 
 ```bash
 python examples/render_demo.py        # renders a ~30 s audio tour to a WAV
-python tests/test_core.py             # 79 headless self-tests (no pytest needed)
-python tests/test_gui.py              # 14 more: the whole window, built off-screen
+python tests/test_core.py             # 80 headless self-tests (no pytest needed)
+python tests/test_gui.py              # 15 more: the whole window, built off-screen
 ```
 
 `render_demo.py` needs no audio device or GUI — handy for a headless box or a
@@ -238,6 +238,24 @@ chord key and strum, stop the strings. A dot shows where the hand goes.
 does not come back by itself; **Settings → Help → Show the first steps again**
 brings it back. If the sound is muted on the way, the caption says so and how
 to undo it.
+
+## The demo
+
+**Settings → Help → Play the demo** makes the app play by itself for under a
+minute: it sweeps, clicks, presses number keys and chord keys, and says what
+it is doing in a caption. A dot shows where the hand would be, and the keys
+it presses show as key caps. It never moves the real mouse or types real
+keys: it goes through the app's own handlers. While it plays the real mouse
+is left alone; **a click, any key or the mute stops it**, and when it ends the
+mode, the synth, the chord and the readout are back as they were.
+
+**Play a file…**, beside it, plays a **MIDI file** (`.mid`) on the strings, or
+a demo saved as a list of steps (`.json`). A MIDI file is played note for
+note on whichever strings are free, six at a time: you hear the piece and see
+the strings light, but it does not show how to play it with the chord keys.
+`examples/demo_from_midi.py song.mid` writes the list out as JSON, to add
+captions to or cut down. The steps a list may hold are at the top of
+`src/synthet/demo.py`. MIDI files need the `midi` extra (the download has it).
 
 ## Ask 1 — the input matrix
 
@@ -344,7 +362,7 @@ scale. It opens at 100%, and the app remembers where you leave it.
 keyboard's notes do. **On screen**: which lines of text are shown on the
 panels (mode and pitch readout, how-to-play line, envelope help line), and
 whether the snarl's flicker is the stronger one. **Help**: the first steps
-again, the list of every control, *Report a problem* (it opens the project's
+again, the demo (and a file to play as one), the list of every control, *Report a problem* (it opens the project's
 issues page; *Copy details* puts one line about your copy of the app and its
 sound on the clipboard to paste there), and the About box. The strum and bend
 preferences are saved with the session, as are the tuning and what the chord
@@ -449,13 +467,15 @@ out of audio this run, and names the sound system in use and its delay.
 | `src/synthet/fx_panel.py` | the FX panel |
 | `src/synthet/settings.py` / `tuning.py` / `about.py` | Settings (in tabs, with Help); the open-tuning editor; the About box |
 | `src/synthet/firststeps.py` | the first steps a newcomer is walked through (the logic; the strings panel draws it) |
+| `src/synthet/demo.py` | the demo: a list of steps and the player that carries it out; a MIDI file as a demo |
 | `src/synthet/branding.py` | the logo, as the windows' icon |
 | `src/synthet/midi_io.py` / `midi_notes.py` / `storage.py` | optional MIDI in; which string a MIDI note plays; JSON sessions, checked when loaded |
 | `packaging/windows/` | the Windows download: PyInstaller spec, a launcher with a self-test, the Inno Setup installer |
 | `run.py` · `requirements.txt` · `pyproject.toml` | launch from source · deps · package/install config |
-| `tests/` | 93 headless tests, incl. **bit-exact** equivalence of both banks' chunk-vectorised loops against naive per-sample references, and the effects' block versions against per-sample ones |
+| `tests/` | 95 headless tests, incl. **bit-exact** equivalence of both banks' chunk-vectorised loops against naive per-sample references, and the effects' block versions against per-sample ones |
 | `examples/render_demo.py` | offline audio tour, no device needed |
 | `examples/defaults_from_session.py` | turns a saved session into built-in defaults for the synths |
+| `examples/demo_from_midi.py` | turns a MIDI file into a demo, as a list to edit |
 
 ## Engineering notes
 

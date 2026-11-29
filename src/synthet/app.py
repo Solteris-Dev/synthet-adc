@@ -29,6 +29,8 @@ from . import branding
 from .midi_io import MidiIn
 from .midi_notes import MidiNotes
 from .firststeps import FirstSteps
+from . import demo as demos
+from .demo import DemoError, DemoPlayer
 from .synth import note_name
 from . import storage
 
@@ -103,6 +105,49 @@ VIEW_KEYS = (("view/readout", "surface", "show_readout"),
              ("view/envelope_help", "envelope", "show_help"))
 
 
+class _Note:
+    """As much of a MIDI message as midi_notes.MidiNotes reads."""
+    def __init__(self, kind, note, velocity=0):
+        self.type, self.note, self.velocity = kind, int(note), int(velocity)
+
+
+class _DemoStage:
+    """What a demo's list is carried out on (see demo.py): this window,
+    through the calls its own mouse and keys end in. Nothing here moves the
+    real mouse or fakes a real key."""
+
+    def __init__(self, win, notes):
+        self.win, self.notes = win, notes
+
+    def pluck(self, string, strength):
+        # As a sweep of the mouse plucks, with the strength the list gives
+        # (a real sweep's comes from its speed and the window's size).
+        self.win.router._fire_strum(int(string), float(strength))
+
+    def click(self, string):
+        router = self.win.router
+        router.pointer_pressed("mouse", router.string_y(int(string)))
+        router.pointer_released("mouse")
+
+    def key_down(self, control):
+        if control in self.win.router.keymap.to_dict():
+            self.win.router.do(control)
+
+    def key_up(self, control):
+        if control == "snarl":
+            self.win.router.release_held()
+
+    def set_synth(self, name):
+        if name in self.win.engine.SYNTHS:
+            self.win._as_the_demo(self.win._pick_synth, name)
+
+    def note_on(self, note, strength):
+        self.notes.handle(_Note("note_on", note, max(1, min(127, round(strength * 127)))))
+
+    def note_off(self, note):
+        self.notes.handle(_Note("note_off", note))
+
+
 class Main(QtWidgets.QMainWindow):
     # MIDI arrives on its own thread. Emitting this from there hands the
     # message to the GUI thread, where _on_midi may touch the widgets.
@@ -149,6 +194,13 @@ class Main(QtWidgets.QMainWindow):
         self.controls.settingsRequested.connect(self._on_settings)
         self.controls.tuningRequested.connect(self._on_tuning)
         self.fx_panel = None
+        # A demo that is playing, if one is (see start_demo), with what it
+        # found when it began, to be put back when it ends.
+        self._demo = None
+        self._demo_saved = None
+        self._demo_notes = None
+        self._demo_keep = ()
+        self._demo_acting = False
         self.controls.saveRequested.connect(self._on_save)
         self.controls.loadRequested.connect(self._on_load)
 
@@ -354,6 +406,11 @@ class Main(QtWidgets.QMainWindow):
 
     # -- mode sync --------------------------------------------------------
     def _on_mode_change(self, mode: Mode):
+        if self._demo is not None and not self._demo_acting:
+            # The player chose a mode while a demo was on: the demo ends,
+            # and their mode is the one that stays.
+            self._demo_keep = ("mode",)
+            self._demo.skip()
         self.controls.set_mode_display(mode)
 
     def _show_synth_options(self):
@@ -364,6 +421,9 @@ class Main(QtWidgets.QMainWindow):
         self.controls.set_warble_available(self.engine.has_warble())
 
     def _on_synth(self, name: str):
+        if self._demo is not None and not self._demo_acting:
+            self._demo_keep = ("synth",)        # as for a mode chosen during a demo
+            self._demo.skip()
         if name == self.engine.synth_name:
             return                             # its button was clicked again: nothing to do
         if self.engine.set_synth(name):
@@ -385,7 +445,8 @@ class Main(QtWidgets.QMainWindow):
                        surface=self.surface, envelope=self.envelope,
                        on_change=self._save_view, midi=self,
                        on_first_steps=self.start_first_steps,
-                       details=self.report_details).exec()
+                       details=self.report_details, on_demo=self.start_demo,
+                       on_demo_file=self.play_demo_file).exec()
 
     # -- the first steps, and Help ------------------------------------------
     def _flag(self, key, default):
@@ -414,6 +475,101 @@ class Main(QtWidgets.QMainWindow):
 
     def _first_steps_over(self, skipped):
         self.surface.guide = None
+        self.surface.update()
+
+    # -- demos: the app plays itself ----------------------------------------
+    def _as_the_demo(self, do, *args):
+        """Do something as the demo, so that it is not taken for the player
+        doing it (which would end the demo)."""
+        self._demo_acting = True
+        try:
+            return do(*args)
+        finally:
+            self._demo_acting = False
+
+    def _pick_synth(self, name):
+        self.controls.set_synth_display(name)
+        self._on_synth(name)
+
+    def start_demo(self, steps=None):
+        """Play a demo on the strings panel (see demo.py): the tour the app
+        comes with, or `steps`, a demo from a file. True if it started.
+
+        It plays in MOUSE_STRUM and with the sound on, and when it ends,
+        or is stopped by a click, a key or the mute, the mode, the synth,
+        the chord and what the readout said are put back as they were.
+        Nothing remembered between runs is touched, and neither are the
+        envelopes."""
+        if not isinstance(steps, dict):         # a button's "checked", or nothing
+            steps = demos.tour(snarls=self.engine.synth_name == "modulokoto")
+        self.stop_demo()
+        notes = MidiNotes(self.engine, N_STRINGS, on_note=self._show_midi_note)
+        try:
+            player = DemoPlayer(steps, _DemoStage(self, notes), N_STRINGS,
+                                on_done=self._demo_over)
+        except DemoError as exc:
+            self._warn("This demo cannot be played", str(exc))
+            return False
+        self._demo_saved = {"synth": self.engine.synth_name, "mode": self.router.mode,
+                            "root": self.router._chord_root, "quality": self.router.quality,
+                            "label": self.surface._pitch_label}
+        self._demo_notes, self._demo_keep = notes, ()
+        if self.engine.muted:
+            self.controls.btnMute.setChecked(False)
+        self._as_the_demo(self.router.set_mode, Mode.MOUSE_STRUM)
+        self._demo = player
+        self.surface.guide = player
+        self.surface.setFocus()
+        self.surface.update()
+        return True
+
+    def play_demo_file(self, path=None):
+        """Ask for a file and play it as a demo: a MIDI file, or a list of
+        steps saved as JSON. True if it started."""
+        if not isinstance(path, str):
+            path, _ = QtWidgets.QFileDialog.getOpenFileName(
+                self, "Play a MIDI file or a demo", "",
+                "MIDI files and demos (*.mid *.midi *.json)")
+        if not path:
+            return False
+        try:
+            steps = demos.load(path)
+        except DemoError as exc:
+            self._warn("This file cannot be played", str(exc))
+            return False
+        return self.start_demo(steps)
+
+    def stop_demo(self):
+        if self._demo is not None:
+            self._demo.skip()
+
+    def _demo_over(self, stopped):
+        """The demo has run out or been stopped: quiet, and everything it
+        changed back as it was (but for what the player has just chosen
+        themselves, see _on_mode_change)."""
+        saved, keep = self._demo_saved, self._demo_keep
+        self._demo, self._demo_saved, self._demo_keep = None, None, ()
+        self.surface.guide = None
+        self._demo_notes.release_all()
+        self._demo_notes = None
+        self.router.release_held()
+        self.engine.damp_all()
+        self._demo_acting = True
+        try:
+            if "synth" not in keep and saved["synth"] != self.engine.synth_name:
+                self._pick_synth(saved["synth"])
+            if "mode" not in keep and self.router.mode is not saved["mode"]:
+                self.router.set_mode(saved["mode"])
+            self.router.quality = saved["quality"]
+            if saved["root"] is None:
+                self.router._chord_root = None
+                self.engine.set_bend(0.0)
+                self.engine.open_strings()
+            else:
+                self.router._fret(saved["root"])
+            self.surface._on_pitch(saved["label"])
+        finally:
+            self._demo_acting = False
         self.surface.update()
 
     def report_details(self):
@@ -505,6 +661,8 @@ class Main(QtWidgets.QMainWindow):
     def _on_mute(self, on: bool):
         """Emergency kill switch: silence output and choke every ringing string
         so nothing blares back when unmuted."""
+        if on:
+            self.stop_demo()               # a demo nobody can hear is over
         self.engine.set_mute(on)           # muting kills what is ringing, see there
         self.controls.status.setText("MUTED — press Esc, Space or Mute to resume" if on else "")
 

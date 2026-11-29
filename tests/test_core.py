@@ -2031,6 +2031,209 @@ def test_the_first_steps_follow_what_the_player_does():
     r.key_pressed("1"); r.pointer_pressed("mouse", r.string_y(0))
 
 
+def test_a_demo_is_a_list_played_on_a_clock():
+    """The app can play itself: a demo is a list of steps (say, wait, sweep,
+    click, key, synth, note) that a player carries out on a clock, telling a
+    stage what to do and the strings panel what to draw. Everything about
+    its sound is in the list, counted from its start, so it is the same
+    whatever the frame rate. A caption stays up long enough to be read. A
+    file may hold anything, and a MIDI file becomes a demo of notes."""
+    import json
+    import os
+    import tempfile
+    from synthet import demo
+    from synthet.demo import DemoError, DemoPlayer
+
+    class Stage:
+        def __init__(self): self.calls = []
+        def __getattr__(self, name):
+            return lambda *values: self.calls.append((name,) + values)
+
+    def play(steps, frame=1 / 60, start=500.0, stop_at=None):
+        """Run a demo to its end on a clock that ticks every `frame`."""
+        stage, over = Stage(), []
+        player = DemoPlayer({"name": "t", "steps": steps}, stage, 6, on_done=over.append)
+        times, now = [], start
+        player.tick(now)
+        times += [0.0] * len(stage.calls)                # what happens at its very start
+        while not player.done:
+            before = len(stage.calls)
+            now += frame
+            player.tick(now)
+            times += [round(now - start, 6)] * (len(stage.calls) - before)
+            if stop_at is not None and now - start >= stop_at:
+                player.skip()
+            assert now - start < 600, "the demo never ended"
+        return stage.calls, times, over, player
+
+    # A sweep down plucks each string as the hand reaches it, at the
+    # strength given; a sweep up, from the bottom string first.
+    calls, times, over, player = play([["sweep", -0.5, 5.5, 1.2, 0.3], ["wait", 0.5],
+                                       ["sweep", 5.5, -0.5, 0.6, 0.9]])
+    assert calls == [("pluck", s, 0.3) for s in range(6)] + \
+        [("pluck", s, 0.9) for s in reversed(range(6))], calls
+    assert over == [False] and abs(player.seconds - (1.2 + 0.5 + 0.6 + demo.TAIL_SECONDS)) < 1e-9
+    for string, when in enumerate(times[:6]):
+        assert abs(when - 1.2 * (string + 0.5) / 6.0) <= 1 / 60 + 1e-6, (string, when)
+    # The same list at a slower and at a ragged frame rate: the same things
+    # in the same order, each within a frame of the same time.
+    slow_calls, slow_times, _, _ = play([["sweep", -0.5, 5.5, 1.2, 0.3], ["wait", 0.5],
+                                         ["sweep", 5.5, -0.5, 0.6, 0.9]], frame=0.11)
+    assert slow_calls == calls
+    assert all(abs(a - b) <= 0.11 + 1e-6 for a, b in zip(times, slow_times))
+    # A sweep that stops short plucks only what it crosses; one that starts
+    # on a string does not pluck that string again.
+    assert [c[1] for c in play([["sweep", 0, 2.5, 0.3, 0.5]])[0]] == [1, 2]
+    assert [c[1] for c in play([["sweep", 4, 1.5, 0.3, 0.5]])[0]] == [3, 2]
+
+    # Clicks, keys, a synth and notes happen at once and the list goes on,
+    # so "wait" is what spaces them; a key and a note come up by themselves.
+    calls, times, _, player = play([
+        ["synth", "strings"], ["click", 2], ["wait", 0.5],
+        ["key", "root_4", 0.4], ["wait", 0.1], ["key", "snarl", 1.0], ["wait", 2.0],
+        ["note", 60, 0.5, 0.3], ["note", 64, 0.5, 1.0], ["note", 67, 0.5, 0.3], ["wait", 2.0]])
+    assert calls == [("set_synth", "strings"), ("click", 2),
+                     ("key_down", "root_4"), ("key_down", "snarl"), ("key_up", "root_4"),
+                     ("key_up", "snarl"),
+                     ("note_on", 60, 0.5), ("note_on", 64, 0.5), ("note_on", 67, 0.5),
+                     ("note_off", 60), ("note_off", 67), ("note_off", 64)], calls
+    assert abs(times[2] - 0.5) < 0.02 and abs(times[5] - 1.6) < 0.02 and abs(times[-1] - 3.6) < 0.02
+
+    # What the panel draws: the caption with the keys filled in, the dot
+    # where the hand is, the ring after a click, the keys that are down.
+    def keys(prefix):
+        return {"pick_": "1 2 3 4 5 6", "root_": "A S D F G H J K", "choke": "Space"}[prefix]
+
+    stage = Stage()
+    player = DemoPlayer({"name": "Looks", "steps": [
+        ["say", "Keys: {pick_}."], ["wait", 1.0],
+        ["sweep", -0.5, 5.5, 1.0, 0.3], ["wait", 1.0],
+        ["say", "{choke} and {nothing} and { braces"], ["click", 3], ["wait", 1.0],
+        ["key", "root_1", 0.5], ["wait", 2.0]]}, stage, 6)
+    assert player.title() == "Demo · Looks" and player.takes_over and player.stop_word == "Stop"
+    player.tick(10.0)
+    assert player.caption(keys) == "Keys: 1 2 3 4 5 6." and player.pointer() is None
+    assert player.keys_down() == [] and player.lit() == {}
+    player.tick(10.0 + 1.5)
+    kind, place = player.pointer()
+    assert kind == "move" and abs(place - 2.5) < 0.05
+    player.tick(10.0 + 2.5)
+    assert player.pointer() == ("move", 5.5)
+    player.tick(10.0 + 2.95)                             # on its way to the click
+    assert 3.0 < player.pointer()[1] < 5.5
+    player.tick(10.0 + 3.1)
+    kind, place, closing = player.pointer()
+    assert kind == "press" and place == 3.0 and 0 < closing < 1
+    assert player.caption(keys) == "{choke} and {nothing} and { braces", \
+        "a caption that cannot be filled in is shown as written"
+    player.tick(10.0 + 4.2)
+    assert player.keys_down() == ["root_1"] and player.pointer() == ("move", 3.0)
+    player.tick(10.0 + 4.6)
+    assert player.keys_down() == ["root_1"], "a key stays shown a moment after it comes up"
+    player.tick(10.0 + 5.2)
+    assert player.keys_down() == []
+    # Stopped: over at once, once, and nothing more is done.
+    stage, over = Stage(), []
+    player = DemoPlayer({"steps": [["sweep", -0.5, 5.5, 2.0, 0.3]]}, stage, 6, on_done=over.append)
+    player.tick(1.0); player.tick(1.6)
+    done = len(stage.calls)
+    player.skip(); player.skip(); player.tick(9.0); player.note("sweep", 0)
+    assert over == [True] and len(stage.calls) == done and 0 < done < 6
+    assert player.name == "A demo"
+
+    # The tour the app comes with: every caption stays up long enough to
+    # read, it is under a minute, it never switches synth (that would cost
+    # the player their envelope undo steps), and it says the koto's sentence
+    # only for the koto.
+    for snarls in (False, True):
+        tour = demo.check(demo.tour(snarls=snarls))
+        for text, seconds in demo.captions(tour):
+            assert seconds >= demo.read_seconds(text), (text, seconds, demo.read_seconds(text))
+        assert not any(step[0] in ("synth", "note") for step in tour["steps"])
+        said = " ".join(step[1] for step in tour["steps"] if step[0] == "say")
+        assert ("snarl" in said) is snarls
+        assert 20 < DemoPlayer(tour, Stage(), 6).seconds < 60
+    assert demo.read_seconds("One two.") == demo.READ_SECONDS
+    assert demo.read_seconds("w " * 20) == 20 * demo.READ_SECONDS_A_WORD
+    assert demo.tour()["steps"] is not demo.TOUR["steps"]
+
+    # Anything may be in a file.
+    for bad in (None, 5, [], {}, {"steps": 5}, {"steps": [5]}, {"steps": [[]]},
+                {"steps": [["dance", 1]]}, {"steps": [["wait"]]}, {"steps": [["wait", "long"]]},
+                {"steps": [["wait", -1]]}, {"steps": [["wait", float("nan")]]},
+                {"steps": [["wait", True]]}, {"steps": [["say", 5]]}, {"steps": [["say", ""]]},
+                {"steps": [["sweep", 0, 5, -1, 0.5]]}, {"steps": [["note", 300, 0.5, 1]]},
+                {"steps": [["key", "root_1"]]}, {"steps": [["click", 2, 3]]}):
+        try:
+            demo.check(bad)
+            raise AssertionError(f"{bad!r} was taken for a demo")
+        except DemoError as said:
+            assert str(said), bad
+    assert demo.check({"name": 5, "steps": []})["name"] == "A demo"
+    folder = tempfile.mkdtemp()
+    path = os.path.join(folder, "mine.json")
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump({"name": "Mine", "steps": [["say", "Hello."], ["wait", 1]]}, f)
+    assert demo.load(path) == {"name": "Mine", "steps": [["say", "Hello."], ["wait", 1]]}
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("{ not json")
+    for wrong in (path, os.path.join(folder, "missing.json"), os.path.join(folder, "missing.mid")):
+        try:
+            demo.load(wrong)
+            raise AssertionError(f"{wrong} was loaded")
+        except DemoError as said:
+            assert os.path.basename(wrong) in str(said) or "mido" in str(said)
+
+    # A MIDI file becomes a demo of notes: each at its time, strength and
+    # length; a chord is notes with no wait between; a note never let go
+    # lasts to the end. (Where mido is not installed, it says so.)
+    try:
+        import mido
+    except Exception:
+        mido = None
+    midi_path = os.path.join(folder, "song.mid")
+    if mido is None:
+        try:
+            demo.from_midi(midi_path)
+            raise AssertionError("no mido, and it did not say so")
+        except DemoError as said:
+            assert "mido" in str(said)
+    else:
+        song = mido.MidiFile(ticks_per_beat=480)
+        track = mido.MidiTrack()
+        song.tracks.append(track)
+        track.append(mido.MetaMessage("set_tempo", tempo=500000, time=0))    # 120 a minute
+        track.append(mido.Message("note_on", note=60, velocity=100, time=0))
+        track.append(mido.Message("note_on", note=64, velocity=50, time=0))
+        track.append(mido.Message("note_off", note=60, velocity=0, time=480))    # half a second
+        track.append(mido.Message("note_on", note=67, velocity=127, time=480))   # at one second
+        track.append(mido.Message("note_on", note=64, velocity=0, time=240))     # 64 ends at 1.25
+        track.append(mido.Message("note_on", note=72, velocity=80, time=240))    # at 1.5, never let go
+        track.append(mido.MetaMessage("end_of_track", time=480))                 # the end, at 2.0
+        song.save(midi_path)
+        made = demo.load(midi_path)
+        assert made["name"] == "song.mid" and made["steps"][0] == ["say", "Playing song.mid."]
+        notes = [step for step in made["steps"] if step[0] == "note"]
+        assert [n[1] for n in notes] == [60, 64, 67, 72]
+        assert [n[2] for n in notes] == [round(v / 127, 3) for v in (100, 50, 127, 80)]
+        assert [n[3] for n in notes] == [0.5, 1.25, 1.0, 0.5], notes
+        assert made["steps"][1:3] == notes[:2], "the two notes of the chord have a wait between"
+        calls, times, _, player = play(made["steps"])
+        ons = [(c, t) for c, t in zip(calls, times) if c[0] == "note_on"]
+        assert [c[1] for c, _ in ons] == [60, 64, 67, 72]
+        assert all(abs(t - want) < 0.02 for (_, t), want in zip(ons, (0.0, 0.0, 1.0, 1.5))), ons
+        assert sum(c[0] == "note_off" for c in calls) == 4, "a note was left sounding"
+        assert abs(player.seconds - (2.0 + demo.TAIL_SECONDS)) < 0.01
+        empty = mido.MidiFile()
+        empty.tracks.append(mido.MidiTrack())
+        empty.save(midi_path)
+        try:
+            demo.load(midi_path)
+            raise AssertionError("a MIDI file with no notes was played")
+        except DemoError as said:
+            assert "no notes" in str(said)
+
+
 def test_a_click_on_a_string_plucks_it():
     """While a device strums, pressing its button on a string plucks that
     string: at a set strength, since a click has no speed, and once, however

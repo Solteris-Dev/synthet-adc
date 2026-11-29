@@ -2381,6 +2381,194 @@ def test_first_steps_walk_a_newcomer_to_a_sound():
         sd.OutputStream = orig
 
 
+def test_the_app_plays_a_demo_of_itself():
+    """Settings, Help can make the app play by itself: the demo is carried
+    out through the window's own handlers, with its caption, its dot and
+    the keys it presses drawn on the strings panel. While it plays the real
+    mouse is left alone; a real click, a key or the mute stops it, and does
+    nothing else; and when it is over the mode, the chord and the readout
+    are as they were. A file can be played the same way."""
+    orig = sd.OutputStream
+    sd.OutputStream = DummyStream
+    try:
+        import json
+        import os
+        import tempfile
+        from PySide6 import QtWidgets, QtCore, QtGui
+        from PySide6.QtTest import QTest
+        from synthet import app as app_module
+        from synthet import demo as demo_module
+        from synthet import surfaces
+        from synthet.settings import SettingsDialog
+        qapp = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+        class Clock:
+            now = 300.0
+            def perf_counter(self): return self.now
+
+        real_time = surfaces.time
+        clock = surfaces.time = Clock()
+        win = app_module.Main()
+        win.resize(1100, 620)
+        win.show()
+        for _ in range(5):
+            qapp.processEvents()
+        s = win.surface
+        s.rest_strips = False
+        out = np.zeros((256, 2), dtype=np.float32)
+        warned = []
+        win._warn = lambda title, text: warned.append((title, text))
+
+        def run(seconds):
+            for _ in range(int(round(seconds * 60))):
+                clock.now += 1 / 60
+                s._tick()
+                win.engine._callback(out, 256, None, None)
+
+        # The player is in another mode, on a chord, when they ask for it.
+        win.router.set_mode("MOUSE_STRUM")
+        QTest.keyClick(s, QtCore.Qt.Key_D)                 # the chord on E
+        chord_before = (win.router._chord_root, win.router.quality, s._pitch_label)
+        assert chord_before[0] is not None
+        win.router.set_mode("MOUSE_PITCH")
+        win.engine._callback(out, 256, None, None)
+        fretted = list(win.engine.synth.base)
+
+        # From Settings, Help: the window closes and the demo starts.
+        dlg = SettingsDialog(win.router, win, on_demo=win.start_demo,
+                             on_demo_file=win.play_demo_file)
+        assert dlg.btnDemo is not None and dlg.btnDemoFile is not None
+        assert "not shown how" in dlg.btnDemoFile.toolTip()
+        assert SettingsDialog(win.router).btnDemo is None
+        dlg.btnDemo.click()
+        demo = s.guide
+        assert demo is not None and demo.takes_over and win._demo is demo
+        assert dlg.result() == QtWidgets.QDialog.DialogCode.Accepted
+        assert win.router.mode.name == "MOUSE_STRUM", "the demo plays where the mouse strums"
+        assert "snarl" in " ".join(text for _, text in demo._says), "on the koto it says so"
+
+        # Its captions are short enough for the band. In characters, since a
+        # test may run where the fonts are not the screen's: the longest is
+        # 82, which with Windows' own font is 571 pixels in the band's
+        # largest type, against 885 to write in at this size; in the smallest
+        # window the panel allows it is written smaller and still whole.
+        run(0.1)
+        s.grab()
+        assert s._skip_rect is not None and s._skip_rect.right() <= s.width()
+        for _, text in demo._says:
+            shown = demo_module._filled(text, lambda prefix: " ".join(win.router.keymap.keys(prefix)))
+            assert len(shown) <= 90 and "{" not in shown, shown
+
+        # The real mouse is left alone: hovering across every string plucks
+        # nothing. What plucks is the demo.
+        plucked = []
+        real_pluck = win.engine.pluck
+        win.engine.pluck = lambda string, velocity=1.0, burst=True: (
+            plucked.append((string, round(velocity, 2))), real_pluck(string, velocity, burst))[1]
+        rows = s._string_rows()
+        for y in [rows[0] - 5] + [row + 3 for row in rows]:
+            s.mouseMoveEvent(QtGui.QMouseEvent(
+                QtCore.QEvent.MouseMove, QtCore.QPointF(300, y),
+                QtCore.Qt.NoButton, QtCore.Qt.NoButton, QtCore.Qt.NoModifier))
+        s.enterEvent(QtGui.QEnterEvent(QtCore.QPointF(300, rows[2]), QtCore.QPointF(300, rows[2]),
+                                       QtCore.QPointF(300, rows[2])))
+        assert plucked == [], "the real cursor plucked during the demo"
+        while len(plucked) < 3:                            # into the first sweep
+            run(0.05)
+            assert s.guide is demo, "the demo ended before it plucked anything"
+        assert plucked == [(0, 0.3), (1, 0.3), (2, 0.3)] and s.guide is demo, plucked
+        assert s._flash[2] > 0, "the strings the demo plucks light up"
+        kind, place = demo.pointer()
+        assert kind == "move" and 1.9 < place < 3.0, "the dot is where the hand is"
+        # The keys it presses are shown, by the names they are bound to.
+        while "root_4" not in demo.keys_down():
+            run(0.1)
+            assert s.guide is demo, "the demo ended before its chord keys"
+        image = s.grab().toImage()
+        assert s._guide_caption(demo).startswith("A chord key changes the notes")
+        assert win.router._chord_root is not None and win.router._chord_root != chord_before[0]
+
+        # A real key stops it, and is not played. Everything is as it was.
+        del plucked[:]
+        choked = []
+        real_damp = win.engine.damp_all
+        win.engine.damp_all = lambda: (choked.append(1), real_damp())[1]
+        QTest.keyClick(s, QtCore.Qt.Key_4)
+        assert s.guide is None and win._demo is None, "a key did not stop the demo"
+        assert plucked == [] and choked == [1], "the key that stopped it also played"
+        assert win.router.mode.name == "MOUSE_PITCH", "the mode was not put back"
+        assert (win.router._chord_root, win.router.quality, s._pitch_label) == chord_before
+        win.engine._callback(out, 256, None, None)
+        assert list(win.engine.synth.base) == fretted, "the chord was not put back"
+        assert not win.engine.muted
+        s.grab()
+        assert s._skip_rect is None
+
+        # A real click stops it too, and plucks nothing; so does the mute.
+        assert win.start_demo() and s.guide is not None
+        run(0.5)
+        s.grab()
+        del plucked[:]
+        s.mousePressEvent(QtGui.QMouseEvent(
+            QtCore.QEvent.MouseButtonPress, QtCore.QPointF(300, rows[2]),
+            QtCore.Qt.LeftButton, QtCore.Qt.LeftButton, QtCore.Qt.NoModifier))
+        assert s.guide is None and plucked == []
+        assert win.start_demo()
+        win.controls.btnMute.setChecked(True)
+        assert s.guide is None and win.engine.muted
+        # Asked for while muted, it unmutes: a demo is to be heard.
+        assert win.start_demo() and not win.engine.muted and not win.controls.btnMute.isChecked()
+        # The player picks a mode while it plays: it stops, and their mode stays.
+        win.controls.mode.setCurrentIndex(win.controls.mode.findData("DUAL_ANALOG"))
+        assert s.guide is None and win.router.mode.name == "DUAL_ANALOG"
+        win.router.set_mode("MOUSE_PITCH")
+        # One demo at a time; and it runs to its end by itself.
+        assert win.start_demo()
+        first = s.guide
+        assert win.start_demo() and s.guide is not first and first.done
+        run(s.guide.seconds + 0.5)
+        assert s.guide is None and win.router.mode.name == "MOUSE_PITCH"
+        assert (win.router._chord_root, win.router.quality, s._pitch_label) == chord_before
+        assert win.engine.faults == 0 and warned == []
+
+        # A file: a list of steps, with a synth switch and notes in it. The
+        # synth is put back at the end, and no note is left sounding.
+        folder = tempfile.mkdtemp()
+        path = os.path.join(folder, "mine.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"name": "Mine", "steps": [
+                ["synth", "strings"], ["say", "Three notes."],
+                ["note", 61, 0.6, 0.5], ["note", 66, 0.6, 0.5], ["note", 70, 0.6, 2.0],
+                ["wait", 1.0]]}, f)
+        assert win.play_demo_file(path) and s.guide.name == "Mine"
+        run(0.2)
+        assert win.engine.synth_name == "strings" and win.controls.synth_name() == "strings"
+        # (Notes that no string is tuned or fretted to, so they are the demo's.)
+        assert sorted(n for n in win.engine.synth._held if n in (61, 66, 70)) == [61, 66, 70]
+        assert sum(v.active for v in win.engine.synth.voices) == 3
+        assert s._guide_caption(s.guide) == "Three notes."
+        run(3.0)
+        assert s.guide is None and win.engine.synth_name == "modulokoto"
+        assert win.controls.synth_name() == "modulokoto"
+        win.engine._callback(out, 256, None, None)
+        assert list(win.engine.synth.base) == fretted
+        # A file that is not a demo: said, and nothing starts.
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("[1, 2, 3]")
+        assert win.play_demo_file(path) is False and s.guide is None
+        assert len(warned) == 1 and "cannot be played" in warned[0][0], warned
+        assert win.play_demo_file("") is False
+        # The first steps give way to a demo that is asked for.
+        win.start_first_steps()
+        assert win.start_demo() and s.guide.takes_over
+        s.guide.skip()
+        assert s.guide is None
+        win.close()
+    finally:
+        sd.OutputStream = orig
+        surfaces.time = real_time
+
+
 def test_qt_binding_counts_references_correctly():
     """PySide6 6.12.0 on Python 3.10/3.11 loses a reference to None on every
     Qt call that returns nothing, and the app then crashes. The requirements
@@ -2464,3 +2652,5 @@ if __name__ == "__main__":
     print("test_a_newcomers_first_moves_are_heard: OK")
     test_first_steps_walk_a_newcomer_to_a_sound()
     print("test_first_steps_walk_a_newcomer_to_a_sound: OK")
+    test_the_app_plays_a_demo_of_itself()
+    print("test_the_app_plays_a_demo_of_itself: OK")

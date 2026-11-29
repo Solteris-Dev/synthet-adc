@@ -330,7 +330,16 @@ class PerformanceSurface(QtWidgets.QWidget):
         self._arriving["mouse"] = False
         return True
 
+    def _taken_over(self):
+        """Whether a demo has the strings (see demo.py). The real mouse and
+        pen are then left alone: with hover strumming, a cursor that only
+        happened to be over the panel would pluck across the demo. A real
+        click or key ends the demo and does nothing else."""
+        return self.guide is not None and getattr(self.guide, "takes_over", False)
+
     def mouseMoveEvent(self, ev):
+        if self._taken_over():
+            return
         self._last_device = "mouse"
         self._shift(ev)                 # Shift may have gone down elsewhere
         self._cursor_nx = ev.position().x() / max(1, self.width())
@@ -344,6 +353,8 @@ class PerformanceSurface(QtWidgets.QWidget):
             self._mouse_pointer(ev.position())
 
     def enterEvent(self, ev):
+        if self._taken_over():
+            return
         # Fresh gesture on (re-)entry: clear the velocity tracker AND the strum
         # baseline, so re-entering at the far end can't sweep every string in
         # one phantom stroke. A deliberate fast sweep from within still fires.
@@ -372,7 +383,7 @@ class PerformanceSurface(QtWidgets.QWidget):
 
     def mousePressEvent(self, ev):
         self.setFocus()
-        if self._skip_pressed(ev.position()):
+        if self._taken_over() or self._skip_pressed(ev.position()):
             self.guide.skip()
             return
         self._shift(ev)
@@ -397,6 +408,11 @@ class PerformanceSurface(QtWidgets.QWidget):
     def tabletEvent(self, ev):
         # A pen/Wacom is a *second* analog device — this is what enables the
         # DUAL_ANALOG mode (tablet=pitch while the mouse strums).
+        if self._taken_over():
+            if ev.type() == QtCore.QEvent.TabletPress:
+                self.guide.skip()
+            ev.accept()
+            return
         self._last_device = "tablet"
         pos = ev.position()
         pressure = float(ev.pressure())
@@ -433,6 +449,9 @@ class PerformanceSurface(QtWidgets.QWidget):
 
     def keyPressEvent(self, ev):
         if ev.isAutoRepeat():
+            return
+        if self._taken_over():
+            self.guide.skip()
             return
         if ev.key() == QtCore.Qt.Key_Shift:
             return self.router.snarl_by_hand(True)
@@ -602,7 +621,7 @@ class PerformanceSurface(QtWidgets.QWidget):
         too short for that it is drawn over the top string, small."""
         caption = self._guide_caption(guide)
         rows = self._string_rows()
-        skip, tail = "Skip \u2715", f"First steps \u00b7 {guide.count()}"
+        skip, tail = f"{guide.stop_word} \u2715", guide.title()
         small = QtGui.QFont(p.font()); small.setPointSize(9)
         sm = QtGui.QFontMetrics(small)
         skip_w = sm.horizontalAdvance(skip) + 18
@@ -634,7 +653,26 @@ class PerformanceSurface(QtWidgets.QWidget):
         room = width - skip_w - (sm.horizontalAdvance(tail) + 16 if with_tail else 0) - 20
         p.setFont(font)
         p.setPen(QtGui.QColor(255, 226, 150))
-        p.drawText(band.left() + 10, baseline, fm.elidedText(caption, QtCore.Qt.ElideRight, room))
+        shown = fm.elidedText(caption, QtCore.Qt.ElideRight, room)
+        p.drawText(band.left() + 10, baseline, shown)
+        # The keys a demo has down, as key caps after its words.
+        cap_x = band.left() + 10 + fm.horizontalAdvance(shown) + 12
+        for control in guide.keys_down():
+            name = self.router.keymap.key(control) or "?"
+            cap_w = max(height - 4, sm.horizontalAdvance(name) + 12)
+            if cap_x + cap_w > band.left() + 10 + room:
+                break
+            cap = QtCore.QRectF(cap_x, band.top() + 2, cap_w, height - 4)
+            p.setRenderHint(QtGui.QPainter.Antialiasing, True)
+            p.setPen(QtCore.Qt.NoPen)
+            p.setBrush(QtGui.QColor(255, 226, 150))
+            p.drawRoundedRect(cap, 4, 4)
+            p.setRenderHint(QtGui.QPainter.Antialiasing, False)
+            p.setBrush(QtCore.Qt.NoBrush)
+            p.setFont(small)
+            p.setPen(QtGui.QColor(20, 20, 26))
+            p.drawText(cap, QtCore.Qt.AlignCenter, name)
+            cap_x += cap_w + 5
         p.setFont(small)
         if with_tail:
             p.setPen(QtGui.QColor(140, 140, 156))

@@ -35,6 +35,11 @@ PLUCKS = ("sweep", "click", "key", "all")
 
 
 class FirstSteps:
+    # A guide that works with the player's own hands: the panel goes on
+    # playing as usual while it is up. (A demo takes the panel over.)
+    takes_over = False
+    stop_word = "Skip"
+
     def __init__(self, n_strings=6, on_done=None, on_seen=None):
         """`on_seen()` is called once, when the player has done the last
         thing asked of them or has skipped: from then on the steps count as
@@ -56,6 +61,12 @@ class FirstSteps:
     @property
     def step(self):
         return STEPS[self.index]
+
+    def title(self):
+        return f"First steps \u00b7 {self.count()}"
+
+    def keys_down(self):
+        return []
 
     def count(self):
         """"2 of 5": the last step is a goodbye and is not counted."""
@@ -88,7 +99,7 @@ class FirstSteps:
             return "Now strum again: the strings play that chord."
         if step == "choke":
             return f"Press {keys('choke')} to stop the strings."
-        return "That is all it takes. F1 lists every control; the gear button has Help."
+        return "That is all it takes. The gear button has Help and a demo; F1 lists every control."
 
     # -- what the panel draws -------------------------------------------------
     def pointer(self):
