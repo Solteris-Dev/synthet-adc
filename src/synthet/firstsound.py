@@ -28,20 +28,23 @@ from . import surfaces
 BLOCK = 256
 
 # The least each move may peak at, in dBFS at the sound card, with the app
-# as it opens. THESE ARE NOT TARGETS. They sit a few dB under what was
-# measured on 2026-11-28, so that the first sound cannot get quieter without
-# a test failing. Whether it is loud enough is for ears to decide, and when
-# the opening levels are raised these floors should be raised after them.
-# (Measured: the koto -23 for a slow sweep, -28 for a click and for a number
-# key, -14 for the 7 key, which plucks all six strings at once; a slow sweep on
-# the strings -43 and on the Bitstring -55.)
+# as it opens. THESE ARE NOT TARGETS. They sit about 4 dB under what was
+# measured, so that the first sound cannot get quieter without a test
+# failing. Whether it is loud enough is for ears to decide, and when the
+# opening levels are raised these floors should be raised after them.
+# (Measured 2026-11-28, with the app opening at full volume and the koto cut
+# 3 dB: the koto -14 for a slow sweep, -19 for a click and for a number key,
+# -5 for the 7 key, which plucks all six strings at once; a slow sweep on
+# the strings -31 and on the Bitstring -43. Earlier the same day, opening at
+# 70% and before the cut, each was 9 dB lower on the koto and 12 dB lower on
+# the other two.)
 FLOORS = {
-    ("slow sweep", "modulokoto"): -27.0,
-    ("click on a string", "modulokoto"): -32.0,
-    ("the 4 key", "modulokoto"): -32.0,
-    ("the 7 key, all the strings", "modulokoto"): -18.0,
-    ("slow sweep", "strings"): -48.0,
-    ("slow sweep", "bitstring"): -59.0,
+    ("slow sweep", "modulokoto"): -18.0,
+    ("click on a string", "modulokoto"): -23.0,
+    ("the 4 key", "modulokoto"): -23.0,
+    ("the 7 key, all the strings", "modulokoto"): -9.0,
+    ("slow sweep", "strings"): -35.0,
+    ("slow sweep", "bitstring"): -47.0,
 }
 
 # One thing that was played: which move, on which synth, the strings it

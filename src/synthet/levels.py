@@ -22,9 +22,10 @@ import numpy as np
 # Only cuts, no boosts: a boost could push an unmeasured case past the others.
 # (The koto's figure is from before its pluck was changed. A flat-out strum
 # there used to wrap and come out about 5 dB under a medium-hard one; now it
-# is as loud as the koto gets. So the koto is the loudest of the three at
-# full tilt, and a candidate for a small cut when the levels are set by ear.)
-BANK_TRIM_DB = {"bitstring": -6.0}
+# is as loud as the koto gets, which made the koto the loudest of the three
+# at full tilt. Its 3 dB cut is the player's call, 2026-11-28: it keeps hard
+# playing from leaning on the limiter, see below.)
+BANK_TRIM_DB = {"bitstring": -6.0, "modulokoto": -3.0}
 
 # Soft limiter: untouched below the knee, eased towards the ceiling above it.
 # The knee sits above the loudest measured playing at each synth's own
@@ -45,17 +46,22 @@ BANK_TRIM_DB = {"bitstring": -6.0}
 # peak up to 1.75 times as high for the same loudness: 0.93 at brightness
 # 0.3 and 1.02 at 0, for that same four-string strum. In both cases the
 # limiter rounds the tips; the ceiling still holds, so this is a matter of
-# tone, not of loudness. A cut big enough to keep them under the knee (3 dB)
-# would come off everything the koto plays, its single notes too; so it is
-# left open for when the levels are set by ear.
+# tone, not of loudness. (Those figures are the bank's own, before its trim.
+# The koto's trim of 3 dB, above, is there to bring them under the knee, or
+# nearly: 1.0 becomes 0.71 and 1.02 becomes 0.72. It comes off everything
+# the koto plays, its single notes too.)
 LIMIT_KNEE = 0.8        # -1.9 dBFS
 LIMIT_CEILING = 0.95    # -0.4 dBFS
 
 # Master volume as shown on the 0-100 slider. 100 is full level, each step
-# down is 0.4 dB, 0 is silence. The app starts at 70 (-12 dB) until the
-# player picks a level.
+# down is 0.4 dB, 0 is silence. The app starts at full level until the
+# player picks one (the player's call, 2026-11-28: it started at 70, which
+# is 12 dB down, as protection, and a newcomer could not hear it). The
+# limiter is what stands between the loudest playing and the sound card: it
+# holds every peak under LIMIT_CEILING. It does not make loud playing any
+# quieter than that.
 MASTER_DB_PER_STEP = 0.4
-DEFAULT_MASTER_PERCENT = 70
+DEFAULT_MASTER_PERCENT = 100
 
 
 def db_to_amp(db):

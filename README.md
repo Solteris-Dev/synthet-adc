@@ -69,9 +69,10 @@ Both are 64-bit, for Windows 10 and 11. Three things to expect:
   when that happens: at start-up the status line reads "Sound is delayed by
   about N ms", and the bottom line of the **FX…** panel always shows the
   sound system in use and its delay.
-- **The volume starts low.** The **Vol** slider opens at 70% (−12 dB) and the
+- **The volume starts at full.** The **Vol** slider opens at 100% and the
   app remembers where you leave it. A limiter after everything else keeps
-  the output below full scale whatever the settings.
+  every peak below full scale whatever the settings; it does not make loud
+  playing quieter than that, so set your own volume before a hard strum.
 
 Everything the app does is in the download: the reverb and the overdrive are
 built in, and a MIDI keyboard plays the strings when one is connected.
@@ -163,8 +164,9 @@ have it: `pip install pytest && python -m pytest tests/`.)
   sound card.
   - *The meter moves:* the sound is leaving the app. The meter, when you
     hover over it, names the output device in use (so do the status line at
-    start-up and the bottom line of **FX…**); check that it is the one you listen on, and its volume. The app
-    starts quiet, so also try **Vol** further right. If you changed the
+    start-up and the bottom line of **FX…**); check that it is the one you listen on, and its volume. Soft
+    playing is quiet (a slow sweep on the Bitstring most of all), so also
+    check that **Vol** is to the right. If you changed the
     output device while the app was open, start the app again.
   - *The meter stays empty:* nothing is being played. Check that **Mute** is
     off and **Vol** is not at zero.
@@ -324,7 +326,7 @@ a drone can't blast your ears. Holding **`Space`** gets there too.
 
 **Volume:** the **Vol** slider sets the output level after everything else, so
 nothing plays louder than it allows, and a limiter keeps the output below full
-scale. It opens at 70%, and the app remembers where you leave it.
+scale. It opens at 100%, and the app remembers where you leave it.
 
 **Settings** (the ⚙ button): live-applying input preferences — toggle
 **strum-on-hover vs. click-drag**, set the **pitch bend range**, and choose

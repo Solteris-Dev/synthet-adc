@@ -4074,12 +4074,19 @@ def test_engine_master_volume_is_a_ceiling():
         eng.synth.render = runaway
         eng.param_targets["gain"] = 1.0
 
-        # Out of the box the master sits well below full level.
-        assert DEFAULT_MASTER_PERCENT < 100
+        # Out of the box the master is at full level (it used to open 12 dB
+        # down), so the limiter alone stands in front of the sound card: even
+        # this stays under its ceiling, which is under full scale.
+        assert DEFAULT_MASTER_PERCENT == 100 and master_amp(DEFAULT_MASTER_PERCENT) == 1.0
         eng._callback(out, 256, None, None)
         assert np.all(np.isfinite(out))
         cap = master_amp(DEFAULT_MASTER_PERCENT) * LIMIT_CEILING
-        assert 0 < np.max(np.abs(out)) <= cap + 1e-6 and cap < 0.3
+        assert 0 < np.max(np.abs(out)) <= cap + 1e-6 and cap < 1.0
+        # Turned down, the master is the ceiling: 70 is 12 dB under that.
+        eng.set_master(70)
+        eng._callback(out, 256, None, None)
+        eng._callback(out, 256, None, None)
+        assert 0 < np.max(np.abs(out)) <= master_amp(70) * LIMIT_CEILING + 1e-6 < 0.3
 
         # Even at full master the limiter keeps it under full scale.
         eng.set_master(100)
@@ -4162,17 +4169,16 @@ def test_limiter_leaves_hard_playing_alone():
                     assert 0 < peak < LIMIT_KNEE, \
                         f"{bank} at velocity {velocity} (force {force}): " \
                         f"peak {peak:.2f} reaches the limiter"
-        # One thing does reach it: five or six koto strings struck together
-        # from the keys, as 7 does (about 1.0 before the limiter at full
-        # gain, 0.83 at the koto's resting gain). The limiter rounds those
-        # peaks and the ceiling holds. A 3 dB cut to the koto would keep
-        # them under the knee and would come off everything else it plays,
-        # so it waits for the levels to be set by ear. (The same strum from
-        # the mouse snarls, and peaks at a quarter of that.)
-        from synthet.levels import LIMIT_CEILING
+        # One thing used to reach it: five or six koto strings struck
+        # together from the keys, as 7 does (about 1.0 at full gain before
+        # the koto's trim). The koto's 3 dB cut is there for that: they now
+        # stay under the knee as well. (The same strum from the mouse
+        # snarls, and peaks at a quarter of that.)
+        from synthet.levels import BANK_TRIM_DB
+        assert BANK_TRIM_DB["modulokoto"] == -3.0
         for velocity in (1.0, 0.66):
             peak = hardest("modulokoto", 6, {"sustain": 1.0}, velocity, force=False)
-            assert LIMIT_KNEE < peak <= LIMIT_CEILING, \
+            assert 0.6 < peak < LIMIT_KNEE, \
                 f"six koto strings from the keys at velocity {velocity} peak at {peak:.2f}"
             peak = hardest("modulokoto", 6, {"sustain": 1.0}, velocity, force=True)
             assert 0 < peak < LIMIT_KNEE, \
