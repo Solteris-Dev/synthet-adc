@@ -87,6 +87,7 @@ class PerformanceSurface(QtWidgets.QWidget):
     # The choke key has been held down for MUTE_HOLD_SECONDS: the app mutes,
     # as it does for Esc. (The choke itself was done when the key went down.)
     muteHeld = QtCore.Signal()
+    unmuteAsked = QtCore.Signal()            # the choke key, pressed while muted
 
     def __init__(self, router, n_strings=6, parent=None):
         super().__init__(parent)
@@ -414,7 +415,12 @@ class PerformanceSurface(QtWidgets.QWidget):
         self._shift(ev)
         action = self.router.key_pressed(self._played_key(ev))
         if action == "choke":
-            self._mute_hold.start()         # still down when it runs out: mute
+            if getattr(self.router.engine, "muted", False):
+                # Muted: the key that mutes when held unmutes when pressed.
+                # No hold is started, or keeping it down would mute again.
+                self.unmuteAsked.emit()
+            else:
+                self._mute_hold.start()     # still down when it runs out: mute
         elif action == "snarl":
             self._snarl_scan = ev.nativeScanCode()
 

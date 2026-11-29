@@ -37,7 +37,7 @@ QUALITIES = (("maj", "Major"), ("min", "Minor"), ("7", "Dominant 7th"),
 # The controls for every mode come first: when saved keys clash, the earlier
 # control in this table keeps the key.
 ACTIONS = tuple(
-    [("choke", "Choke the strings (hold: mute)", ALL, "Space"),
+    [("choke", "Choke the strings (hold: mute; muted: unmute)", ALL, "Space"),
      ("snarl", "Snarl for as long as it is held (Modulo Koto)", ALL, "`"),
      ("strum_all", "Strum all the strings", ALL, "7")]
     + [(f"root_{n}", f"Chord on note {n} of the scale", PITCH, key)

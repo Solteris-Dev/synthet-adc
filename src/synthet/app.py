@@ -140,6 +140,8 @@ class Main(QtWidgets.QMainWindow):
         self.controls.muteToggled.connect(self._on_mute)
         # The choke key held down does what Esc does at once.
         self.surface.muteHeld.connect(self.controls.btnMute.toggle)
+        # ...and pressed while muted, it lifts the mute.
+        self.surface.unmuteAsked.connect(self._unmute)
         self.controls.volumeChanged.connect(self._on_volume)
         self.controls.snapToggled.connect(self.router.set_snap)
         self.controls.settingsRequested.connect(self._on_settings)
@@ -439,11 +441,14 @@ class Main(QtWidgets.QMainWindow):
         self.fx_panel.show()
         self.fx_panel.raise_()
 
+    def _unmute(self):
+        self.controls.btnMute.setChecked(False)
+
     def _on_mute(self, on: bool):
         """Emergency kill switch: silence output and choke every ringing string
         so nothing blares back when unmuted."""
         self.engine.set_mute(on)           # muting kills what is ringing, see there
-        self.controls.status.setText("MUTED — press Esc / Mute to resume" if on else "")
+        self.controls.status.setText("MUTED — press Esc, Space or Mute to resume" if on else "")
 
     def _saved_midi_plays(self):
         """Whether MIDI notes play the strings (as it comes) or switch the

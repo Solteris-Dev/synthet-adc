@@ -1272,7 +1272,21 @@ def test_keys_always_reach_the_instrument():
         assert win.engine.muted and win.controls.btnMute.isChecked()
         QTest.keyRelease(s, QtCore.Qt.Key_Space)
         assert win.engine.muted and not hold.isActive(), "letting go lifted the mute"
-        win.controls.btnMute.toggle()                    # as Esc or the button would
+        # Muted, a press of the same key unmutes, at once. It starts no
+        # hold, so keeping it down does not mute again; pressed after that,
+        # it is the choke once more.
+        before = len(choked)
+        QTest.keyPress(s, QtCore.Qt.Key_Space)
+        assert not win.engine.muted and not win.controls.btnMute.isChecked()
+        assert not hold.isActive(), "the press that unmutes started a hold"
+        QTest.keyRelease(s, QtCore.Qt.Key_Space)
+        assert not win.engine.muted
+        QTest.keyClick(s, QtCore.Qt.Key_Space)
+        assert len(choked) == before + 2 and not win.engine.muted and not hold.isActive()
+        assert "Space" in win.controls.status.full_text or win.controls.status.full_text == ""
+        win.controls.btnMute.toggle()                    # Esc and the button still do both
+        assert win.engine.muted and "Space" in win.controls.status.full_text
+        win.controls.btnMute.toggle()
         assert not win.engine.muted
         # Let go in time, or with the keyboard gone elsewhere, it does not.
         QTest.keyPress(s, QtCore.Qt.Key_Space)

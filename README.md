@@ -321,7 +321,8 @@ instead, which is all MIDI did at first. The choice is remembered per machine.
 
 **Emergency kill switch:** the **Mute** button (or **`Esc`**) instantly silences
 the output and chokes every ringing string — hammer it while trying settings so
-a drone can't blast your ears. Holding **`Space`** gets there too.
+a drone can't blast your ears. Holding **`Space`** gets there too, and while
+muted a press of **`Space`** unmutes.
 
 **Volume:** the **Vol** slider sets the output level after everything else, so
 nothing plays louder than it allows, and a limiter keeps the output below full
