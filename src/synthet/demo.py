@@ -30,9 +30,11 @@ The steps, each a list whose first item says what it is:
                                    a string sounds that MIDI note for that
                                    long, as a MIDI keyboard would play it.
 
-"say", "sweep" and "wait" take their time; the others happen at once and the
-list goes straight on (so three "note" steps in a row are a chord), which
-is what "wait" is for.
+Only "sweep" and "wait" take time. Everything else happens at once and the
+list goes straight on: three "note" steps in a row are a chord, and a "say"
+is on screen from that moment until the next one, for as long as the sweeps
+and waits after it add up to. So "wait" is what gives a caption time to be
+read, and what spaces clicks, keys and notes.
 
 Two kinds of thing are in that list, and they are not the same. Sweeps,
 clicks and keys are *moves*: what a hand does, and so what someone watching
@@ -41,10 +43,13 @@ it on six strings and eight chord keys. A demo made from a MIDI file (see
 from_midi) is all notes: it plays the piece and lights the strings, and it
 does not teach how to play it.
 
-Everything about a demo's sound is in the list: how hard each sweep is, and
-when each thing happens, counted from the demo's start and not from frame
-to frame. So it sounds the same in a small window as in a large one, on a
-slow machine as on a fast one, and when it is made into a video.
+What a demo plays is in the list: how hard each sweep is, and when each
+thing happens, counted from the demo's start and not from frame to frame.
+So it plays the same in a small window as in a large one, on a slow machine
+as on a fast one, and when it is made into a video. (What it plays *on* is
+the player's: the synth unless the list picks one, the tuning, the chord the
+strings were on until the list presses a chord key, the envelopes and the
+volume. Any bend is taken off for as long as it plays.)
 
 This is the logic only, with no window in it.
 """

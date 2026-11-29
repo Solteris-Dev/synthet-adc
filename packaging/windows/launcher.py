@@ -87,6 +87,26 @@ def _self_test(report_path):
             raise RuntimeError("mido is not in the bundle")
         return f"backend loaded, inputs: {midi_io.mido.get_input_names()}"
 
+    def midi_file():
+        # "Play a file" in Settings, Help plays a MIDI file: the reader has
+        # to be in the bundle too, not only the part that opens a port.
+        import tempfile
+        import mido
+        from synthet import demo
+        song = mido.MidiFile(ticks_per_beat=480)
+        track = mido.MidiTrack()
+        song.tracks.append(track)
+        for note in (60, 64, 67):
+            track.append(mido.Message("note_on", note=note, velocity=90, time=0))
+            track.append(mido.Message("note_off", note=note, velocity=0, time=240))
+        path = os.path.join(tempfile.mkdtemp(prefix="synthet-selftest-"), "three.mid")
+        song.save(path)
+        made = demo.load(path)
+        notes = [step[1] for step in made["steps"] if step[0] == "note"]
+        if notes != [60, 64, 67]:
+            raise RuntimeError(f"a MIDI file of three notes was read as {notes}")
+        return f"a MIDI file of {len(notes)} notes was written, read and made into a demo"
+
     def window():
         # The engine's own handle on sounddevice (a stand-in where there is
         # no PortAudio; the "portaudio" check is the one that tests the DLL).
@@ -221,6 +241,7 @@ def _self_test(report_path):
     check("sound", sound)
     check("libsndfile", libsndfile)
     check("midi", midi)
+    check("midi file", midi_file)
     check("window", window)
 
     with open(report_path, "w", encoding="utf-8") as f:

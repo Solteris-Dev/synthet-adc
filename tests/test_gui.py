@@ -2431,7 +2431,12 @@ def test_the_app_plays_a_demo_of_itself():
         chord_before = (win.router._chord_root, win.router.quality, s._pitch_label)
         assert chord_before[0] is not None
         win.router.set_mode("MOUSE_PITCH")
+        win.router._pitch_pointer(0.75, 0.5)               # and bent up, on top of it
+        bend_before = win.router.current_bend
+        assert bend_before == 6.0
+        chord_before = (win.router._chord_root, win.router.quality, s._pitch_label)
         win.engine._callback(out, 256, None, None)
+        assert win.engine.synth.bend == 6.0
         fretted = list(win.engine.synth.base)
 
         # From Settings, Help: the window closes and the demo starts.
@@ -2445,6 +2450,9 @@ def test_the_app_plays_a_demo_of_itself():
         assert demo is not None and demo.takes_over and win._demo is demo
         assert dlg.result() == QtWidgets.QDialog.DialogCode.Accepted
         assert win.router.mode.name == "MOUSE_STRUM", "the demo plays where the mouse strums"
+        win.engine._callback(out, 256, None, None)
+        assert win.router.current_bend == 0.0 and win.engine.synth.bend == 0.0, \
+            "the player's bend was left on under the demo"
         assert "snarl" in " ".join(text for _, text in demo._says), "on the koto it says so"
 
         # Its captions are short enough for the band. In characters, since a
@@ -2500,6 +2508,9 @@ def test_the_app_plays_a_demo_of_itself():
         assert (win.router._chord_root, win.router.quality, s._pitch_label) == chord_before
         win.engine._callback(out, 256, None, None)
         assert list(win.engine.synth.base) == fretted, "the chord was not put back"
+        assert win.router.current_bend == bend_before == win.engine.synth.bend, \
+            "the bend was not put back, or the marker and the sound disagree"
+        assert s.pitch_marks()[0] == bend_before
         assert not win.engine.muted
         s.grab()
         assert s._skip_rect is None
@@ -2552,6 +2563,24 @@ def test_the_app_plays_a_demo_of_itself():
         assert win.controls.synth_name() == "modulokoto"
         win.engine._callback(out, 256, None, None)
         assert list(win.engine.synth.base) == fretted
+        assert win.router.current_bend == bend_before == win.engine.synth.bend
+        # With no chord on the strings it is the same: the bend comes back,
+        # and what the marker says is what sounds.
+        win.router.do("open")
+        win.router._pitch_pointer(0.25, 0.5)
+        win.engine._callback(out, 256, None, None)
+        assert win.router.current_bend == -6.0 == win.engine.synth.bend
+        assert win.start_demo()
+        run(0.3)
+        assert win.router.current_bend == 0.0 == win.engine.synth.bend
+        s.guide.skip()
+        win.engine._callback(out, 256, None, None)
+        assert win.router._chord_root is None
+        assert win.router.current_bend == -6.0 == win.engine.synth.bend
+        assert list(win.engine.synth.base) == list(win.engine.tuning)
+        win.router.reset_pitch()
+        win.router.do("root_3")                            # as the checks above left it
+        win.engine._callback(out, 256, None, None)
         # A file that is not a demo: said, and nothing starts.
         with open(path, "w", encoding="utf-8") as f:
             f.write("[1, 2, 3]")

@@ -59,6 +59,9 @@ def render(target, source=None, ffmpeg=None):
     steps = demo.load(source) if source else None
     audio_engine.sd.OutputStream = _NoStream
     app_module.LOW_LATENCY = False
+    # The status line names the sound device. In a video that is to be
+    # shown to others it is not to be the name of whatever this machine has.
+    audio_engine._device_name = lambda device=None: "Speakers"
 
     class _NoMidi(app_module.MidiIn):          # the machine's MIDI port is left alone
         def open(self, name=None): return False

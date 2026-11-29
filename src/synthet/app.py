@@ -495,9 +495,10 @@ class Main(QtWidgets.QMainWindow):
         """Play a demo on the strings panel (see demo.py): the tour the app
         comes with, or `steps`, a demo from a file. True if it started.
 
-        It plays in MOUSE_STRUM and with the sound on, and when it ends,
-        or is stopped by a click, a key or the mute, the mode, the synth,
-        the chord and what the readout said are put back as they were.
+        It plays in MOUSE_STRUM, with the sound on and with no bend, and
+        when it ends, or is stopped by a click, a key or the mute, the mode,
+        the synth, the chord, the bend and what the readout said are put
+        back as they were.
         Nothing remembered between runs is touched, and neither are the
         envelopes."""
         if not isinstance(steps, dict):         # a button's "checked", or nothing
@@ -512,11 +513,16 @@ class Main(QtWidgets.QMainWindow):
             return False
         self._demo_saved = {"synth": self.engine.synth_name, "mode": self.router.mode,
                             "root": self.router._chord_root, "quality": self.router.quality,
-                            "label": self.surface._pitch_label}
+                            "label": self.surface._pitch_label,
+                            "bend": self.router.current_bend}
         self._demo_notes, self._demo_keep = notes, ()
         if self.engine.muted:
             self.controls.btnMute.setChecked(False)
         self._as_the_demo(self.router.set_mode, Mode.MOUSE_STRUM)
+        # No bend while it plays: a bend left on would move every note of
+        # the demo, a MIDI file's most of all.
+        self.router.current_bend = 0.0
+        self.engine.set_bend(0.0)
         self._demo = player
         self.surface.guide = player
         self.surface.setFocus()
@@ -567,6 +573,11 @@ class Main(QtWidgets.QMainWindow):
                 self.engine.open_strings()
             else:
                 self.router._fret(saved["root"])
+            # The bend last: fretting a chord, or letting go of one, takes
+            # the bend off. The router's own note of it goes back with it,
+            # since that is what the pitch marker shows.
+            self.router.current_bend = saved["bend"]
+            self.engine.set_bend(saved["bend"])
             self.surface._on_pitch(saved["label"])
         finally:
             self._demo_acting = False
