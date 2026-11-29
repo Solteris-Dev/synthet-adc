@@ -30,7 +30,7 @@ Three pillars:
 synthet-adc's code is **substantially AI-generated** — mostly-to-entirely, by design and
 out in the open; we'd rather say so than pretend otherwise. The author mostly worked with Claude models/GPT-5.6/Gemini/Cursor models.
 We stand behind it and test
-what matters (95 headless tests, bit-exact DSP equivalence checks, a human in the loop),
+what matters (100 headless tests, bit-exact DSP equivalence checks, a human in the loop),
 and we treat AI-written code as first-class — but it is provided **as-is, with no
 guarantees** (see [`LICENSE`](LICENSE) and [`SECURITY.md`](SECURITY.md)). Run it at your
 own risk, and if something's off, [open an issue](../../issues/new/choose). 
@@ -144,7 +144,7 @@ need nothing extra.
 
 ```bash
 python examples/render_demo.py        # renders a ~30 s audio tour to a WAV
-python tests/test_core.py             # 80 headless self-tests (no pytest needed)
+python tests/test_core.py             # 82 headless self-tests (no pytest needed)
 python tests/test_gui.py              # 15 more: the whole window, built off-screen
 ```
 
@@ -228,35 +228,70 @@ editor's readout — lands in the crunchy zone where it sounds best; a hard stru
 on low bits is a highlight. It also comes with a drawn `bits` envelope over a
 1.5 s loop: press **Play** to hear it.
 
+## The window
+
+The top bar has the app's name and where its sound is going, then recording,
+Mute and volume, the mode, the synths, and Settings, Save and Load. The modes
+are named for what the mouse does: **Mouse strums**, **Mouse bends pitch**,
+**Tablet pitch (experimental)**; a saved session still holds the names in
+capitals used below (`MOUSE_STRUM`, `MOUSE_PITCH`, `DUAL_ANALOG`). Above the
+strings the panel says the one thing to do to make a sound, and at the right
+the chord that is held. Each string has the note it will play at its right
+end. Under the strings are the keys that matter most, as many as there is room
+for; **F1** lists every control. The window can be made as small as
+498 × 376 and still be played.
+
 ## First steps
 
 The first time the app runs on a machine, the strings panel walks you through
 making a sound, one thing at a time, and moves on when you have done it:
-sweep the mouse across the strings, click one, press a number key, press a
-chord key and strum, stop the strings. A dot shows where the hand goes.
-**Skip** (at the right of the caption) ends it, and once finished or skipped it
-does not come back by itself; **Settings → Help → Show the first steps again**
-brings it back. If the sound is muted on the way, the caption says so and how
-to undo it.
+sweep the mouse across the strings, click one, press a number key (each
+string shows its own), press a chord key and strum, stop the strings. A dot
+shows where the hand goes. A sound made some other way first is said to be
+one, and after a few seconds with nothing heard the caption says where to put
+the pointer. The goodbye has a **Play the demo** button. **Skip** (at the
+right of the caption) ends it, and once finished or skipped it does not come
+back by itself; **Settings → Help → Show the first steps again** brings it
+back. If the sound is muted on the way, the caption says so and how to undo
+it. Every sentence is a plain value in `src/synthet/firststeps.py` (`WORDS`).
 
 ## The demo
 
-**Settings → Help → Play the demo** makes the app play by itself for under a
+**Settings → Help → Play the demo** makes the app play by itself for about a
 minute: it sweeps, clicks, presses number keys and chord keys, and says what
-it is doing in a caption. A dot shows where the hand would be, and the keys
-it presses show as key caps. It never moves the real mouse or types real
-keys: it goes through the app's own handlers. **You can play along**: your
-mouse, keys and choices work as ever while it plays, and only its red **Stop**
-button, at the right of the caption, ends it. When it is over, what the demo
-itself changed (the mode, the synth, the chord) is put back, and nothing you
-set for yourself meanwhile.
+it is doing in a caption. It opens on a strum, snarls once on purpose, leaves
+you a few seconds to try a chord, and ends on four bars of the three chords
+it has shown. A dot shows where the hand would be, the keys it presses show
+as key caps, and the time gone and a line under the caption show how far
+along it is. It never moves the real mouse or types real keys: it goes
+through the app's own handlers. It plays on the Modulo Koto, in the mode
+where the mouse strums, and puts both back afterwards.
+
+**You can play along**: your mouse, keys and choices work as ever while it
+plays, and only its red **Stop** button, at the right of the caption, ends
+it. What is yours stays yours. The mode, synth or chord you choose while it
+plays is what the app is left on, even if the demo changes the same thing
+again after you. Stop lets go of the strings the demo plucked and leaves the
+ones you are playing. Mute is not taken off: started while muted, a demo
+plays unheard and says so. The envelope edits you could undo before the demo
+can be undone after it.
+
+The tour is a plain list in `src/synthet/tours.py`: change the words after
+`"say"` and the seconds after `"wait"` there. `examples/demos/` has it as a
+file, beside a second, shorter tour written separately
+(`tour-codex.json`); **Load…** plays either.
 
 **Load…**, in the top bar, plays a **MIDI file** (`.mid`) on the strings, as
 well as loading a session; a demo saved as a list of steps (`.json`) plays
-from there too. A MIDI file is played note for note on whichever strings are
-free, six at a time, on the synth and with the envelopes you have set: you
-hear the piece and see the strings light, and can play over it. It does not
-show how to play the piece with the chord keys.
+from there too, and **Settings → Help → Play a MIDI file…** asks for one
+directly. A MIDI file is played note for note on whichever strings are free,
+six at a time, on the synth and with the envelopes you have set: you hear the
+piece and see the strings light, and can play over it. Its first caption says
+what the file loses on six strings, if anything: chords of more than six
+notes, notes moved by octaves into the strings' range, a drum part (played as
+notes), pitch bends and the sustain pedal (left out). While it plays, the
+strings' right ends name the notes that are sounding, and the top bar says
+which file. It does not show how to play the piece with the chord keys.
 `examples/demo_from_midi.py song.mid` writes the list out as JSON, to add
 captions to or cut down. The steps a list may hold are at the top of
 `src/synthet/demo.py`. MIDI files need the `midi` extra (the download has it).
@@ -373,7 +408,7 @@ scale. It opens at 100%, and the app remembers where you leave it.
 keyboard's notes do. **On screen**: which lines of text are shown on the
 panels (mode and pitch readout, how-to-play line, envelope help line), and
 whether the snarl's flicker is the stronger one. **Help**: the first steps
-again, the demo, the list of every control, *Report a problem* (it opens the project's
+again, the demo, a MIDI file to play, the list of every control, *Report a problem* (it opens the project's
 issues page; *Copy details* puts one line about your copy of the app and its
 sound on the clipboard to paste there), and the About box. The strum and bend
 preferences are saved with the session, as are the tuning and what the chord
@@ -479,11 +514,14 @@ out of audio this run, and names the sound system in use and its delay.
 | `src/synthet/settings.py` / `tuning.py` / `about.py` | Settings (in tabs, with Help); the open-tuning editor; the About box |
 | `src/synthet/firststeps.py` | the first steps a newcomer is walked through (the logic; the strings panel draws it) |
 | `src/synthet/demo.py` | the demo: a list of steps and the player that carries it out; a MIDI file as a demo |
+| `src/synthet/tours.py` | the tour the app comes with, as a plain list to edit |
+| `src/synthet/appearance.py` | the colours and widget styling the window and its dialogs share |
+| `examples/demos/` | two tours as files, to play with Load… |
 | `src/synthet/branding.py` | the logo, as the windows' icon |
 | `src/synthet/midi_io.py` / `midi_notes.py` / `storage.py` | optional MIDI in; which string a MIDI note plays; JSON sessions, checked when loaded |
 | `packaging/windows/` | the Windows download: PyInstaller spec, a launcher with a self-test, the Inno Setup installer |
 | `run.py` · `requirements.txt` · `pyproject.toml` | launch from source · deps · package/install config |
-| `tests/` | 95 headless tests, incl. **bit-exact** equivalence of both banks' chunk-vectorised loops against naive per-sample references, and the effects' block versions against per-sample ones |
+| `tests/` | 100 headless tests, incl. **bit-exact** equivalence of both banks' chunk-vectorised loops against naive per-sample references, and the effects' block versions against per-sample ones |
 | `examples/render_demo.py` | offline audio tour, no device needed |
 | `examples/defaults_from_session.py` | turns a saved session into built-in defaults for the synths |
 | `examples/demo_from_midi.py` | turns a MIDI file into a demo, as a list to edit |
