@@ -257,6 +257,13 @@ the strings light, but it does not show how to play it with the chord keys.
 captions to or cut down. The steps a list may hold are at the top of
 `src/synthet/demo.py`. MIDI files need the `midi` extra (the download has it).
 
+`examples/render_demo_video.py out.mp4` makes a **video** of the demo (or of a
+file, given after it) with its sound. Nothing is captured from the screen: the
+window is built but not shown, the demo is carried out on a clock the script
+turns, and each frame is the window's own drawing. So after a change to the
+app or to a demo's list, running it again brings the video back in step. It
+needs `ffmpeg`.
+
 ## Ask 1 — the input matrix
 
 Two articulation **roles**, mapped onto **devices** by the current `Mode`:
@@ -476,6 +483,7 @@ out of audio this run, and names the sound system in use and its delay.
 | `examples/render_demo.py` | offline audio tour, no device needed |
 | `examples/defaults_from_session.py` | turns a saved session into built-in defaults for the synths |
 | `examples/demo_from_midi.py` | turns a MIDI file into a demo, as a list to edit |
+| `examples/render_demo_video.py` | makes a video of a demo, with its sound, from the app's own window (needs `ffmpeg`) |
 
 ## Engineering notes
 
