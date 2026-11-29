@@ -247,7 +247,7 @@ Two articulation **roles**, mapped onto **devices** by the current `Mode`:
 | ---- | ----------------------- | ------------------- |
 | `MOUSE_STRUM` | **strum** — sweep the cursor across the strings (bare hover strums); a string plucks as the cursor crosses its line; speed = velocity, direction = up/down-stroke; a **click** on a string, with either button, plucks it at a set strength | **pitch** — `a s d f g h j k` chord roots; `q w e r t y` quality; `l` open strings; `1–6` pluck |
 | `MOUSE_PITCH` | **pitch** — drag left↔right to bend (koto: zipper steps; bitstring: smooth glide); **right-click resets** to 0 | **strum** — `1–6` pluck |
-| `DUAL_ANALOG` | **tablet = pitch**, **mouse = strum** | the keys for every mode (below) |
+| `DUAL_ANALOG` (experimental) | **tablet = pitch**, **mouse = strum** | the keys for every mode (below) |
 
 Three keys do the same in every mode. **`Space` chokes** the strings: it damps
 whatever is ringing (on the koto, the evaporation staircase). Held down for a
@@ -424,8 +424,9 @@ out of audio this run, and names the sound system in use and its delay.
   yet to choose the sound device, the sound system or the buffer size.
 - **Changing or unplugging the sound device while the app is open** has not
   been tested. Start the app again if the sound stops.
-- **A real tablet pen has not been tried.** The pen's side of `DUAL_ANALOG` is
-  tested with made-up pen events only.
+- **`DUAL_ANALOG` is experimental.** Its pen side is tested with made-up pen
+  events only, and on the one real tablet tried so far the pen did not work.
+  The Mode list marks it so.
 - **The panels redraw 60 times a second**, also when nothing moves, which
   keeps part of one CPU core busy while the app is open.
 

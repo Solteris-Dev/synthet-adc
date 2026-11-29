@@ -40,6 +40,11 @@ LANE_TIPS = {
              "of the way up.",
 }
 
+# Modes that are not ready, and what the Mode list says beside their names.
+# DUAL_ANALOG: its pen side was only ever tested with made-up pen events,
+# and the first real tablet tried (2026-11-29) did not work with it.
+EXPERIMENTAL = {Mode.DUAL_ANALOG: " (experimental)"}
+
 # The synths in the order their buttons are shown: (name the engine and
 # sessions use, name on the button, what makes it worth trying). The first is
 # the one the app opens on.
@@ -1262,12 +1267,15 @@ class ControlBar(QtWidgets.QWidget):
 
         self.mode = QtWidgets.QComboBox()
         for m in Mode:
-            self.mode.addItem(m.name, m.name)
+            # The name is what the list says and what it stands for; a mode
+            # that is not ready says so beside its name.
+            self.mode.addItem(m.name + EXPERIMENTAL.get(m, ""), m.name)
         self.mode.setToolTip(
             "What the mouse and the keyboard each do.\n"
             "MOUSE_STRUM: the mouse strums, the keyboard picks the chord.\n"
             "MOUSE_PITCH: the mouse bends the pitch, the keyboard plucks.\n"
             "DUAL_ANALOG: a tablet pen bends, the mouse strums, the keyboard damps.\n"
+            "    Experimental: on the one real tablet tried so far the pen did not work.\n"
             "F1 lists every control.")
         self.mode.currentIndexChanged.connect(
             lambda _i: self.modeChanged.emit(self.mode.currentData()))
@@ -1407,7 +1415,7 @@ def _mode_hint(mode: Mode, keymap) -> str:
     elif mode is Mode.MOUSE_PITCH:
         hint = f"Drag left↔right to bend · right-click resets · pluck: {keys('pluck_')}"
     else:
-        hint = "Tablet frets pitch · mouse strums"
+        hint = "Experimental: tablet frets pitch · mouse strums"
     return (hint + f" · all: {keys('strum_all')} · choke: {keys('choke')} (hold: mute)"
             f" · snarl: {keys('snarl')} · F1: all controls")
 

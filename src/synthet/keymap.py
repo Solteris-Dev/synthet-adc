@@ -24,7 +24,7 @@ PITCH, STRUM, AUX, ALL = "pitch", "strum", "aux", "all"
 CONTEXTS = {
     PITCH: ("MOUSE_STRUM", "The mouse strums and the keyboard picks the chord"),
     STRUM: ("MOUSE_PITCH", "The mouse bends the pitch and the keyboard plucks"),
-    AUX: ("DUAL_ANALOG", "The tablet bends and the mouse strums"),
+    AUX: ("DUAL_ANALOG", "Experimental. The tablet bends and the mouse strums"),
     ALL: ("Every", "These keys do the same in all three modes"),
 }
 
