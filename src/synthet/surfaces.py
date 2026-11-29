@@ -1723,6 +1723,10 @@ def _keys_hint(mode: Mode, keymap):
             parts.append((f"{keys('pick_')} pluck one string", f"{keys('pick_')} pluck"))
         if keys("root_"):
             parts.append((f"{keys('root_')} choose a chord", f"{keys('root_')} chords"))
+    else:
+        # The tablet mode is not ready, and the panel says so, not only
+        # the Mode list.
+        parts.append(("Experimental: the tablet bends, the mouse strums", "Experimental"))
     stop = keymap.key("choke")
     if stop:
         parts.append((f"{stop} stops the strings", f"{stop} stops"))

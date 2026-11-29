@@ -2577,13 +2577,12 @@ def test_the_app_plays_a_demo_of_itself():
         fretted = list(win.engine.synth.base)
 
         # From Settings, Help: the window closes and the demo starts.
-        asked = []
-        files = SettingsDialog(win.router, win, on_file=asked.append)
-        assert files.btnFile.text() == "Play a MIDI file\u2026" and files.btnDemo is None
-        assert "six notes at a time" in files.btnFile.toolTip() and "Load" in files.btnFile.toolTip()
         dlg = SettingsDialog(win.router, win, on_demo=win.start_demo)
         assert dlg.btnDemo is not None and "Stop button" in dlg.btnDemo.toolTip()
-        assert dlg.btnFile is None and SettingsDialog(win.router).btnDemo is None
+        # A MIDI file is played from Load…, and Help says so: it has no
+        # button of its own for one (the player asked for Load to do it).
+        assert "Load" in dlg.btnDemo.toolTip() and SettingsDialog(win.router).btnDemo is None
+        assert not hasattr(dlg, "btnFile")
         dlg.btnDemo.click()
         demo = s.guide
         assert demo is not None and win._demo is demo and demo.stop_loud
@@ -2812,7 +2811,9 @@ def test_the_keys_stay_in_sight_under_the_strings():
         # keyboard plucks, and only the stop where it does neither.
         bending = _keys_hint(Mode.MOUSE_PITCH, KeyMap())
         assert "pluck one string" in bending[0] and "chord" not in bending[0]
-        assert _keys_hint(Mode.DUAL_ANALOG, KeyMap())[1] == "Space stops \u00b7 F1 controls"
+        tablet = _keys_hint(Mode.DUAL_ANALOG, KeyMap())
+        assert tablet[0].startswith("Experimental: the tablet bends, the mouse strums")
+        assert tablet[1] == "Experimental \u00b7 Space stops \u00b7 F1 controls"
         # The keys as they are bound: a moved key is the one named, and a
         # control with no key is left out.
         moved = KeyMap({"choke": "P", "pick_1": "Z"})

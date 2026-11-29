@@ -283,8 +283,7 @@ file, beside a second, shorter tour written separately
 
 **Load…**, in the top bar, plays a **MIDI file** (`.mid`) on the strings, as
 well as loading a session; a demo saved as a list of steps (`.json`) plays
-from there too, and **Settings → Help → Play a MIDI file…** asks for one
-directly. A MIDI file is played note for note on whichever strings are free,
+from there too. A MIDI file is played note for note on whichever strings are free,
 six at a time, on the synth and with the envelopes you have set: you hear the
 piece and see the strings light, and can play over it. Its first caption says
 what the file loses on six strings, if anything: chords of more than six
@@ -408,7 +407,7 @@ scale. It opens at 100%, and the app remembers where you leave it.
 keyboard's notes do. **On screen**: which lines of text are shown on the
 panels (mode and pitch readout, how-to-play line, envelope help line), and
 whether the snarl's flicker is the stronger one. **Help**: the first steps
-again, the demo, a MIDI file to play, the list of every control, *Report a problem* (it opens the project's
+again, the demo, the list of every control, *Report a problem* (it opens the project's
 issues page; *Copy details* puts one line about your copy of the app and its
 sound on the clipboard to paste there), and the About box. The strum and bend
 preferences are saved with the session, as are the tuning and what the chord

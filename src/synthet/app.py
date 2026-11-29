@@ -521,8 +521,7 @@ class Main(QtWidgets.QMainWindow):
                        surface=self.surface, envelope=self.envelope,
                        on_change=self._save_view, midi=self,
                        on_first_steps=self.start_first_steps,
-                       details=self.report_details, on_demo=self.start_demo,
-                       on_file=self._on_play_file).exec()
+                       details=self.report_details, on_demo=self.start_demo).exec()
 
     # -- the first steps, and Help ------------------------------------------
     def _flag(self, key, default):
@@ -886,16 +885,6 @@ class Main(QtWidgets.QMainWindow):
             self, "Load a session, or a MIDI file to play", "",
             "Sessions, MIDI files and demos (*.json *.mid *.midi);;"
             "Sessions and demos (*.json);;MIDI files (*.mid *.midi)")
-        if path:
-            self.open_file(path)
-
-    def _on_play_file(self):
-        """Help's "Play a MIDI file": the same route as Load, asking for a
-        MIDI file first."""
-        path, _ = QtWidgets.QFileDialog.getOpenFileName(
-            self, "Play a MIDI file", "",
-            "MIDI files (*.mid *.midi);;"
-            "Sessions, MIDI files and demos (*.json *.mid *.midi)")
         if path:
             self.open_file(path)
 
