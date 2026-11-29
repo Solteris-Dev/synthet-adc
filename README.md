@@ -362,9 +362,10 @@ and the Bitstring, `snarl` to the Koto).
 
 **Play** loops the playhead over the lanes; on the Koto, drawing the `bits` lane
 is live wrap-folding and the `sustain` lane opens and closes the friction gate.
-The `snarl` lane sets how long a snarl lasts: at its resting value, the middle,
-a forceful pluck snarls for 0.3 s to 1.75 s depending on its force; at the
-bottom no pluck snarls at all; at the top it is twice as long, up to 3.5 s. A
+The `snarl` lane sets how long a snarl lasts: in the middle a forceful pluck
+snarls for 0.3 s to 1.75 s depending on its force; at the bottom no pluck
+snarls at all; at the top it is twice as long, up to 3.5 s. It rests a quarter
+of the way up, where a snarl lasts 0.15 s to just under 0.9 s. A
 snarl takes its length from the lane at the moment the pluck starts it, so with
 Play on the same strum snarls long in one part of the loop and short in another.
 The snarl key is not affected.

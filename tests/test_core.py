@@ -1529,7 +1529,9 @@ def test_the_kotos_snarl_lasts_as_long_as_its_lane_says():
     sr, block = 48000, 256
     Koto = ModuloKotoSynth
     rest = Koto.SNARL_LANE_REST
-    assert rest == 0.5 == Koto.DEFAULTS["snarl"], "the lane rests where nothing changes"
+    # `rest` is where the lane leaves the lengths as written. The koto comes
+    # with the lane lower, a quarter of the way up: snarls half as long.
+    assert rest == 0.5 and Koto.DEFAULTS["snarl"] == 0.25
 
     def strum(synth, velocity, burst=True):
         for string in range(6):
@@ -1652,9 +1654,10 @@ def test_the_kotos_snarl_lasts_as_long_as_its_lane_says():
             run()
             return eng.synth._shared_left / sr
 
-        assert "snarl" in eng.automation.lanes and eng.param_targets["snarl"] == rest
+        comes = Koto.DEFAULTS["snarl"]
+        assert "snarl" in eng.automation.lanes and eng.param_targets["snarl"] == comes
         assert "snarl" not in eng.idle_lanes()
-        assert abs(strum_engine(velocity) - usual) < near
+        assert abs(strum_engine(velocity) - usual * comes / rest) < near
         eng.damp_all(); run()
         eng.set_lane_rest("snarl", 0.0); run()
         assert strum_engine(1.0) == 0.0, "the lane at the bottom: no snarl"
@@ -1687,13 +1690,13 @@ def test_the_kotos_snarl_lasts_as_long_as_its_lane_says():
         storage.apply_session(saved, router2, eng2); run(eng2)
         assert eng2.synth_name == "modulokoto" and eng2.param_targets["snarl"] == 0.8
         assert eng2.synth.snarl_f == 0.8
-        # A session from before the lane has none: it rests where it changes
-        # nothing, and what the session does have is still taken.
+        # A session from before the lane has none: it rests where the koto
+        # comes with it, and what the session does have is still taken.
         old = {"synth": "modulokoto", "lanes_by_synth": {"modulokoto": {
             "seconds": 4.0, "lanes": {"gain": {"points": [], "default": 0.7}}}}}
         eng3 = AudioEngine(sr, block, 2, 6)
         storage.apply_session(old, InputRouter(eng3, n_strings=6), eng3); run(eng3)
-        assert eng3.param_targets["snarl"] == rest and eng3.param_targets["gain"] == 0.7
+        assert eng3.param_targets["snarl"] == comes and eng3.param_targets["gain"] == 0.7
         assert eng3.automation.lanes["snarl"].points() == []
         # On the other synths the lane is there (every synth has all seven)
         # and its button is not.

@@ -394,10 +394,11 @@ class ModuloKotoSynth:
 
     # Sane resting values for the automation lanes (0..1). Dry (reverb muddies
     # the chip character), ~7-bit lattice, sustain 0.4 -> friction gate K=4 so
-    # notes ring plucky instead of drone-immortal. The snarl lane rests where
-    # a snarl lasts as long as SNARL_SECONDS says (see SNARL_LANE_REST).
+    # notes ring plucky instead of drone-immortal. The snarl lane rests a
+    # quarter of the way up, by the player's ear (2026-11-28): a snarl then
+    # lasts half as long as SNARL_SECONDS says (see SNARL_LANE_REST).
     DEFAULTS = {"gain": 0.80, "brightness": 0.65, "reverb": 0.10,
-                "drive": 0.0, "bits": 0.80, "sustain": 0.40, "snarl": 0.50}
+                "drive": 0.0, "bits": 0.80, "sustain": 0.40, "snarl": 0.25}
 
     # The burst (see KotoVoice.pluck). These two are the feel of it, and are
     # meant to be tuned by ear.

@@ -35,8 +35,9 @@ LANE_TIPS = {
     "drive": "How hard the overdrive is pushed (strings synth only).",
     "bits": "Bit depth of the bitstring and koto banks.",
     "sustain": "How long notes ring.",
-    "snarl": "How long a snarl lasts (Modulo Koto): none at the bottom, as it\n"
-             "comes in the middle, twice as long at the top.",
+    "snarl": "How long a snarl lasts (Modulo Koto): none at the bottom, up to\n"
+             "1.75 s in the middle, twice that at the top. It rests a quarter\n"
+             "of the way up.",
 }
 
 # The synths in the order their buttons are shown: (name the engine and
