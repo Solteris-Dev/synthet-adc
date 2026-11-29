@@ -12,6 +12,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 
 from . import __version__
 from . import branding
+from .appearance import INSTRUMENT_STYLE, MINT
 
 REPO_URL = "https://github.com/Solteris-Dev/synthet-adc"
 AUTHOR_URL = "https://github.com/Solteris-Dev"
@@ -20,9 +21,9 @@ AUTHOR_URL = "https://github.com/Solteris-Dev"
 ABOUT_TEXT = (
     "Thank you for trying this experimental software! I hope you have fun with it.<br><br>"
     "It's designed to feel like a computer-native instrument. "
-    f"-<a href=\"{AUTHOR_URL}\">Solteris-Dev</a><br>"
+    f'-<a style="color:{MINT}" href="{AUTHOR_URL}">Solteris-Dev</a><br>'
     "Licensed under the Apache License 2.0. Provided as-is, with no warranty.<br>"
-    f'Source code and issue tracker: <a href="{REPO_URL}">{REPO_URL}</a>'
+    f'Source code and issue tracker: <a style="color:{MINT}" href="{REPO_URL}">{REPO_URL}</a>'
 )
 
 THIRD_PARTY_BUNDLED = (
@@ -48,6 +49,7 @@ class AboutDialog(QtWidgets.QDialog):
         super().__init__(parent)
         self.setWindowTitle("About synthet-adc")
         self.setMinimumWidth(420)
+        self.setStyleSheet(INSTRUMENT_STYLE)
         lay = QtWidgets.QVBoxLayout(self)
         lay.setSpacing(10)
 
@@ -77,7 +79,7 @@ class AboutDialog(QtWidgets.QDialog):
         self.versions = QtWidgets.QLabel(
             f"Python {platform.python_version()} · Qt {QtCore.qVersion()} · "
             f"{platform.system()} {platform.release()}")
-        self.versions.setStyleSheet("color:#8a8a96;")
+        self.versions.setProperty("quiet", True)
         self.versions.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
         lay.addWidget(self.versions)
 

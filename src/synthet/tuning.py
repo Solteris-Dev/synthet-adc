@@ -8,6 +8,8 @@ intact, and "Drop chord → tuning" restores it.
 """
 from PySide6 import QtWidgets
 
+from .appearance import INSTRUMENT_STYLE
+
 from .synth import note_name
 
 # Common guitar tunings, low string -> high (MIDI note numbers).
@@ -46,6 +48,7 @@ class TuningDialog(QtWidgets.QDialog):
         self.engine = engine
         self.n = engine.n_strings
         self.setWindowTitle("synthet-adc · Tuning")
+        self.setStyleSheet(INSTRUMENT_STYLE)
         self.setMinimumWidth(340)
         self._building = False
 

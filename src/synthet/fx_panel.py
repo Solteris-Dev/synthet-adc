@@ -13,6 +13,8 @@ import math
 
 from PySide6 import QtCore, QtWidgets
 
+from .appearance import INSTRUMENT_STYLE
+
 from . import overdrive as drive_fx
 from . import reverb as reverb_fx
 
@@ -70,7 +72,7 @@ class EffectTab(QtWidgets.QWidget):
 
         self.note = QtWidgets.QLabel("")
         self.note.setWordWrap(True)
-        self.note.setStyleSheet("color:#8a8a96;")
+        self.note.setProperty("quiet", True)
         if note is not None:
             form.addRow(self.note)
 
@@ -167,6 +169,7 @@ class FxPanel(QtWidgets.QDialog):
         self.key_target = key_target
         self.fixed_keys = fixed_keys
         self.setWindowTitle("synthet-adc · FX")
+        self.setStyleSheet(INSTRUMENT_STYLE)
         self.setMinimumWidth(440)
         lay = QtWidgets.QVBoxLayout(self)
 
@@ -193,7 +196,7 @@ class FxPanel(QtWidgets.QDialog):
         lay.addWidget(self.tabs)
 
         self.dropouts = QtWidgets.QLabel("")
-        self.dropouts.setStyleSheet("color:#8a8a96;")
+        self.dropouts.setProperty("quiet", True)
         self.dropouts.setToolTip("Times the sound card ran out of audio because "
                                  "the computer was too slow to keep up. If this "
                                  "climbs while you play, please report it.\n"

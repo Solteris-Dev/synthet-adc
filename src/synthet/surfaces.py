@@ -13,10 +13,11 @@ import time
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
-from .input_router import Mode, Role
+from .appearance import AMBER, EDGE, EDITOR, INK, MINT, PANEL, SECONDARY
+from .input_router import MODE_LABELS, Mode, Role
 from .keymap import UNSHIFTED, typed_key
 from .levels import DEFAULT_MASTER_PERCENT, master_db
-from .synth import midi_to_hz  # noqa: F401  (handy for future string labels)
+from .synth import note_name
 
 LANE_COLORS = {
     "gain": QtGui.QColor(120, 210, 255),
@@ -58,7 +59,7 @@ SYNTH_BUTTONS = (
      "Clean plucked strings. The one synth the overdrive runs on."),
 )
 DEFAULT_SYNTH = SYNTH_BUTTONS[0][0]
-SYNTH_COLOR = QtGui.QColor(214, 214, 228)
+SYNTH_COLOR = QtGui.QColor(MINT)
 
 # Rest strips. When the window fills the screen the cursor cannot leave the
 # play surface sideways, so there is no way to hover from one string to a
@@ -87,6 +88,7 @@ MUTE_HOLD_SECONDS = 0.6
 
 REST_FRACTION = 0.08            # of the surface's width, each side
 REST_MIN, REST_MAX = 56, 160    # pixels
+GUIDE_GAP = 26
 
 
 class PerformanceSurface(QtWidgets.QWidget):
@@ -107,7 +109,7 @@ class PerformanceSurface(QtWidgets.QWidget):
         self._plain_name = {}           # physical key -> its name without Shift
         # Small enough to fit a half- or quarter-screen tile; below its
         # minimum a window's panels are drawn over one another.
-        self.setMinimumSize(480, 180)
+        self.setMinimumSize(482, 150)
         self.setMouseTracking(True)
         self.setTabletTracking(True)
         self.setFocusPolicy(QtCore.Qt.StrongFocus)
@@ -221,6 +223,9 @@ class PerformanceSurface(QtWidgets.QWidget):
     def _string_rows(self):
         """The pixel row each string is drawn on."""
         h = self.height()
+        if h >= 150 and round(self.router.string_y(0) * h) < GUIDE_GAP:
+            span = h - 2 * GUIDE_GAP
+            return [GUIDE_GAP + round(i * span / (self.n - 1)) for i in range(self.n)]
         return [int(round(self.router.string_y(i) * h)) for i in range(self.n)]
 
     def _router_y(self, y):
@@ -518,7 +523,8 @@ class PerformanceSurface(QtWidgets.QWidget):
         # flicker" in Settings widens the gap, within the same limits.
         reds = SNARL_REDS[bool(self.strong_flicker)]
         beat = int(time.perf_counter() * SNARL_TURNS_SHOWN) // SNARL_PULSE_TURNS % 2
-        p.fillRect(r, blend((16, 16, 20), (30, 17, 36), reds[beat]))
+        background = blend((17, 29, 34), (33, 27, 38), reds[beat])
+        p.fillRect(r, background)
         # The strings take turns on the wire 1500 times a second, far too
         # fast to see or to draw. The panel shows the same thing slowed down
         # to SNARL_TURNS_SHOWN turns a second: the string whose turn it is
@@ -529,11 +535,17 @@ class PerformanceSurface(QtWidgets.QWidget):
         if snarl > 0.0 and len(ringing) > 1:
             turn = ringing[int(time.perf_counter() * SNARL_TURNS_SHOWN) % len(ringing)]
         f = p.font(); f.setPointSize(10); p.setFont(f)
-        small = QtGui.QFont(f); small.setPointSize(9)
+        small = QtGui.QFont(f); small.setPointSize(10)
         readout_y, hint_y = self._text_lines(p.fontMetrics(), QtGui.QFontMetrics(small))
 
+        guide = self.guide if self.guide is not None and not self.guide.done else None
         if self.router.role_of("mouse") is Role.PITCH:
-            self._paint_pitch_guides(p, r, readout_y)
+            p.save()
+            if guide is not None:
+                below_guide = r.adjusted(0, self._string_rows()[0], 0, 0)
+                p.setClipRect(below_guide)
+            self._paint_pitch_guides(p, r, readout_y if guide is None else None)
+            p.restore()
 
         # What is drawn is exactly what plucks: the strings run from edge to
         # edge, or with rest strips from one strip's edge to the other's, and
@@ -541,12 +553,15 @@ class PerformanceSurface(QtWidgets.QWidget):
         rest = self.rest_width()
         left, right = self._strings_span()
         if rest:
-            shade = blend((24, 24, 31), (40, 25, 48), (54, 20, 32))
+            shade = blend((24, 39, 45), (40, 30, 48), (54, 20, 32))
             p.fillRect(QtCore.QRect(0, 0, rest, r.height()), shade)
             p.fillRect(QtCore.QRect(right, 0, r.width() - right, r.height()), shade)
 
-        guide = self.guide if self.guide is not None and not self.guide.done else None
         lit = guide.lit() if guide is not None else {}
+        notes = ()
+        if guide is None and self.show_readout:
+            bank = getattr(self.router.engine, "synth", None)
+            notes = getattr(bank, "base", ())
         for i, row in enumerate(self._string_rows()):
             y = r.top() + row
             glow = max(self._flash[i], lit.get(i, 0.0))
@@ -559,43 +574,79 @@ class PerformanceSurface(QtWidgets.QWidget):
                 else:
                     glow *= 1.0 - 0.7 * snarl
                     dimmed = 1.0 - 0.45 * snarl
-            base = int((70 + 120 * glow) * dimmed)
-            # Blue-grey as usual; amber while Shift is down.
-            pen = QtGui.QPen(blend((base, base, min(255, base + 40)),
+            base = int((69 + 120 * glow) * dimmed)
+            # The highlight follows the same color as the output meter.
+            pen = QtGui.QPen(blend((base, min(255, base + 23), min(255, base + 29)),
                                    (min(255, base + 65), base + 5, max(0, base - 35))),
                              1 + 2 * glow)
             p.setPen(pen)
             p.drawLine(left, y, right, y)
             if rest:                    # a mark to aim at from inside the strip
-                p.setPen(QtGui.QColor(62, 62, 76))
+                p.setPen(QtGui.QColor(EDGE))
                 p.drawLine(left - 12, y, left - 3, y)
                 p.drawLine(right + 3, y, right + 12, y)
+            if i < len(notes):
+                self._paint_string_note(p, right, y, notes[i], background, glow)
 
-        # Mode and pitch readout, on one line above the first string.
+        # Playing instruction and pitch readout, above the first string.
         text_x = left + 4 if rest else r.left() + 12
         if guide is not None:
             self._paint_guide(p, r, guide, left, right)      # in the readout's place
             p.setFont(f)
         else:
             self._skip_rect = None
-        if readout_y is not None and guide is None:
-            mode = f"Mode: {self.router.mode.name}"
-            p.setPen(QtGui.QColor(150, 210, 255))
-            p.drawText(text_x, readout_y, mode)
-            if self._pitch_label:
-                p.setPen(QtGui.QColor(255, 220, 150))
-                p.drawText(text_x + p.fontMetrics().horizontalAdvance(mode) + 18,
-                           readout_y, f"Pitch: {self._pitch_label}")
+        top_y = readout_y
+        if top_y is None and self.show_hints:
+            top_y = min(20, self._string_rows()[0] - p.fontMetrics().descent() - 1)
+        if top_y is not None and guide is None:
+            fm = p.fontMetrics()
+            pitch_x = right - 12
+            if readout_y is not None:
+                mouse_bends = self.router.role_of("mouse") is Role.PITCH
+                if mouse_bends:
+                    pitch_x -= fm.horizontalAdvance(self.pitch_readout())
+                else:
+                    pitch = self._pitch_label
+                    if not pitch or pitch == "open strings":
+                        pitch = "Open strings"
+                    pitch_x -= fm.horizontalAdvance(pitch)
+                    p.setPen(QtGui.QColor(AMBER))
+                    p.drawText(pitch_x, top_y, pitch)
+            if self.show_hints:
+                muted = getattr(self.router.engine, "muted", False)
+                hint = _mode_hint(self.router.mode, self.router.keymap, self.router.hover_strum,
+                                  muted=muted)
+                p.setPen(QtGui.QColor(AMBER if muted else INK))
+            else:
+                hint = MODE_LABELS[self.router.mode] + EXPERIMENTAL.get(self.router.mode, "")
+                p.setPen(QtGui.QColor(SECONDARY))
+            if top_y >= fm.ascent():
+                shown = fm.elidedText(hint, QtCore.Qt.ElideRight, max(0, pitch_x - text_x - 12))
+                p.drawText(text_x, top_y, shown)
 
-        # How to play, on one line below the last string.
+        # Keep the full controls reference one key away.
         if hint_y is not None:
-            hint = _mode_hint(self.router.mode, self.router.keymap)
-            if rest:
-                hint += " · the side strips let you move without strumming"
-            p.setPen(QtGui.QColor(110, 110, 125))
             p.setFont(small)
-            p.drawText(text_x, hint_y, hint)
+            fm = p.fontMetrics()
+            reference = "F1  Controls"
+            reference_x = right - 12 - fm.horizontalAdvance(reference)
+            p.setPen(QtGui.QColor(SECONDARY))
+            p.drawText(reference_x, hint_y, reference)
+            if rest:
+                p.drawText(text_x, hint_y, "Use the side strips to move without strumming")
             p.setFont(f)
+
+    def _paint_string_note(self, p, right, row, note, background, glow):
+        """Mark the pitch assigned to the string for its next normal pluck."""
+        label = note_name(note)
+        metrics = p.fontMetrics()
+        width = metrics.horizontalAdvance(label)
+        height = metrics.height()
+        x = right - width - 14
+        box = QtCore.QRect(x - 4, row - height // 2, width + 8, height)
+        p.fillRect(box, background)
+        p.setPen(QtGui.QColor(MINT if glow > 0.3 else SECONDARY))
+        p.drawText(x, box.top() + metrics.ascent(), label)
 
     def _guide_keys(self, prefix):
         """The keys bound to the controls whose names start with `prefix`."""
@@ -808,7 +859,7 @@ class PerformanceSurface(QtWidgets.QWidget):
             if readout - readout_metrics.ascent() < -2:      # would be cut off at the top
                 readout = None
         if self.show_hints:
-            hint = max(h - 12, last + hint_metrics.ascent() + 1)
+            hint = max(h - 7, last + hint_metrics.ascent() + 1)
             if hint + hint_metrics.descent() > h + 1:        # cut off at the bottom
                 hint = None
         return readout, hint
@@ -857,8 +908,10 @@ class PerformanceSurface(QtWidgets.QWidget):
         p.setPen(QtGui.QPen(QtGui.QColor(255, 210, 130), 2))
         p.drawLine(x, r.top(), x, r.bottom())
         if readout_y is not None:
-            p.setPen(QtGui.QColor(255, 210, 130))
-            p.drawText(r.right() - 120, readout_y, self.pitch_readout())
+            p.setPen(QtGui.QColor(AMBER))
+            label = self.pitch_readout()
+            p.drawText(r.right() - 12 - p.fontMetrics().horizontalAdvance(label),
+                       readout_y, label)
 
 
 class EnvelopeEditor(QtWidgets.QWidget):
@@ -884,7 +937,7 @@ class EnvelopeEditor(QtWidgets.QWidget):
         self.hidden_lanes = set()        # lanes the current synth does not use
         self.show_help = True            # the line of help; off in Settings
         self._undo, self._redo = [], []  # lane states: (name, points, default)
-        self.setMinimumHeight(100)
+        self.setMinimumHeight(80)
         self.setMouseTracking(True)
         self.timer = QtCore.QTimer(self)
         self.timer.timeout.connect(self.update)
@@ -1044,13 +1097,13 @@ class EnvelopeEditor(QtWidgets.QWidget):
         p = QtGui.QPainter(self)
         p.setRenderHint(QtGui.QPainter.Antialiasing)
         r = self.rect()
-        p.fillRect(r, QtGui.QColor(22, 22, 28))
+        p.fillRect(r, QtGui.QColor(EDITOR))
 
         # Time grid: a line per second (per 5 s on a long loop), so the
         # spacing shows the loop's length as the wheel changes it.
         seconds = self.automation.seconds
         every = 1 if seconds <= 20 else 5
-        p.setPen(QtGui.QColor(45, 45, 55))
+        p.setPen(QtGui.QColor(EDGE))
         tick = every
         while tick < seconds - 1e-9:
             x = r.left() + tick / seconds * r.width()
@@ -1079,16 +1132,13 @@ class EnvelopeEditor(QtWidgets.QWidget):
         # Playhead.
         ph = self.automation.playhead / max(1e-6, self.automation.seconds)
         x = r.left() + ph * r.width()
-        p.setPen(QtGui.QPen(QtGui.QColor(160, 220, 255), 1))
+        p.setPen(QtGui.QPen(QtGui.QColor(MINT), 1))
         p.drawLine(int(x), r.top(), int(x), r.bottom())
 
-        p.setPen(LANE_COLORS.get(self.active_lane, QtGui.QColor(220, 220, 220)))
         f = p.font(); f.setPointSize(9); p.setFont(f)
         label = ""
         if self.show_help:
-            label = (f"editing: {self.active_lane}  (L-drag draw · R-click reset · "
-                     f"R-drag move · Ctrl+Z undo)   loop {self.automation.seconds:g} s "
-                     "(wheel)")
+            label = f"{self.active_lane.capitalize()}  ·  {seconds:g} s loop"
         # Optional per-synth readout of the value under the playhead (e.g. the
         # Bitstring shows the current bit depth on its `bits` lane).
         readout = getattr(self.engine.synth, "lane_readout", None)
@@ -1096,9 +1146,37 @@ class EnvelopeEditor(QtWidgets.QWidget):
             val = self.automation.lane(self.active_lane).sample(self.automation.playhead)
             tag = readout(self.active_lane, val)
             if tag:
-                label += f"   →  {tag}" if label else tag
+                label += f"  ·  {tag}" if label else tag
         if label:
-            p.drawText(r.left() + 8, r.top() + 16, label)
+            fm = p.fontMetrics()
+            width = max(0, r.width() - 20)
+            label = fm.elidedText(label, QtCore.Qt.ElideRight, width)
+            hint = "Drag to draw · Right-click resets · Wheel changes loop"
+            hint_x = r.right() - fm.horizontalAdvance(hint) - 10
+            p.fillRect(r.left(), r.top(), fm.horizontalAdvance(label) + 20,
+                       fm.height() + 6, QtGui.QColor(EDITOR))
+            p.setPen(LANE_COLORS.get(self.active_lane, QtGui.QColor(INK)))
+            p.drawText(r.left() + 10, r.top() + 3 + fm.ascent(), label)
+            if self.show_help and hint_x > fm.horizontalAdvance(label) + 28:
+                p.fillRect(hint_x - 6, r.top(), r.right() - hint_x + 7,
+                           fm.height() + 6, QtGui.QColor(EDITOR))
+                p.setPen(QtGui.QColor(SECONDARY))
+                p.drawText(hint_x, r.top() + 3 + fm.ascent(), hint)
+
+
+class InstrumentLayout(QtWidgets.QVBoxLayout):
+    """Reserve enough height to lay the bars out at the minimum width."""
+
+    def minimumSize(self):
+        size = super().minimumSize()
+        margins = self.contentsMargins()
+        width = size.width() - margins.left() - margins.right()
+        height = size.height()
+        for index in range(self.count()):
+            item = self.itemAt(index)
+            if item.hasHeightForWidth():
+                height += max(0, item.heightForWidth(width) - item.minimumSize().height())
+        return QtCore.QSize(size.width(), height)
 
 
 class WrapLayout(QtWidgets.QLayout):
@@ -1146,7 +1224,7 @@ class WrapLayout(QtWidgets.QLayout):
         return QtCore.QSize(width + m.left() + m.right(), height + m.top() + m.bottom())
 
     def minimumSize(self):
-        """One item per row."""
+        """Width of the widest group and height of a single row."""
         m = self.contentsMargins()
         hints = [item.sizeHint() for item in self._items]
         return QtCore.QSize(max((h.width() for h in hints), default=0) + m.left() + m.right(),
@@ -1193,12 +1271,16 @@ class StatusLabel(QtWidgets.QLabel):
     """Status text that cannot push the bar wider: a long message (a saved
     file's full path, say) is shortened with an ellipsis in the middle, and
     the whole of it is in the tooltip."""
-    MAX_WIDTH = 280
-    full_text = ""
+    def __init__(self, width):
+        super().__init__()
+        self.full_text = ""
+        self.setFixedWidth(width)
+        self.setProperty("quiet", True)
+        self.setTextFormat(QtCore.Qt.PlainText)
 
     def setText(self, text):
         self.full_text = text
-        shown = self.fontMetrics().elidedText(text, QtCore.Qt.ElideMiddle, self.MAX_WIDTH)
+        shown = self.fontMetrics().elidedText(text, QtCore.Qt.ElideMiddle, self.width())
         self.setToolTip(text if shown != text else "")
         super().setText(shown)
 
@@ -1216,7 +1298,7 @@ class LevelMeter(QtWidgets.QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setFixedSize(56, 12)
+        self.setFixedSize(42, 12)
         self._lit = 0                    # pixels of the bar that are lit
         self.set_output("")
 
@@ -1253,12 +1335,12 @@ class LevelMeter(QtWidgets.QWidget):
     def paintEvent(self, ev):
         p = QtGui.QPainter(self)
         r = self.rect().adjusted(0, 0, -1, -1)
-        p.setPen(QtGui.QColor(70, 70, 84))
-        p.setBrush(QtGui.QColor(16, 16, 20))
+        p.setPen(QtGui.QColor(EDGE))
+        p.setBrush(QtGui.QColor(PANEL))
         p.drawRect(r)
         if self._lit:
             p.fillRect(QtCore.QRect(1, 1, self._lit, r.height() - 1),
-                       QtGui.QColor(150, 210, 255))
+                       QtGui.QColor(MINT))
 
 
 def _group(*widgets):
@@ -1266,7 +1348,7 @@ def _group(*widgets):
     box = QtWidgets.QWidget()
     lay = QtWidgets.QHBoxLayout(box)
     lay.setContentsMargins(0, 0, 0, 0)
-    lay.setSpacing(6)
+    lay.setSpacing(5)
     for w in widgets:
         lay.addWidget(w)
     return box
@@ -1277,9 +1359,10 @@ def _chip_style(color):
     with coloured text, and filled with the colour when it is the one picked.
     Dark like the editor, so a lane's colour reads as its curve does there."""
     c = color
-    return (f"QPushButton{{color:{c.name()}; background:#16161c; "
-            f"border:1px solid {c.darker(170).name()}; border-radius:3px; padding:2px 9px;}}"
-            f"QPushButton:checked{{color:#101014; background:{c.name()}; "
+    return (f"QPushButton{{color:{c.name()}; background:{PANEL}; "
+            f"border:1px solid {c.darker(185).name()}; border-radius:4px; padding:3px 6px;}}"
+            f"QPushButton:hover{{border-color:{c.name()};}}"
+            f"QPushButton:checked{{color:{PANEL}; background:{c.name()}; "
             f"border-color:{c.name()};}}")
 
 
@@ -1307,6 +1390,7 @@ class FxBar(QtWidgets.QWidget):
         super().__init__(parent)
         self.btnPlay = QtWidgets.QPushButton("▶ Play")
         self.btnPlay.setCheckable(True)
+        self.btnPlay.setAccessibleName("Play envelope loop")
         self.btnPlay.setToolTip("Loop the playhead over the envelopes below, "
                                 "so the drawn curves drive the sound")
         self.btnPlay.toggled.connect(self.playToggled.emit)
@@ -1329,10 +1413,10 @@ class FxBar(QtWidgets.QWidget):
         self.btnFx.setToolTip("Effect settings. The panel stays open while you play.")
         self.btnFx.clicked.connect(self.fxRequested.emit)
 
-        self.wrap = WrapLayout(self)
+        self.wrap = WrapLayout(self, hspacing=8)
         self.wrap.setContentsMargins(6, 2, 6, 2)
-        self.wrap.addWidget(_group(self.btnPlay))
-        self.wrap.addWidget(_group(QtWidgets.QLabel("Envelope:"), *self.lanes.values()))
+        self.wrap.addWidget(_group(QtWidgets.QLabel("Envelope"), self.btnPlay))
+        self.wrap.addWidget(_group(*self.lanes.values()))
         self.wrap.addWidget(_group(self.btnFx))
         _keys_stay_with_the_surface(self)
 
@@ -1379,21 +1463,22 @@ class ControlBar(QtWidgets.QWidget):
         super().__init__(parent)
 
         self.btnRec = QtWidgets.QPushButton("● Rec"); self.btnRec.setCheckable(True)
+        self.btnRec.setObjectName("record")
         self.btnRec.setToolTip("Record what you play to a WAV in Music/synthet-adc")
         self.btnRec.toggled.connect(self.recordToggled.emit)
 
         # Emergency kill switch. Red when engaged; also bound to Esc in app.py.
         self.btnMute = QtWidgets.QPushButton("🔇 Mute"); self.btnMute.setCheckable(True)
+        self.btnMute.setObjectName("mute")
         self.btnMute.setToolTip("Kill every sound at once (Esc). Nothing that was "
                                 "ringing comes back when you unmute.")
-        self.btnMute.setStyleSheet("QPushButton:checked{background:#a03040;color:white;}")
         self.btnMute.toggled.connect(self.muteToggled.emit)
 
         # Master volume. Starts at DEFAULT_MASTER_PERCENT; app.py restores the
         # player's own level if one was saved.
         self.volume = QtWidgets.QSlider(QtCore.Qt.Horizontal)
         self.volume.setRange(0, 100)
-        self.volume.setFixedWidth(110)
+        self.volume.setFixedWidth(64)
         # No keyboard focus: with focus, End would jump it to full volume and
         # the playing keys would stop reaching the surface.
         self.volume.setFocusPolicy(QtCore.Qt.NoFocus)
@@ -1403,16 +1488,15 @@ class ControlBar(QtWidgets.QWidget):
         self.level = LevelMeter()
 
         self.mode = QtWidgets.QComboBox()
+        self.mode.setAccessibleName("Playing mode")
         for m in Mode:
-            # The name is what the list says and what it stands for; a mode
-            # that is not ready says so beside its name.
-            self.mode.addItem(m.name + EXPERIMENTAL.get(m, ""), m.name)
+            self.mode.addItem(MODE_LABELS[m] + EXPERIMENTAL.get(m, ""), m.name)
         self.mode.setToolTip(
             "What the mouse and the keyboard each do.\n"
-            "MOUSE_STRUM: the mouse strums, the keyboard picks the chord.\n"
-            "MOUSE_PITCH: the mouse bends the pitch, the keyboard plucks.\n"
-            "DUAL_ANALOG: a tablet pen bends, the mouse strums, the keyboard damps.\n"
-            "    Experimental: on the one real tablet tried so far the pen did not work.\n"
+            "Mouse strums. The keyboard picks the chord.\n"
+            "Mouse bends pitch. The keyboard plucks.\n"
+            "Tablet pitch (experimental). The mouse strums and the keyboard damps.\n"
+            "The tablet pen did not work on the hardware tried so far.\n"
             "F1 lists every control.")
         self.mode.currentIndexChanged.connect(
             lambda _i: self.modeChanged.emit(self.mode.currentData()))
@@ -1444,36 +1528,43 @@ class ControlBar(QtWidgets.QWidget):
         self.btnTuning.clicked.connect(self.tuningRequested.emit)
 
         self.snap = QtWidgets.QCheckBox("Snap")
-        self.snap.setToolTip("MOUSE_PITCH and DUAL_ANALOG: bends land on in-tune "
+        self.snap.setToolTip("In either pitch-bend mode, bends land on in-tune "
                              "semitones (off = continuous, microtonal)")
         self.snap.toggled.connect(self.snapToggled.emit)
 
-        self.btnSettings = QtWidgets.QPushButton("⚙")
-        self.btnSettings.setToolTip("Settings, the list of controls (F1) and About")
-        self.btnSettings.setFixedWidth(34)
+        self.btnSettings = QtWidgets.QPushButton("⚙ Settings")
+        self.btnSettings.setToolTip("Settings and Help, including First Steps and the demo")
         self.btnSettings.clicked.connect(self.settingsRequested.emit)
 
         self.btnSave = QtWidgets.QPushButton("Save…")
         self.btnLoad = QtWidgets.QPushButton("Load…")
+        for button in (self.btnSettings, self.btnSave, self.btnLoad):
+            button.setProperty("fileAction", True)
         self.btnSave.setToolTip("Save a session: mode, synth, tuning, envelopes "
                                 "and FX settings")
-        self.btnLoad.setToolTip("Load a saved session, or play a MIDI file (.mid) on the strings")
+        self.btnLoad.setToolTip("Load a saved session, or play a MIDI file or a demo")
         self.btnSave.clicked.connect(self.saveRequested.emit)
         self.btnLoad.clicked.connect(self.loadRequested.emit)
 
-        self.status = StatusLabel("")
-        self.status.setStyleSheet("color:#8a8a96;")
+        self.output = StatusLabel(116)
+        self.status = StatusLabel(90)
+        wordmark = QtWidgets.QLabel("synthet-adc")
+        wordmark.setObjectName("wordmark")
+        file_hint = QtWidgets.QLabel("MIDI/demo")
+        file_hint.setProperty("quiet", True)
 
         # Groups stay whole; the bar wraps between them when the window is
         # narrow. The last group sits at the right-hand edge.
-        self.wrap = WrapLayout(self)
+        self.wrap = WrapLayout(self, hspacing=8)
         self.wrap.setContentsMargins(6, 4, 6, 4)
         label = QtWidgets.QLabel
         for group in (
+            _group(wordmark, self.output),
             _group(self.btnRec, self.btnMute, label("Vol:"), self.volume, self.level),
-            _group(label("Mode:"), self.mode, self.snap),
-            _group(label("Synth:"), *self.synths.values(), self.warble, self.btnTuning),
-            _group(self.status, self.btnSettings, self.btnSave, self.btnLoad),
+            _group(self.mode, self.snap),
+            _group(*self.synths.values()),
+            _group(self.warble, self.btnTuning),
+            _group(self.status, self.btnSettings, self.btnSave, self.btnLoad, file_hint),
         ):
             self.wrap.addWidget(group)
         _keys_stay_with_the_surface(self)
@@ -1539,22 +1630,17 @@ class ControlBar(QtWidgets.QWidget):
         self.snap.blockSignals(False)
 
 
-def _mode_hint(mode: Mode, keymap) -> str:
-    """One line on how to play in this mode, written from the key map so it
-    always shows the keys as they are bound now."""
-    def keys(prefix):
-        return " ".join(keymap.keys(prefix)) or "(no key)"
-
-    if mode is Mode.MOUSE_STRUM:
-        hint = (f"Sweep the cursor across the strings, or click one · pluck: {keys('pick_')} · "
-                f"chords: {keys('root_')} · open: {keys('open')} · "
-                f"chord type: {keys('quality_')}")
-    elif mode is Mode.MOUSE_PITCH:
-        hint = f"Drag left↔right to bend · right-click resets · pluck: {keys('pluck_')}"
-    else:
-        hint = "Experimental: tablet frets pitch · mouse strums"
-    return (hint + f" · all: {keys('strum_all')} · choke: {keys('choke')} (hold: mute)"
-            f" · snarl: {keys('snarl')} · F1: all controls")
+def _mode_hint(mode: Mode, keymap, hover=True, muted=False) -> str:
+    """One immediately playable gesture for the current mode."""
+    if muted:
+        return "Muted · Press Esc to unmute"
+    if mode is Mode.MOUSE_PITCH:
+        pluck = keymap.key("pluck_1")
+        return (f"Press {pluck} to play · Drag left or right to bend" if pluck
+                else "Drag left or right to bend")
+    if hover:
+        return "Move across the strings to play"
+    return "Hold the left button and drag across the strings"
 
 
 _NOT_A_KEY = (QtCore.Qt.Key_Shift, QtCore.Qt.Key_Control, QtCore.Qt.Key_Alt,

@@ -559,6 +559,7 @@ def test_app_constructs_and_wires():
         from PySide6.QtTest import QTest
         from synthet import keymap as km
         from synthet.controls import ControlsDialog
+        from synthet.input_router import MODE_LABELS, Mode
         from synthet.surfaces import _mode_hint
         keys = win.router.keymap
         assert keys.is_default()
@@ -569,7 +570,7 @@ def test_app_constructs_and_wires():
         assert cd.buttons["root_1"].text() == "A" and cd.buttons["choke"].text() == "Space"
         assert all(b.focusPolicy() == QtCore.Qt.NoFocus for b in cd.buttons.values())
         shown = " ".join(w.text() for w in cd.findChildren(QtWidgets.QLabel))
-        for expected in ("MOUSE_STRUM", "MOUSE_PITCH", "DUAL_ANALOG", "Ctrl+Z", "F1",
+        for expected in (*MODE_LABELS.values(), "Experimental", "Ctrl+Z", "F1",
                          "Right-drag", "Mouse wheel", "Esc"):
             assert expected in shown, f"the Controls window should mention {expected}"
 
@@ -607,11 +608,10 @@ def test_app_constructs_and_wires():
         key(QtCore.Qt.Key_Escape)
         assert cd._listening is None
 
-        # The instrument plays with the new keys straight away, and the hint
-        # line on the surface names them.
+        # The instrument plays with the new keys straight away, and the
+        # Controls reference shows the active bindings.
         win.router.set_mode("MOUSE_STRUM")
-        hint = _mode_hint(win.router.mode, keys)
-        assert "Space Up D" in hint and "F1" in hint
+        assert cd.buttons["root_1"].text() == "Space" and cd.buttons["root_2"].text() == "Up"
         win.surface.setFocus()
         played = []
         real_chord = win.engine.set_chord
@@ -628,8 +628,12 @@ def test_app_constructs_and_wires():
         # Default keys puts everything back.
         cd.btnDefaults.click()
         assert keys.is_default() and cd.buttons["root_1"].text() == "A"
-        assert "A S D F G H J K" in _mode_hint(win.router.mode, keys)
+        assert cd.buttons["root_2"].text() == "S"
         assert len(changes) == 4
+        pitch_keys = km.KeyMap()
+        pitch_keys.bind("pluck_1", "Up")
+        assert "Press Up to play" in _mode_hint(Mode.MOUSE_PITCH, pitch_keys)
+        assert "Hold the left button" in _mode_hint(Mode.MOUSE_STRUM, keys, hover=False)
         cd.close()
         # Settings has the way in.
         opened = []
@@ -649,8 +653,7 @@ def test_app_constructs_and_wires():
         metrics = s.fontMetrics()
         for height in (180, 217, 300, 620):
             s.resize(s.width(), height)
-            first = win.router.string_y(0) * height
-            last = win.router.string_y(s.n - 1) * height
+            first, *_, last = s._string_rows()
             readout_y, hint_y = s._text_lines(metrics, metrics)
             # A line that cannot fit its gap is left out; one that is drawn
             # never touches a string. With room, both are there.
@@ -896,6 +899,69 @@ def test_app_constructs_and_wires():
 
         win.close()
     finally:
+        sd.OutputStream = orig
+
+
+def test_wrapped_bars_leave_the_instrument_playable():
+    from PySide6 import QtWidgets
+    from synthet import app as app_module
+    from synthet.input_router import MODE_LABELS, Mode
+
+    orig = sd.OutputStream
+    sd.OutputStream = DummyStream
+    qapp = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    win = None
+    try:
+        win = app_module.Main()
+        win.show()
+        qapp.processEvents()
+        minimum = win.minimumSize()
+        assert minimum.width() >= 498 and minimum.height() >= 376
+        assert [win.controls.mode.itemData(i) for i in range(win.controls.mode.count())] == [
+            mode.name for mode in Mode]
+        assert win.controls.mode.currentText() == MODE_LABELS[Mode.MOUSE_STRUM]
+        assert win.controls.mode.itemText(2).endswith("(experimental)")
+        assert win.controls.btnLoad.toolTip() == "Load a saved session, or play a MIDI file or a demo"
+
+        outer = win.centralWidget()
+        margins = outer.layout().contentsMargins()
+        gutter = margins.left() + margins.right()
+        widths = {minimum.width(), 1336, 1600}
+        for bar in (win.controls, win.fxbar):
+            previous = len(bar.wrap.rows(minimum.width() - gutter))
+            for width in range(minimum.width() + 1, 1601):
+                rows = len(bar.wrap.rows(width - gutter))
+                if rows != previous:
+                    widths.update((width - 1, width))
+                    previous = rows
+
+        for width in sorted(widths):
+            win.resize(width, minimum.height())
+            qapp.processEvents()
+            panes = (win.controls, win.surface, win.fxbar, win.envelope)
+            for above, below in zip(panes, panes[1:]):
+                assert above.geometry().bottom() < below.geometry().top(), (width, above, below)
+            assert all(outer.rect().contains(pane.geometry()) for pane in panes), width
+            for bar in (win.controls, win.fxbar):
+                for i in range(bar.wrap.count()):
+                    group = bar.wrap.itemAt(i).widget()
+                    assert bar.rect().contains(group.geometry()), (width, group.geometry())
+            rows = win.surface._string_rows()
+            assert win.surface.height() >= 150 and rows[0] >= 26
+            assert rows == sorted(set(rows))
+
+        win.resize(minimum)
+        qapp.processEvents()
+        for start in (win.start_first_steps, win.start_demo):
+            start()
+            win.surface.grab()
+            hit = win.surface._skip_rect
+            assert hit and win.surface.rect().contains(hit)
+            assert hit.bottom() < win.surface._string_rows()[0]
+            win.surface.guide.skip()
+    finally:
+        if win is not None:
+            win.close()
         sd.OutputStream = orig
 
 
@@ -2044,12 +2110,11 @@ def test_a_newcomers_first_moves_are_heard():
             for _ in range(n):
                 win.engine._callback(out, 256, None, None)
 
-        # Where the sound is going is said by name, in three places. (A MIDI
-        # port that would not open has the status line to itself; whether
-        # one does depends on the machine and on what else is running.)
-        said = win.controls.status.full_text
-        assert win.midi.error or said.startswith("Sound: Speakers (Test Audio)"), said
-        assert "MIDI: none" not in said, "the device's name is made to share the line for nothing"
+        # The output label survives messages in the status field.
+        said = win.controls.output.full_text
+        assert said == "Sound: Speakers (Test Audio)", said
+        win.controls.status.setText("Saved session.json")
+        assert win.controls.output.full_text == said
         assert "Speakers (Test Audio)" in win.controls.level.toolTip()
         win._on_fx()
         assert "Speakers (Test Audio)" in win.fx_panel.dropouts.text()
@@ -2951,6 +3016,8 @@ if __name__ == "__main__":
     print("test_qt_binding_counts_references_correctly: OK")
     test_app_constructs_and_wires()
     print("test_app_constructs_and_wires: OK")
+    test_wrapped_bars_leave_the_instrument_playable()
+    print("test_wrapped_bars_leave_the_instrument_playable: OK")
     test_app_opens_without_an_audio_device()
     print("test_app_opens_without_an_audio_device: OK")
     test_takes_and_sessions_are_not_lost()
