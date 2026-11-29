@@ -2615,8 +2615,21 @@ def test_the_app_plays_a_demo_of_itself():
         session_path = os.path.join(folder, "session.json")
         with open(session_path, "w", encoding="utf-8") as f:
             json.dump(saved, f)
-        assert win.open_file(session_path) is True and s.guide is None
+        saved["mode"], saved["synth"] = "DUAL_ANALOG", "bitstring"
+        with open(session_path, "w", encoding="utf-8") as f:
+            json.dump(saved, f)
+        # Loaded while a demo plays (Load… does both, so it will happen):
+        # the demo is stopped first, and puts nothing of its own back over
+        # the session.
+        assert win.start_demo()
+        run(0.3)
+        assert win.router.mode.name == "MOUSE_STRUM"
+        assert win.open_file(session_path) is True and s.guide is None and win._demo is None
+        win.engine._callback(out, 256, None, None)
         assert win.router.pitch_range == 12.0 and warned == []
+        assert win.router.mode.name == "DUAL_ANALOG" and win.engine.synth_name == "bitstring", \
+            "the demo's ending undid the session that was loaded"
+        assert win.controls.synth_name() == "bitstring"
         # A file that is neither is taken for a session, which says so.
         with open(path, "w", encoding="utf-8") as f:
             f.write("[1, 2, 3]")

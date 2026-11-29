@@ -799,6 +799,9 @@ class Main(QtWidgets.QMainWindow):
             self.open_file(path)
 
     def _load_session_from(self, path):
+        # A demo that is playing is stopped first: when it ended it would
+        # put the chord or the synth it had found back over the session.
+        self.stop_demo()
         # apply_session checks the whole file before it changes anything, so
         # a file that is not a session leaves everything as it was, and one
         # with an unusable part loads without that part.
