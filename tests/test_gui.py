@@ -1869,7 +1869,20 @@ def test_saved_keys_are_checked_against_what_qt_calls_them():
             name = key_name(ev)
             assert len(name) == 1 and is_key_name(name) and km.can_bind(name), (typed, name)
             assert km.normalize_key(typed) == name, (typed, km.normalize_key(typed), name)
+        # What a MIDI keyboard's notes do is remembered the same way: it
+        # comes playing the strings, and a change is there on the next run
+        # (also where the setting comes back as text, as on some systems).
+        assert again.midi_plays is True and app_module.MIDI_PLAYS_KEY not in prefs.values
+        again.set_midi_plays(False)
+        assert prefs.values[app_module.MIDI_PLAYS_KEY] is False
         again.close()
+        third = app_module.Main(prefs=prefs)
+        assert third.midi_plays is False, "the MIDI choice was not remembered"
+        third.close()
+        for stored, plays in (("false", False), ("true", True), (True, True)):
+            fourth = app_module.Main(prefs=Prefs({app_module.MIDI_PLAYS_KEY: stored}))
+            assert fourth.midi_plays is plays, stored
+            fourth.close()
     finally:
         sd.OutputStream = orig
 
