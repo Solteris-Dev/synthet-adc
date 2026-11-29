@@ -130,9 +130,15 @@ class PerformanceSurface(QtWidgets.QWidget):
         self.show_readout = True                 # the mode, and the pitch or chord
         self.show_hints = True                   # the line on how to play
         self.strong_flicker = False              # a wider pulse in a snarl (Settings)
+        # Whatever is guiding the player, if anything: the first steps (see
+        # firststeps.py), and later a demo. The panel writes its caption
+        # where the readout goes, draws its pointer and lights its strings.
+        self.guide = None
+        self._skip_rect = None                   # where "Skip" is, when it is shown
 
         router.on_strum = self._on_strum
         router.on_pitch = self._on_pitch
+        router.on_played = self._on_played
 
         self.timer = QtCore.QTimer(self)
         self.timer.timeout.connect(self._tick)
@@ -146,7 +152,13 @@ class PerformanceSurface(QtWidgets.QWidget):
     def _on_pitch(self, label):
         self._pitch_label = label
 
+    def _on_played(self, kind, string=None):
+        if self.guide is not None:
+            self.guide.note(kind, string)
+
     def _tick(self):
+        if self.guide is not None:
+            self.guide.tick(time.perf_counter())
         # With Shift down (only the snarl key snarls) the panel changes
         # colour, eased in and out over a few frames, and a plucked string's
         # glow lingers twice as long.
@@ -347,8 +359,17 @@ class PerformanceSurface(QtWidgets.QWidget):
             self._arriving["tablet"] = True
         super().leaveEvent(ev)
 
+    def _skip_pressed(self, pos):
+        """Whether a press at `pos` is on the guide's "Skip". It is then the
+        guide's, and plucks nothing."""
+        return (self.guide is not None and self._skip_rect is not None
+                and self._skip_rect.contains(pos.toPoint()))
+
     def mousePressEvent(self, ev):
         self.setFocus()
+        if self._skip_pressed(ev.position()):
+            self.guide.skip()
+            return
         self._shift(ev)
         self._cursor_nx = ev.position().x() / max(1, self.width())
         if ev.button() == QtCore.Qt.LeftButton:
@@ -503,9 +524,11 @@ class PerformanceSurface(QtWidgets.QWidget):
             p.fillRect(QtCore.QRect(0, 0, rest, r.height()), shade)
             p.fillRect(QtCore.QRect(right, 0, r.width() - right, r.height()), shade)
 
+        guide = self.guide if self.guide is not None and not self.guide.done else None
+        lit = guide.lit() if guide is not None else {}
         for i, row in enumerate(self._string_rows()):
             y = r.top() + row
-            glow = self._flash[i]
+            glow = max(self._flash[i], lit.get(i, 0.0))
             dimmed = 1.0
             if turn is not None and self._ringing >> i & 1:
                 # In a snarl: lit on its turn, darker than a string at rest
@@ -529,7 +552,12 @@ class PerformanceSurface(QtWidgets.QWidget):
 
         # Mode and pitch readout, on one line above the first string.
         text_x = left + 4 if rest else r.left() + 12
-        if readout_y is not None:
+        if guide is not None:
+            self._paint_guide(p, r, guide, left, right)      # in the readout's place
+            p.setFont(f)
+        else:
+            self._skip_rect = None
+        if readout_y is not None and guide is None:
             mode = f"Mode: {self.router.mode.name}"
             p.setPen(QtGui.QColor(150, 210, 255))
             p.drawText(text_x, readout_y, mode)
@@ -547,6 +575,93 @@ class PerformanceSurface(QtWidgets.QWidget):
             p.setFont(small)
             p.drawText(text_x, hint_y, hint)
             p.setFont(f)
+
+    def _guide_caption(self, guide):
+        """What the guide says now, with the keys as they are bound."""
+        keymap = self.router.keymap
+
+        def keys(prefix):
+            return " ".join(keymap.keys(prefix)) or "(no key)"
+
+        return guide.caption(keys, hover=self.router.hover_strum,
+                             strumming=self.router.role_of("mouse") is Role.STRUM,
+                             muted=bool(getattr(self.router.engine, "muted", False)))
+
+    def _paint_guide(self, p, r, guide, left, right):
+        """The guide's caption in a band across the top, with how far along
+        it is and "Skip" at the right; its pointer, drawn where the hand
+        should go; and (in the loop over the strings) the strings it lights.
+
+        The band goes in the gap above the first string where the gap can
+        hold it, in the largest type that fits there and across; on a panel
+        too short for that it is drawn over the top string, small."""
+        caption = self._guide_caption(guide)
+        rows = self._string_rows()
+        skip, tail = "Skip \u2715", f"First steps \u00b7 {guide.count()}"
+        small = QtGui.QFont(p.font()); small.setPointSize(9)
+        sm = QtGui.QFontMetrics(small)
+        skip_w = sm.horizontalAdvance(skip) + 18
+        width = right - left
+        chosen = None
+        for with_tail in (True, False):
+            tail_w = sm.horizontalAdvance(tail) + 16 if with_tail else 0
+            for size, bold in ((12, True), (11, True), (10, True), (10, False), (9, False)):
+                font = QtGui.QFont(p.font()); font.setPointSize(size); font.setBold(bold)
+                fm = QtGui.QFontMetrics(font)
+                fits_across = fm.horizontalAdvance(caption) <= width - skip_w - tail_w - 20
+                fits_above = fm.height() + 4 <= rows[0] - 2
+                if fits_across and fits_above:
+                    chosen = (font, fm, with_tail)
+                    break
+            if chosen:
+                break
+        over_a_string = chosen is None          # too short or too narrow: small, over the top
+        if over_a_string:
+            font = QtGui.QFont(small)
+            chosen = (font, QtGui.QFontMetrics(font), False)
+        font, fm, with_tail = chosen
+        height = fm.height() + 4
+        band = QtCore.QRect(left, r.top(), width, height)
+        # Where it lies over the top string, the string shows through it.
+        p.fillRect(band, QtGui.QColor(10, 10, 14, 150 if over_a_string else 225))
+        baseline = band.top() + 2 + fm.ascent()
+        self._skip_rect = QtCore.QRect(band.right() - skip_w + 1, band.top(), skip_w, height)
+        room = width - skip_w - (sm.horizontalAdvance(tail) + 16 if with_tail else 0) - 20
+        p.setFont(font)
+        p.setPen(QtGui.QColor(255, 226, 150))
+        p.drawText(band.left() + 10, baseline, fm.elidedText(caption, QtCore.Qt.ElideRight, room))
+        p.setFont(small)
+        if with_tail:
+            p.setPen(QtGui.QColor(140, 140, 156))
+            p.drawText(self._skip_rect.left() - sm.horizontalAdvance(tail) - 8, baseline, tail)
+        p.setPen(QtGui.QColor(205, 205, 220))
+        p.drawText(self._skip_rect.left() + 9, baseline, skip)
+
+        # The pointer: a mark for the hand, not a copy of the real cursor.
+        muted = bool(getattr(self.router.engine, "muted", False))
+        where = guide.pointer() if self.router.role_of("mouse") is Role.STRUM and not muted else None
+        if where is None:
+            return
+        gap = rows[1] - rows[0] if len(rows) > 1 else 30
+        x = left + 0.62 * width
+        y = r.top() + rows[0] + where[1] * gap
+        p.setRenderHint(QtGui.QPainter.Antialiasing, True)
+        amber = QtGui.QColor(255, 226, 150)
+        if where[0] == "press":                 # a ring closing in on the place to click
+            radius = 26.0 - 17.0 * where[2]
+            p.setPen(QtGui.QPen(amber, 2))
+            p.setBrush(QtCore.Qt.NoBrush)
+            p.drawEllipse(QtCore.QPointF(x, y), radius, radius)
+        else:                                   # the path the hand goes up and down
+            top = r.top() + rows[0] - 0.4 * gap
+            bottom = r.top() + rows[-1] + 0.4 * gap
+            p.setPen(QtGui.QPen(QtGui.QColor(255, 226, 150, 70), 1, QtCore.Qt.DashLine))
+            p.drawLine(QtCore.QPointF(x, top), QtCore.QPointF(x, bottom))
+        p.setPen(QtGui.QPen(QtGui.QColor(20, 20, 26), 1))
+        p.setBrush(amber)
+        p.drawEllipse(QtCore.QPointF(x, y), 6.0, 6.0)
+        p.setBrush(QtCore.Qt.NoBrush)
+        p.setRenderHint(QtGui.QPainter.Antialiasing, False)
 
     def _text_lines(self, readout_metrics, hint_metrics):
         """Baselines (y) for the readout and the hint line. They go in the

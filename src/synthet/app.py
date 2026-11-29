@@ -28,6 +28,7 @@ from .keymap import KeyMap
 from . import branding
 from .midi_io import MidiIn
 from .midi_notes import MidiNotes
+from .firststeps import FirstSteps
 from .synth import note_name
 from . import storage
 
@@ -94,6 +95,7 @@ VOLUME_KEY = "audio/master_percent"
 LOW_LATENCY = True
 KEYS_KEY = "controls/keys"
 MIDI_PLAYS_KEY = "midi/plays"
+FIRST_STEPS_KEY = "help/first_steps_done"
 # (setting, the panel it belongs to, the panel's attribute)
 VIEW_KEYS = (("view/readout", "surface", "show_readout"),
              ("view/hints", "surface", "show_hints"),
@@ -236,6 +238,12 @@ class Main(QtWidgets.QMainWindow):
                 button.setToolTip(why)
 
         self._load_view()
+        # The first time on this machine: the first steps. (Only where
+        # choices are remembered: without that, as in the tests and the
+        # build's self-test, the app would walk everyone through them every
+        # time.)
+        if self.prefs is not None and not self._flag(FIRST_STEPS_KEY, False):
+            self.start_first_steps()
 
         # The audio thread carries on after a block it could not make, so it
         # cannot say anything itself; look once a second and report it.
@@ -375,7 +383,52 @@ class Main(QtWidgets.QMainWindow):
     def _on_settings(self):
         SettingsDialog(self.router, self, on_controls=self._on_controls,
                        surface=self.surface, envelope=self.envelope,
-                       on_change=self._save_view, midi=self).exec()
+                       on_change=self._save_view, midi=self,
+                       on_first_steps=self.start_first_steps,
+                       details=self.report_details).exec()
+
+    # -- the first steps, and Help ------------------------------------------
+    def _flag(self, key, default):
+        """A yes or no remembered on this machine (stored as text on some
+        systems); `default` where nothing is remembered."""
+        saved = self.prefs.value(key) if self.prefs is not None else None
+        if saved is None:
+            return default
+        return saved if isinstance(saved, bool) else str(saved).lower() == "true"
+
+    def start_first_steps(self):
+        """Walk the player through making a sound, on the strings panel (see
+        firststeps.py). Done by itself the first time the app runs on a
+        machine, and from Settings, Help, whenever it is asked for."""
+        self.surface.guide = FirstSteps(N_STRINGS, on_done=self._first_steps_over)
+        self.surface.setFocus()
+        self.surface.update()
+
+    def _first_steps_over(self, skipped):
+        """Finished or skipped: either way they do not come back unasked."""
+        self.surface.guide = None
+        self.surface.update()
+        if self.prefs is not None:
+            self.prefs.setValue(FIRST_STEPS_KEY, True)
+
+    def report_details(self):
+        """One line about this copy of the app and where its sound goes, to
+        paste into a report of a problem."""
+        import platform
+        from . import __version__
+        engine = self.engine
+        if engine.stream is None:
+            sound = "no sound device"
+        else:
+            delay = engine.latency
+            sound = ", ".join(part for part in (
+                engine.audio_system or "sound", engine.audio_device or "",
+                f"{delay * 1000:.0f} ms" if delay else "") if part)
+        ports = MidiIn.available()
+        midi = (f"could not open {self.midi.error}" if self.midi.error
+                else ports[0] if ports and getattr(self.midi, "port", None) is not None else "none")
+        return (f"synthet-adc {__version__} · {platform.system()} {platform.release()} · "
+                f"Sound: {sound} · MIDI: {midi}")
 
     def _save_view(self):
         """Remember which on-screen text is switched on."""
@@ -453,10 +506,7 @@ class Main(QtWidgets.QMainWindow):
     def _saved_midi_plays(self):
         """Whether MIDI notes play the strings (as it comes) or switch the
         mode (as they used to), as last chosen on this machine."""
-        saved = self.prefs.value(MIDI_PLAYS_KEY) if self.prefs is not None else None
-        if saved is None:
-            return True
-        return saved if isinstance(saved, bool) else str(saved).lower() == "true"
+        return self._flag(MIDI_PLAYS_KEY, True)
 
     def set_midi_plays(self, on):
         """Choose what MIDI notes do (see _on_midi). Any string a key or the

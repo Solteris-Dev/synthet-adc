@@ -79,6 +79,11 @@ class InputRouter:
         self.on_mode_change = None         # optional callback(Mode) for the UI
         self.on_strum = None               # optional callback(string, velocity) for visuals
         self.on_pitch = None               # optional callback(label:str) for visuals
+        # Optional callback(kind, string) for a guide (see firststeps.py):
+        # what the player has just done. A pluck says how it was made
+        # ("sweep", "click", "key", or "all" for every string at once) and
+        # which string; "chord", "open" and "choke" have no string.
+        self.on_played = None
         # Last vertical position (0..1) of each analog device, to detect a
         # string's line being crossed. None = no gesture in progress.
         self._last_y = {"mouse": None, "tablet": None}
@@ -107,16 +112,22 @@ class InputRouter:
         if self.on_mode_change:
             self.on_mode_change(mode)
 
-    def _fire_strum(self, string, vel, burst=True):
+    def _fire_strum(self, string, vel, burst=True, how="sweep"):
         """Pluck a string. A pluck from the pointer has the force of the
         strum that made it; one from a key has none (`burst=False`), so on
-        the Modulo Koto it is always the clean note."""
+        the Modulo Koto it is always the clean note. `how` is for whoever
+        is listening to on_played."""
         if burst:
             self.engine.pluck(string, vel)
         else:
             self.engine.pluck(string, vel, burst=False)
         if self.on_strum:
             self.on_strum(string, vel)
+        self._played(how, string)
+
+    def _played(self, kind, string=None):
+        if self.on_played:
+            self.on_played(kind, string)
 
     def cycle_mode(self):
         order = list(Mode)
@@ -179,7 +190,7 @@ class InputRouter:
         string = min(range(self.n), key=lambda s: abs(self.string_y(s) - ny))
         if abs(self.string_y(string) - ny) > CLICK_REACH / self.n:
             return None
-        self._fire_strum(string, CLICK_VELOCITY, burst=False)
+        self._fire_strum(string, CLICK_VELOCITY, burst=False, how="click")
         self._last_y[device] = self.string_y(string)
         return string
 
@@ -275,6 +286,7 @@ class InputRouter:
         # they bend into the new chord at once, which is what every chord
         # change did before.
         self.engine.set_chord(root, self.quality, ring_out=not self.bend_into)
+        self._played("chord")
         if self.on_pitch:
             # Named without an octave: the chord's shape is held on the
             # strings as they are tuned, so its notes come where the tuning
@@ -301,21 +313,23 @@ class InputRouter:
             self.current_bend = 0.0
             self.engine.set_bend(0.0)
             self.engine.open_strings(ring_out=not self.bend_into)
+            self._played("open")
             if self.on_pitch:
                 self.on_pitch("open strings")
         elif kind in ("pluck", "pick"):        # "less analog" strumming; "pick"
             #                                    is the same while the mouse strums
             string = int(arg) - 1
             if string < self.n:
-                self._fire_strum(string, 0.9, burst=False)
+                self._fire_strum(string, 0.9, burst=False, how="key")
         elif action == "strum_all":
             for s in range(self.n):
-                self._fire_strum(s, 0.85, burst=False)
+                self._fire_strum(s, 0.85, burst=False, how="all")
         elif action == "choke":
             # The damping hand, in every mode. On the Modulo Koto this is
             # quantum evaporation, a terraced staircase release. (Held, the
             # same key mutes: the surface times that, see muteHeld there.)
             self.engine.damp_all()
+            self._played("choke")
         elif action == "snarl":
             # The koto snarls for as long as this key is held; key_released
             # ends it.

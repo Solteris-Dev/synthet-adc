@@ -1,32 +1,59 @@
 # settings.py
-"""The Settings panel — a home for input/behaviour preferences.
+"""The Settings window — a home for preferences, and for Help.
 
 Deliberately small and live-applying: each control writes straight to the
 router (or engine) so changes are audible immediately, no OK/Apply round-trip.
-Add new rows here as more toggles earn their place.
+It is in tabs, one for each kind of thing, so that a new kind (the sound
+device and the MIDI ports; where files are kept) gets a tab of its own and
+not a longer list. A tab is only there when it has something on it.
 """
-from PySide6 import QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
 
-from .about import AboutDialog
+from .about import AboutDialog, REPO_URL
 from .input_router import PITCH_RANGE_LIMITS
+
+# Where "Report a problem" goes.
+REPORT_URL = REPO_URL + "/issues"
 
 
 class SettingsDialog(QtWidgets.QDialog):
     def __init__(self, router, parent=None, on_controls=None, surface=None,
-                 envelope=None, on_change=None, midi=None):
+                 envelope=None, on_change=None, midi=None, on_first_steps=None,
+                 details=None, open_url=None):
         """`on_controls`, if given, is called by a "Controls…" button: the
         app passes what opens the list of controls. `surface` and `envelope`
         are the two panels whose on-screen text can be switched off here;
         `on_change` is called after any such switch, so the app can save it.
         `midi`, if given, has `midi_plays` and `set_midi_plays(on)`: what the
-        notes of a MIDI keyboard do (the app saves that choice itself)."""
+        notes of a MIDI keyboard do (the app saves that choice itself).
+
+        For the Help tab: `on_first_steps` starts the first steps again (the
+        window closes, since they happen on the strings); `details` returns
+        a line about this copy of the app and its sound, for a report;
+        `open_url` opens a web page (the browser, unless a test says
+        otherwise)."""
         super().__init__(parent)
         self.router = router
+        self._details = details
+        self._open_url = open_url or QtGui.QDesktopServices.openUrl
+        self._on_first_steps = on_first_steps
         self.setWindowTitle("synthet-adc · Settings")
-        self.setMinimumWidth(360)
+        self.setMinimumWidth(400)
 
-        form = QtWidgets.QFormLayout(self)
-        form.setSpacing(10)
+        outer = QtWidgets.QVBoxLayout(self)
+        self.tabs = QtWidgets.QTabWidget()
+        outer.addWidget(self.tabs)
+
+        def page(title):
+            """A new tab holding a form; returns the form."""
+            holder = QtWidgets.QWidget()
+            form = QtWidgets.QFormLayout(holder)
+            form.setSpacing(10)
+            self.tabs.addTab(holder, title)
+            return form
+
+        # === Playing ========================================================
+        form = page("Playing")
 
         # --- Mouse strum: hover vs. click ---------------------------------
         self.hover = QtWidgets.QCheckBox("Strum on hover")
@@ -34,7 +61,7 @@ class SettingsDialog(QtWidgets.QDialog):
             "MOUSE_STRUM: sweep the cursor across the strings to strum.\n"
             "Off = hold the left button and drag to strum (click-strum).")
         self.hover.setChecked(bool(router.hover_strum))
-        self.hover.toggled.connect(lambda v: setattr(self.router, "hover_strum", bool(v)))
+        self.hover.toggled.connect(self._set_hover)
         form.addRow("Mouse strum", self.hover)
 
         # --- Pitch bend range ---------------------------------------------
@@ -44,7 +71,7 @@ class SettingsDialog(QtWidgets.QDialog):
         self.bend.setValue(int(round(router.pitch_range)))
         self.bend.setToolTip("MOUSE_PITCH: how many semitones span the full "
                              "width of the surface (also sets the marker grid).")
-        self.bend.valueChanged.connect(lambda v: setattr(self.router, "pitch_range", float(v)))
+        self.bend.valueChanged.connect(self._set_bend)
         form.addRow("Pitch bend range", self.bend)
 
         # --- What a MIDI keyboard's notes do -------------------------------
@@ -61,50 +88,106 @@ class SettingsDialog(QtWidgets.QDialog):
             self.midi_plays.toggled.connect(midi.set_midi_plays)
             form.addRow("MIDI keyboard", self.midi_plays)
 
-        # --- What is written on the panels --------------------------------
+        # === On screen: what is written on the panels ========================
         self.view = {}                   # name -> its checkbox
-
-        def view_row(name, target, attribute, text, tip):
-            box = QtWidgets.QCheckBox(text)
-            box.setToolTip(tip)
-            box.setChecked(bool(getattr(target, attribute)))
-
-            def switch(on):
-                setattr(target, attribute, bool(on))
-                target.update()
-                if on_change is not None:
-                    on_change()
-
-            box.toggled.connect(switch)
-            form.addRow("On screen" if not self.view else "", box)
-            self.view[name] = box
-
+        self._view_targets = {}          # name -> (panel, attribute)
+        self._on_change = on_change
+        rows = []
         if surface is not None:
-            view_row("readout", surface, "show_readout", "Mode and pitch readout",
-                     "The mode's name and the current chord or bend, above the strings")
-            view_row("hints", surface, "show_hints", "How-to-play line",
-                     "The line under the strings naming the keys for this mode")
-            view_row("strong_flicker", surface, "strong_flicker", "Stronger snarl flicker",
-                     "While the Modulo Koto snarls the strings panel pulses between two "
-                     "dark reds.\nThis makes the two further apart. It stays slow, and "
-                     "within the usual limits for flashing light.")
+            rows += [
+                ("readout", surface, "show_readout", "Mode and pitch readout",
+                 "The mode's name and the current chord or bend, above the strings"),
+                ("hints", surface, "show_hints", "How-to-play line",
+                 "The line under the strings naming the keys for this mode"),
+                ("strong_flicker", surface, "strong_flicker", "Stronger snarl flicker",
+                 "While the Modulo Koto snarls the strings panel pulses between two "
+                 "dark reds.\nThis makes the two further apart. It stays slow, and "
+                 "within the usual limits for flashing light.")]
         if envelope is not None:
-            view_row("envelope_help", envelope, "show_help", "Envelope help line",
-                     "The line in the envelope editor on how to draw, move and undo")
+            rows.append(("envelope_help", envelope, "show_help", "Envelope help line",
+                         "The line in the envelope editor on how to draw, move and undo"))
+        if rows:
+            form = page("On screen")
+            for name, target, attribute, text, tip in rows:
+                box = QtWidgets.QCheckBox(text)
+                box.setToolTip(tip)
+                box.setChecked(bool(getattr(target, attribute)))
+                box.setProperty("view", name)
+                box.toggled.connect(self._switch_view)
+                form.addRow(box)
+                self.view[name] = box
+                self._view_targets[name] = (target, attribute)
 
-        note = QtWidgets.QLabel("Changes apply live.")
-        note.setStyleSheet("color:#8a8a96; font-style:italic;")
-        form.addRow("", note)
-
-        btns = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Close)
+        # === Help ============================================================
+        form = page("Help")
+        self.btnFirstSteps = None
+        if on_first_steps is not None:
+            self.btnFirstSteps = QtWidgets.QPushButton("Show the first steps again")
+            self.btnFirstSteps.setToolTip(
+                "A few steps on the strings panel: sweep, click, a key, a chord, "
+                "stop.\nThis window closes, since they happen on the strings.")
+            self.btnFirstSteps.clicked.connect(self._first_steps)
+            form.addRow("First steps", self.btnFirstSteps)
         self.btnControls = None
         if on_controls is not None:
-            self.btnControls = btns.addButton(
-                "Controls…", QtWidgets.QDialogButtonBox.ActionRole)
+            self.btnControls = QtWidgets.QPushButton("All controls…")
             self.btnControls.setToolTip("Every control, and where to change the keys (F1)")
             self.btnControls.clicked.connect(on_controls)
-        self.btnAbout = btns.addButton("About…", QtWidgets.QDialogButtonBox.HelpRole)
-        self.btnAbout.clicked.connect(lambda: AboutDialog(self).exec())
-        btns.accepted.connect(self.accept)
-        btns.rejected.connect(self.accept)
-        form.addRow(btns)
+            form.addRow("Controls", self.btnControls)
+        self.btnReport = QtWidgets.QPushButton("Report a problem…")
+        self.btnReport.setToolTip("Opens the project's issues page in your browser:\n"
+                                  + REPORT_URL)
+        self.btnReport.clicked.connect(self._report)
+        self.btnCopy = None
+        report = QtWidgets.QHBoxLayout()
+        report.addWidget(self.btnReport)
+        if details is not None:
+            self.btnCopy = QtWidgets.QPushButton("Copy details")
+            self.btnCopy.setToolTip("Copies this line, to paste into a report:\n" + details())
+            self.btnCopy.clicked.connect(self._copy_details)
+            report.addWidget(self.btnCopy)
+        report.addStretch(1)
+        form.addRow("Something wrong?", report)
+        self.btnAbout = QtWidgets.QPushButton("About…")
+        self.btnAbout.clicked.connect(self._about)
+        form.addRow("This app", self.btnAbout)
+
+        foot = QtWidgets.QHBoxLayout()
+        note = QtWidgets.QLabel("Changes apply live.")
+        note.setStyleSheet("color:#8a8a96; font-style:italic;")
+        foot.addWidget(note)
+        foot.addStretch(1)
+        close = QtWidgets.QPushButton("Close")
+        close.setDefault(True)
+        close.clicked.connect(self.accept)
+        foot.addWidget(close)
+        outer.addLayout(foot)
+
+    # -- slots (methods, not lambdas: a lambda that names the window keeps
+    #    it alive for as long as the program runs) -------------------------
+    def _set_hover(self, on):
+        self.router.hover_strum = bool(on)
+
+    def _set_bend(self, semitones):
+        self.router.pitch_range = float(semitones)
+
+    def _switch_view(self, on):
+        name = self.sender().property("view")
+        target, attribute = self._view_targets[name]
+        setattr(target, attribute, bool(on))
+        target.update()
+        if self._on_change is not None:
+            self._on_change()
+
+    def _first_steps(self):
+        self.accept()
+        self._on_first_steps()
+
+    def _report(self):
+        self._open_url(QtCore.QUrl(REPORT_URL))
+
+    def _copy_details(self):
+        QtWidgets.QApplication.clipboard().setText(self._details())
+
+    def _about(self):
+        AboutDialog(self).exec()

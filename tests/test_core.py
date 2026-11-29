@@ -1923,6 +1923,112 @@ def test_midi_notes_play_the_strings():
         restore()
 
 
+def test_the_first_steps_follow_what_the_player_does():
+    """A newcomer is told one thing to do at a time, and the next when it is
+    done: sweep, click, a number key, a chord key and a strum, stop. The
+    steps are logic with no window in it, moved on by what the router says
+    was played. They name the keys as they are bound, say so when the sound
+    is muted, can be skipped, and end by themselves."""
+    from synthet import firststeps
+    from synthet.firststeps import FirstSteps
+
+    def keys(prefix):
+        return {"pick_": "1 2 3 4 5 6", "root_": "A S D F G H J K", "choke": "Space"}[prefix]
+
+    over = []
+    steps = FirstSteps(6, on_done=over.append)
+    steps.tick(10.0)
+    assert steps.step == "sweep" and steps.count() == "1 of 5" and not steps.done
+    assert steps.caption(keys) == "Move the mouse up and down across the strings."
+    assert "Hold the left button and drag" in steps.caption(keys, hover=False)
+    # The pointer goes down across all the strings and back, and stays
+    # within a little of them.
+    places = []
+    for k in range(27):
+        steps.tick(10.0 + k * 0.1)
+        kind, where = steps.pointer()
+        assert kind == "move"
+        places.append(where)
+    assert min(places) < 0 and max(places) > 5 and -0.5 <= min(places) and max(places) <= 5.5
+    assert places[0] < places[6] < places[12] and places[14] > places[20] > places[26]
+    assert steps.lit() == {}
+    # Only sweeping moves the first step on, and it takes a few plucks.
+    steps.note("click", 2); steps.note("key", 0); steps.note("chord"); steps.note("choke")
+    assert steps.step == "sweep"
+    for _ in range(firststeps.SWEEP_PLUCKS - 1):
+        steps.note("sweep", 1)
+    assert steps.step == "sweep"
+    steps.note("sweep", 2)
+    assert steps.step == "click" and steps.count() == "2 of 5"
+    # The click step points at one string and lights it; a sweep is not a click.
+    steps.tick(13.0)
+    kind, where, closing = steps.pointer()
+    assert kind == "press" and where == firststeps.CLICK_STRING and 0.0 <= closing < 1.0
+    assert set(steps.lit()) == {firststeps.CLICK_STRING} and 0 < steps.lit()[2] <= 1.0
+    steps.note("sweep", 2)
+    assert steps.step == "click"
+    steps.note("click", 4)
+    assert steps.step == "key" and steps.pointer() is None and steps.lit() == {}
+    assert steps.caption(keys) == "Press a number key: 1 2 3 4 5 6 each pluck one string."
+    steps.note("click", 1)
+    assert steps.step == "key"
+    steps.note("key", 3)
+    # The chord step is two things: the key, which is silent, then a strum.
+    assert steps.step == "chord" and "A S D F G H J K" in steps.caption(keys)
+    assert "no sound by itself" in steps.caption(keys) and steps.pointer() is None
+    steps.note("sweep", 0); steps.note("sweep", 1); steps.note("sweep", 2); steps.note("sweep", 3)
+    assert steps.step == "chord", "strumming before the chord key moved it on"
+    steps.note("chord")
+    assert "strum again" in steps.caption(keys) and steps.pointer()[0] == "move"
+    for _ in range(firststeps.CHORD_PLUCKS - 1):
+        steps.note("click", 1)
+    assert steps.step == "chord"
+    steps.note("key", 1)
+    assert steps.step == "choke" and steps.count() == "5 of 5"
+    assert steps.caption(keys) == "Press Space to stop the strings."
+    # Muted (the same key, held, mutes): it says so, whatever the step. And
+    # in a mode where the mouse does not strum, it says which mode it is for.
+    assert steps.caption(keys, muted=True).startswith("The sound is muted. Press Space or Esc")
+    assert "MOUSE_STRUM" in steps.caption(keys, strumming=False)
+    steps.note("choke")
+    assert steps.step == "last" and steps.count() == "5 of 5" and "F1" in steps.caption(keys)
+    # The last step goes by itself, once.
+    assert over == []
+    steps.tick(13.0 + firststeps.LAST_STEP_SECONDS - 0.1)
+    assert not steps.done
+    steps.tick(13.0 + firststeps.LAST_STEP_SECONDS + 0.1)
+    assert steps.done and over == [False]
+    steps.tick(99.0); steps.note("sweep", 0); steps.skip()
+    assert over == [False]
+    # Skipped at any point, it is over at once.
+    skipped = []
+    early = FirstSteps(6, on_done=skipped.append)
+    early.note("sweep", 0)
+    early.skip()
+    assert early.done and skipped == [True]
+    early.skip(); early.note("sweep", 0)
+    assert skipped == [True]
+    FirstSteps(6).skip()                                # nobody listening: still fine
+
+    # The router says what was played, and how.
+    fe = FakeEngine()
+    r = InputRouter(fe, n_strings=6)
+    played = []
+    r.on_played = lambda kind, string=None: played.append((kind, string))
+    r.pointer_moved("mouse", 0.5, 0.01, 0.3)
+    r.pointer_moved("mouse", 0.5, 0.30, 0.3)            # down across the first two strings
+    assert played == [("sweep", 0), ("sweep", 1)], played
+    del played[:]
+    assert r.pointer_pressed("mouse", r.string_y(4)) == 4
+    r.key_pressed("3"); r.key_pressed("7"); r.key_pressed("d"); r.key_pressed("w")
+    r.key_pressed("l"); r.key_pressed(" ")
+    assert played == [("click", 4), ("key", 2)] + [("all", s) for s in range(6)] + [
+        ("chord", None), ("chord", None), ("open", None), ("choke", None)], played
+    # With nobody listening it plays as before.
+    r.on_played = None
+    r.key_pressed("1"); r.pointer_pressed("mouse", r.string_y(0))
+
+
 def test_a_click_on_a_string_plucks_it():
     """While a device strums, pressing its button on a string plucks that
     string: at a set strength, since a click has no speed, and once, however

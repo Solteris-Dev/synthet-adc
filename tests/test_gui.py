@@ -2195,6 +2195,187 @@ def test_a_newcomers_first_moves_are_heard():
         audio_engine._device_name = orig_name
 
 
+def test_first_steps_walk_a_newcomer_to_a_sound():
+    """The first time the app runs on a machine, the strings panel walks the
+    player through making a sound, moved on by the real mouse and keys. It
+    is skipped with a click, does not come back unasked, can be asked for in
+    Settings, and is not there at all where nothing is remembered (the other
+    tests, the build's self-test). Settings is in tabs, with a Help tab."""
+    orig = sd.OutputStream
+    sd.OutputStream = DummyStream
+    try:
+        from PySide6 import QtWidgets, QtCore, QtGui
+        from PySide6.QtTest import QTest
+        from synthet import app as app_module
+        from synthet import settings as settings_module
+        from synthet.settings import SettingsDialog
+        qapp = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+        class Prefs:                      # as much of QSettings as the app uses
+            def __init__(self, values=()): self.values = dict(values)
+            def value(self, key): return self.values.get(key)
+            def setValue(self, key, value): self.values[key] = value
+
+        # Nothing remembered at all: no first steps.
+        plain = app_module.Main()
+        assert plain.surface.guide is None
+        plain.close()
+
+        prefs = Prefs()
+        win = app_module.Main(prefs=prefs)
+        win.resize(1100, 620)
+        win.show()
+        for _ in range(5):
+            qapp.processEvents()
+        s = win.surface
+        s.rest_strips = False
+        guide = s.guide
+        assert guide is not None and guide.step == "sweep", "a first run did not start the steps"
+        assert app_module.FIRST_STEPS_KEY not in prefs.values, "remembered before they were done"
+        assert s._guide_caption(guide) == "Move the mouse up and down across the strings."
+
+        def frame():
+            s._tick()
+            return s.grab().toImage()
+
+        # The caption is on the panel, in the readout's place, with Skip.
+        image = frame()
+        assert s._skip_rect is not None and s._skip_rect.top() == 0
+        band = s._skip_rect.height()
+        amber = sum(1 for x in range(8, 400) for y in range(2, band - 1)
+                    if image.pixelColor(x, y).red() > 200 and image.pixelColor(x, y).blue() < 190)
+        assert amber > 80, "the caption is not drawn"
+        rows = s._string_rows()
+        assert band <= rows[0], "at this size the caption fits above the first string"
+
+        def move(y, held=QtCore.Qt.NoButton):
+            s.mouseMoveEvent(QtGui.QMouseEvent(
+                QtCore.QEvent.MouseMove, QtCore.QPointF(300, y),
+                QtCore.Qt.NoButton, held, QtCore.Qt.NoModifier))
+
+        def click(x, y):
+            for kind in (QtCore.QEvent.MouseButtonPress, QtCore.QEvent.MouseButtonRelease):
+                handler = s.mousePressEvent if kind == QtCore.QEvent.MouseButtonPress \
+                    else s.mouseReleaseEvent
+                handler(QtGui.QMouseEvent(kind, QtCore.QPointF(x, y), QtCore.Qt.LeftButton,
+                                          QtCore.Qt.LeftButton, QtCore.Qt.NoModifier))
+
+        # 1. A sweep down across the strings.
+        move(rows[0] - 4)
+        for row in rows[:4]:
+            move(row + 3)
+        assert guide.step == "click", guide.step
+        assert s._guide_caption(guide) == "Now click on one string."
+        frame()
+        # 2. A click on a string (a sweep no longer counts).
+        move(rows[4] + 3)
+        assert guide.step == "click"
+        click(300, rows[2])
+        assert guide.step == "key"
+        assert "1 2 3 4 5 6" in s._guide_caption(guide)
+        # 3. A number key.
+        s.setFocus()
+        QTest.keyClick(s, QtCore.Qt.Key_4)
+        assert guide.step == "chord" and "A S D F G H J K" in s._guide_caption(guide)
+        # 4. A chord key, then a strum.
+        QTest.keyClick(s, QtCore.Qt.Key_D)
+        assert "strum again" in s._guide_caption(guide)
+        move(rows[5] + 8)
+        for row in reversed(rows[2:6]):
+            move(row - 3)
+        assert guide.step == "choke"
+        # The key that stops the strings mutes when held: muted, the steps
+        # say so and how to undo it.
+        win.controls.btnMute.setChecked(True)
+        assert s._guide_caption(guide).startswith("The sound is muted.")
+        frame()
+        win.controls.btnMute.setChecked(False)
+        assert s._guide_caption(guide) == "Press Space to stop the strings."
+        # In a mode where the mouse does not strum, they wait.
+        win.router.set_mode("MOUSE_PITCH")
+        assert "MOUSE_STRUM" in s._guide_caption(guide)
+        frame()
+        win.router.set_mode("MOUSE_STRUM")
+        # 5. Space. Then the goodbye, which goes by itself.
+        QTest.keyClick(s, QtCore.Qt.Key_Space)
+        assert guide.step == "last" and not guide.done and s.guide is guide
+        assert app_module.FIRST_STEPS_KEY not in prefs.values
+        guide.tick(guide._now + 60.0)
+        assert s.guide is None and prefs.values[app_module.FIRST_STEPS_KEY] is True
+        image = frame()
+        assert s._skip_rect is None, "the steps are over and Skip is still there"
+
+        # The next run on this machine: no steps.
+        win.close()
+        again = app_module.Main(prefs=prefs)
+        assert again.surface.guide is None
+        for stored in ("true", True):
+            later = app_module.Main(prefs=Prefs({app_module.FIRST_STEPS_KEY: stored}))
+            assert later.surface.guide is None, stored
+            later.close()
+
+        # Asked for again in Settings, Help: the window closes and they start.
+        again.resize(1100, 620)
+        again.show()
+        for _ in range(5):
+            qapp.processEvents()
+        s = again.surface
+        s.rest_strips = False
+        opened = []
+        dlg = SettingsDialog(again.router, again, on_controls=lambda: None, surface=s,
+                             envelope=again.envelope, midi=again,
+                             on_first_steps=again.start_first_steps,
+                             details=again.report_details, open_url=opened.append)
+        names = [dlg.tabs.tabText(i) for i in range(dlg.tabs.count())]
+        assert names == ["Playing", "On screen", "Help"], names
+        dlg.btnFirstSteps.click()
+        assert s.guide is not None and s.guide.step == "sweep"
+        assert dlg.result() == QtWidgets.QDialog.DialogCode.Accepted, "the window stayed open"
+        # Skip is a click on the caption's right end. It plucks nothing, and
+        # the steps are over for good.
+        s._tick(); s.grab()
+        plucked = []
+        again.engine.pluck = lambda *a, **k: plucked.append(a)
+        again.engine.play_note = lambda *a, **k: plucked.append(a)
+        skip = s._skip_rect.center()
+        click(skip.x(), skip.y())            # `s` is this window's panel by now
+        assert s.guide is None and plucked == [], (s.guide, plucked)
+        assert prefs.values[app_module.FIRST_STEPS_KEY] is True
+        del again.engine.pluck, again.engine.play_note
+
+        # Help: a report opens the issues page (in the browser; here, a
+        # list), and the details line says which app and where its sound goes.
+        dlg.btnReport.click()
+        assert [url.toString() for url in opened] == [settings_module.REPORT_URL]
+        assert settings_module.REPORT_URL.endswith("/synthet-adc/issues")
+        line = again.report_details()
+        from synthet import __version__
+        assert line.startswith(f"synthet-adc {__version__} ") and "Sound:" in line and "MIDI:" in line
+        dlg.btnCopy.click()
+        assert QtWidgets.QApplication.clipboard().text() == line
+        assert dlg.btnControls is not None and dlg.btnAbout is not None
+        # On its own it still opens, with the tabs that have something on them.
+        bare = SettingsDialog(again.router)
+        assert [bare.tabs.tabText(i) for i in range(bare.tabs.count())] == ["Playing", "Help"]
+        assert bare.btnFirstSteps is None and bare.btnCopy is None and bare.btnControls is None
+
+        # On a panel too short for the caption above the first string, it is
+        # still written (over the top string, which shows through), and Skip
+        # is still there to click.
+        again.start_first_steps()
+        again.resize(again.minimumSize())
+        for _ in range(8):
+            qapp.processEvents()
+        s._tick(); s.grab()
+        assert s._skip_rect is not None and s._skip_rect.width() > 20
+        assert s._skip_rect.right() <= s.width()
+        s.guide.skip()
+        assert s.guide is None
+        again.close()
+    finally:
+        sd.OutputStream = orig
+
+
 def test_qt_binding_counts_references_correctly():
     """PySide6 6.12.0 on Python 3.10/3.11 loses a reference to None on every
     Qt call that returns nothing, and the app then crashes. The requirements
@@ -2276,3 +2457,5 @@ if __name__ == "__main__":
     print("test_the_self_test_notices_a_bank_that_makes_no_sound: OK")
     test_a_newcomers_first_moves_are_heard()
     print("test_a_newcomers_first_moves_are_heard: OK")
+    test_first_steps_walk_a_newcomer_to_a_sound()
+    print("test_first_steps_walk_a_newcomer_to_a_sound: OK")
