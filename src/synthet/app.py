@@ -400,16 +400,21 @@ class Main(QtWidgets.QMainWindow):
         """Walk the player through making a sound, on the strings panel (see
         firststeps.py). Done by itself the first time the app runs on a
         machine, and from Settings, Help, whenever it is asked for."""
-        self.surface.guide = FirstSteps(N_STRINGS, on_done=self._first_steps_over)
+        self.surface.guide = FirstSteps(N_STRINGS, on_done=self._first_steps_over,
+                                        on_seen=self._first_steps_seen)
         self.surface.setFocus()
         self.surface.update()
 
-    def _first_steps_over(self, skipped):
-        """Finished or skipped: either way they do not come back unasked."""
-        self.surface.guide = None
-        self.surface.update()
+    def _first_steps_seen(self):
+        """The last task is done, or they were skipped: either way they do
+        not come back unasked. (Remembered now, not when the goodbye has
+        gone: the app may be closed while it is still up.)"""
         if self.prefs is not None:
             self.prefs.setValue(FIRST_STEPS_KEY, True)
+
+    def _first_steps_over(self, skipped):
+        self.surface.guide = None
+        self.surface.update()
 
     def report_details(self):
         """One line about this copy of the app and where its sound goes, to

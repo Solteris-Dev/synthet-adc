@@ -1935,8 +1935,8 @@ def test_the_first_steps_follow_what_the_player_does():
     def keys(prefix):
         return {"pick_": "1 2 3 4 5 6", "root_": "A S D F G H J K", "choke": "Space"}[prefix]
 
-    over = []
-    steps = FirstSteps(6, on_done=over.append)
+    over, seen = [], []
+    steps = FirstSteps(6, on_done=over.append, on_seen=lambda: seen.append(1))
     steps.tick(10.0)
     assert steps.step == "sweep" and steps.count() == "1 of 5" and not steps.done
     assert steps.caption(keys) == "Move the mouse up and down across the strings."
@@ -1990,24 +1990,26 @@ def test_the_first_steps_follow_what_the_player_does():
     # in a mode where the mouse does not strum, it says which mode it is for.
     assert steps.caption(keys, muted=True).startswith("The sound is muted. Press Space or Esc")
     assert "MOUSE_STRUM" in steps.caption(keys, strumming=False)
+    assert seen == []
     steps.note("choke")
     assert steps.step == "last" and steps.count() == "5 of 5" and "F1" in steps.caption(keys)
-    # The last step goes by itself, once.
-    assert over == []
+    # Everything asked for has been done: from here the steps count as seen,
+    # though the goodbye is still up. It goes by itself, once.
+    assert seen == [1] and over == []
     steps.tick(13.0 + firststeps.LAST_STEP_SECONDS - 0.1)
     assert not steps.done
     steps.tick(13.0 + firststeps.LAST_STEP_SECONDS + 0.1)
-    assert steps.done and over == [False]
+    assert steps.done and over == [False] and seen == [1]
     steps.tick(99.0); steps.note("sweep", 0); steps.skip()
-    assert over == [False]
-    # Skipped at any point, it is over at once.
-    skipped = []
-    early = FirstSteps(6, on_done=skipped.append)
+    assert over == [False] and seen == [1]
+    # Skipped at any point, it is over at once, and seen.
+    skipped, skipped_seen = [], []
+    early = FirstSteps(6, on_done=skipped.append, on_seen=lambda: skipped_seen.append(1))
     early.note("sweep", 0)
     early.skip()
-    assert early.done and skipped == [True]
+    assert early.done and skipped == [True] and skipped_seen == [1]
     early.skip(); early.note("sweep", 0)
-    assert skipped == [True]
+    assert skipped == [True] and skipped_seen == [1]
     FirstSteps(6).skip()                                # nobody listening: still fine
 
     # The router says what was played, and how.

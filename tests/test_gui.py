@@ -2296,10 +2296,15 @@ def test_first_steps_walk_a_newcomer_to_a_sound():
         assert "MOUSE_STRUM" in s._guide_caption(guide)
         frame()
         win.router.set_mode("MOUSE_STRUM")
-        # 5. Space. Then the goodbye, which goes by itself.
+        # 5. Space. That is everything asked for, so the steps are seen from
+        # here: closing the app while the goodbye is still up does not bring
+        # them back. The goodbye goes by itself.
         QTest.keyClick(s, QtCore.Qt.Key_Space)
         assert guide.step == "last" and not guide.done and s.guide is guide
-        assert app_module.FIRST_STEPS_KEY not in prefs.values
+        assert prefs.values[app_module.FIRST_STEPS_KEY] is True
+        closed_early = app_module.Main(prefs=prefs)
+        assert closed_early.surface.guide is None, "finished, closed, and shown again"
+        closed_early.close()
         guide.tick(guide._now + 60.0)
         assert s.guide is None and prefs.values[app_module.FIRST_STEPS_KEY] is True
         image = frame()

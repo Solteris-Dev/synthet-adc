@@ -35,11 +35,16 @@ PLUCKS = ("sweep", "click", "key", "all")
 
 
 class FirstSteps:
-    def __init__(self, n_strings=6, on_done=None):
-        """`on_done(skipped)` is called once, when the last step is over or
-        the steps are skipped."""
+    def __init__(self, n_strings=6, on_done=None, on_seen=None):
+        """`on_seen()` is called once, when the player has done the last
+        thing asked of them or has skipped: from then on the steps count as
+        seen, even if the app is closed while the goodbye is still up.
+        `on_done(skipped)` is called once, when the goodbye is over or the
+        steps are skipped: there is nothing more to show."""
         self.n = int(n_strings)
         self.on_done = on_done
+        self.on_seen = on_seen
+        self._seen = False
         self.index = 0
         self.done = False
         self._plucks = 0             # plucks counted towards the step in hand
@@ -154,8 +159,17 @@ class FirstSteps:
         self._plucks = 0
         self._chord = False
         self._since = self._now
+        if self.step == "last":
+            self._mark_seen()
+
+    def _mark_seen(self):
+        if not self._seen:
+            self._seen = True
+            if self.on_seen is not None:
+                self.on_seen()
 
     def _finish(self, skipped):
+        self._mark_seen()
         self.done = True
         if self.on_done is not None:
             self.on_done(skipped)
