@@ -104,6 +104,7 @@ class InputRouter:
         self.relative_minor = False        # Shift is down, in the ring
         self.ring_panel = None             # the panel last strummed, for the surface
         self._held = None                  # (root pitch class, type) fretted, or None
+        self._chord_quality = None         # the type of the chord last fretted
 
     # -- pitch options ----------------------------------------------------
     def set_snap(self, on: bool):
@@ -287,18 +288,28 @@ class InputRouter:
         self._fire_strum(string, max(0.25, min(1.0, vel)) if burst else vel,
                          burst=burst, how=how)
 
+    @property
+    def chord_quality(self):
+        """The type of the chord fretted now, or None if none is. Usually
+        the keyboard's `quality`, but a relative minor from the ring is
+        minor whatever that is."""
+        return self._chord_quality
+
     def forget_chord(self):
         """Something other than the router has changed what the strings
         hold (the Tuning window, a demo putting things back): the next ring
         strum frets its chord again, whatever was fretted before."""
         self._held = None
 
-    def shift(self, on: bool):
+    def shift(self, on: bool, ring=None):
         """Shift went down (True) or came up. In the ring it turns each
         panel into its relative minor; anywhere else only the snarl key
-        snarls while it is down (see snarl_by_hand)."""
+        snarls while it is down (see snarl_by_hand). `ring` says whether the
+        ring is what the player sees now (the surface knows: it shows the
+        straight strings while a guide is up); left out, whether it is in
+        use."""
         on = bool(on)
-        if self.ring_in_use:
+        if self.ring_in_use if ring is None else ring:
             self.snarl_by_hand(False)
             self.relative_minor = on
         else:
@@ -333,6 +344,7 @@ class InputRouter:
         root's name and the type."""
         quality = quality or self.quality
         self._chord_root = root
+        self._chord_quality = quality
         self._held = (int(root) % 12, quality)
         self.current_bend = 0.0            # keyboard pitch is discrete, not bent
         self.engine.set_bend(0.0)
@@ -365,6 +377,7 @@ class InputRouter:
             self._fret(self.root + MAJOR_SCALE[degree % len(MAJOR_SCALE)])
         elif action == "open":                 # let go of the chord
             self._chord_root = None
+            self._chord_quality = None
             self._held = None
             self.current_bend = 0.0
             self.engine.set_bend(0.0)

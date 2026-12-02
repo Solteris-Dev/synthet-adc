@@ -716,6 +716,46 @@ def test_the_ring_of_fifths_strums_a_side_and_frets_its_chord():
     fe.calls.clear(); r.shift(True)
     assert r.snarl_is_by_hand and not r.relative_minor
     r.shift(False)
+    # The surface can say the ring is not shown (a guide is up): Shift
+    # then snarls by hand, as on the straight strings.
+    r.set_mode(Mode.MOUSE_STRUM)
+    r.shift(True, ring=False)
+    assert r.snarl_is_by_hand and not r.relative_minor
+    r.shift(False, ring=False)
+
+    # Through the real engine: the strings hold the chord a chord key would
+    # fret (G), and with Shift its relative minor (Em). The chord's own type
+    # is kept apart from the keyboard's, so a demo can put an Em back as Em.
+    from synthet.audio_engine import AudioEngine, sd
+    orig = sd.OutputStream
+
+    class DummyStream:
+        def __init__(self, *a, **k): pass
+        def start(self): pass
+        def stop(self): pass
+        def close(self): pass
+
+    sd.OutputStream = DummyStream
+    try:
+        eng = AudioEngine(48000, 256, 2, 6, synth="modulokoto")
+        out = np.zeros((256, 2), dtype=np.float32)
+        router = InputRouter(eng, n_strings=6)
+        router.ring = True
+        for s in range(6):
+            router.ring_pluck(1, s, 0.3)
+        eng._callback(out, 256, None, None)
+        assert list(eng.synth.base) == fret_chord(eng.tuning, router.root + 7, "maj",
+                                                  fit=eng.fit_chords)
+        router.shift(True)
+        for s in range(6):
+            router.ring_pluck(1, s, 0.3)
+        eng._callback(out, 256, None, None)
+        assert list(eng.synth.base) == fret_chord(eng.tuning, router.root + 4, "min",
+                                                  fit=eng.fit_chords)
+        assert router.chord_quality == "min" and router.quality == "maj"
+        router.shift(False)
+    finally:
+        sd.OutputStream = orig
 
 
 def test_input_matrix():

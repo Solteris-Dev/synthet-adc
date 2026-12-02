@@ -205,7 +205,7 @@ class PerformanceSurface(QtWidgets.QWidget):
     @ring.setter
     def ring(self, on):
         self.router.ring = bool(on)
-        self.router.shift(False)            # Shift means something else now
+        self.router.shift(False, self._ring_active())   # Shift means something else now
         self._last = {"mouse": None, "tablet": None}
         self.update()
 
@@ -503,7 +503,7 @@ class PerformanceSurface(QtWidgets.QWidget):
         relative minors (see InputRouter.shift); while Alt is, a chord
         change bends the ringing strings into the new chord instead of
         leaving them to ring out."""
-        self.router.shift(bool(ev.modifiers() & QtCore.Qt.ShiftModifier))
+        self.router.shift(bool(ev.modifiers() & QtCore.Qt.ShiftModifier), self._ring_active())
         self.router.bend_into = bool(ev.modifiers() & QtCore.Qt.AltModifier)
 
     def _played_key(self, ev):
@@ -525,7 +525,7 @@ class PerformanceSurface(QtWidgets.QWidget):
         if ev.isAutoRepeat():
             return
         if ev.key() == QtCore.Qt.Key_Shift:
-            return self.router.shift(True)
+            return self.router.shift(True, self._ring_active())
         if ev.key() == QtCore.Qt.Key_Alt:
             self.router.bend_into = True
             return
@@ -545,7 +545,7 @@ class PerformanceSurface(QtWidgets.QWidget):
         if ev.isAutoRepeat():
             return
         if ev.key() == QtCore.Qt.Key_Shift:
-            return self.router.shift(False)
+            return self.router.shift(False, self._ring_active())
         if ev.key() == QtCore.Qt.Key_Alt:
             self.router.bend_into = False
             return
@@ -565,7 +565,7 @@ class PerformanceSurface(QtWidgets.QWidget):
         # coming up: let go of it here.
         self._mute_hold.stop()
         self.router.release_held()
-        self.router.shift(False)
+        self.router.shift(False, self._ring_active())
         self.router.bend_into = False
         self._snarl_scan = 0
         super().focusOutEvent(ev)

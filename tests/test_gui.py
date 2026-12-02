@@ -3276,6 +3276,11 @@ def test_the_ring_is_played_where_it_is_drawn():
             def lit(self): return {}
         s.guide = Guide()
         assert not s._ring_active() and router.ring_in_use
+        # Shift then does what it does on the straight strings, as shown.
+        move(layout.cx, layout.cy, QtCore.Qt.ShiftModifier)
+        assert router.snarl_is_by_hand and not router.relative_minor
+        move(layout.cx, layout.cy)
+        assert not router.snarl_is_by_hand
         s.guide = None
         assert s._ring_active()
 

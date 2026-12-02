@@ -187,6 +187,8 @@ def apply_session(data, router, engine):
     checked first (see clean_session), so this either raises ValueError
     before changing anything or goes through to the end."""
     data = clean_session(data, engine.SYNTHS, engine.automation.lanes)
+    if hasattr(router, "forget_chord"):
+        router.forget_chord()               # the Ring frets afresh after a load
     if "mode" in data:
         router.set_mode(data["mode"])
     if "quality" in data:

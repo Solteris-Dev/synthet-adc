@@ -596,6 +596,7 @@ class Main(QtWidgets.QMainWindow):
             # The readout's words for it are whatever fretting it says
             # (None: leave them to that).
             saved.update(root=self.router._chord_root, quality=self.router.quality,
+                         chord_quality=self.router.chord_quality,
                          label=None, bend=0.0)
 
     def start_demo(self, steps=None):
@@ -621,6 +622,9 @@ class Main(QtWidgets.QMainWindow):
             return False
         self._demo_saved = {"synth": self.engine.synth_name, "mode": self.router.mode,
                             "root": self.router._chord_root, "quality": self.router.quality,
+                            # The chord's own type: a minor strummed on the
+                            # Ring with Shift is minor whatever the keys say.
+                            "chord_quality": self.router.chord_quality,
                             "label": self.surface._pitch_label,
                             "bend": self.router.current_bend, "history": None}
         self._demo_label = None
@@ -716,7 +720,7 @@ class Main(QtWidgets.QMainWindow):
                     if saved["label"] is None:      # the player let go of the chord
                         self.surface._on_pitch("open strings")
                 else:
-                    self.router._fret(saved["root"])
+                    self.router._fret(saved["root"], saved.get("chord_quality"))
                 self.router.current_bend = bend
                 self.engine.set_bend(bend)
                 if saved["label"] is not None:
