@@ -103,6 +103,7 @@ FIRST_STEPS_KEY = "help/first_steps_done"
 VIEW_KEYS = (("view/readout", "surface", "show_readout"),
              ("view/hints", "surface", "show_hints"),
              ("view/strong_flicker", "surface", "strong_flicker"),
+             ("view/ring", "surface", "ring"),
              ("view/envelope_help", "envelope", "show_help"))
 
 
@@ -270,6 +271,7 @@ class Main(QtWidgets.QMainWindow):
         self.surface.unmuteAsked.connect(self._unmute)
         self.controls.volumeChanged.connect(self._on_volume)
         self.controls.snapToggled.connect(self.router.set_snap)
+        self.controls.ringToggled.connect(self._on_ring)
         self.controls.settingsRequested.connect(self._on_settings)
         self.controls.tuningRequested.connect(self._on_tuning)
         self.fx_panel = None
@@ -359,6 +361,7 @@ class Main(QtWidgets.QMainWindow):
                 button.setToolTip(why)
 
         self._load_view()
+        self.controls.set_ring_display(self.surface.ring)
         # The first time on this machine: the first steps. (Only where
         # choices are remembered: without that, as in the tests and the
         # build's self-test, the app would walk everyone through them every
@@ -405,6 +408,12 @@ class Main(QtWidgets.QMainWindow):
         moving = blocks != self._blocks_seen
         self._blocks_seen = blocks
         self.controls.level.set_level(self.engine.level if moving else 0.0)
+
+    def _on_ring(self, on: bool):
+        """The strings as the ring of fifths, or straight (ring.py)."""
+        self.surface.ring = on
+        self._save_view()
+        self.surface.setFocus()
 
     def _on_volume(self, percent: int):
         self.engine.set_master(percent)
@@ -626,6 +635,7 @@ class Main(QtWidgets.QMainWindow):
         keyboard that was holding that string holds it no longer (letting
         the key go must not cut the file's note off)."""
         self.midi_notes.taken(string)
+        self.router.forget_chord()          # the string has the file's note, not the chord's
         self._show_midi_note(string, strength, note)
         self._demo_label = self.surface._pitch_label
 
@@ -633,6 +643,7 @@ class Main(QtWidgets.QMainWindow):
         """A key of the MIDI keyboard played `string`. If a file is playing
         and had a note on that string, the string is the player's now: the
         file's note ending, or Stop, leaves it alone."""
+        self.router.forget_chord()          # the string has the key's note, not the chord's
         if self._demo is not None:
             stage = self._demo.stage
             stage.notes.taken(string)
@@ -700,6 +711,7 @@ class Main(QtWidgets.QMainWindow):
                 self.router.quality = saved["quality"]
                 if saved["root"] is None:
                     self.router._chord_root = None
+                    self.router.forget_chord()
                     self.engine.open_strings()
                     if saved["label"] is None:      # the player let go of the chord
                         self.surface._on_pitch("open strings")
@@ -776,6 +788,7 @@ class Main(QtWidgets.QMainWindow):
 
     def _on_tuning(self):
         TuningDialog(self.engine, self).exec()
+        self.router.forget_chord()          # "Drop chord → tuning" lets go behind its back
 
     def fixed_key(self, ev):
         """Carry out a fixed control (Esc, undo, redo, F1) if this key event

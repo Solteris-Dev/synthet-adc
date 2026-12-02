@@ -59,7 +59,7 @@ DEFAULT_KEYS = {action: key for action, _label, _context, key in ACTIONS}
 # that it shows everything, and their keys cannot be given to anything else.
 FIXED_KEYS = (
     ("Esc", "Mute or unmute. Muting kills every sound at once."),
-    ("Shift, held", "Only the snarl key snarls (Modulo Koto)"),
+    ("Shift, held", "Only the snarl key snarls; on the Ring, relative minors"),
     ("Alt, held", "Chord keys bend the ringing strings into the chord"),
     ("Ctrl+Z", "Undo the last envelope edit"),
     ("Ctrl+Shift+Z or Ctrl+Y", "Redo it"),

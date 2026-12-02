@@ -647,6 +647,77 @@ class FakeEngine:
     def snarl_by_hand(self, on): self.calls.append(("by hand", on))
 
 
+def test_the_ring_of_fifths_strums_a_side_and_frets_its_chord():
+    """The ring (ring.py): twelve panels round the circle of fifths. A stroke
+    across a panel plucks its strings in the order met, after fretting the
+    strings to its chord once; the middle plucks nothing; Shift plays the
+    relative minor and, in the ring, no longer snarls by hand."""
+    from synthet import ring
+    layout = ring.RingLayout(600, 400, 6)
+    top = layout.panels[0]                       # C, straight up
+    assert abs(top.nx) < 1e-9 and top.ny < 0
+    out = (layout.cx, layout.cy - layout.r_out - 10)
+    mid = (layout.cx, layout.cy - layout.r_in + 10)
+    inside = (layout.cx, layout.cy - layout.r_in * 0.5)
+    # Reaching out from the middle: low string first (it is the inside one).
+    assert layout.crossed(*inside, *out) == [(0, s) for s in range(6)]
+    assert layout.crossed(*out, *inside) == [(0, s) for s in reversed(range(6))]
+    # Partway in, from outside, to between the strings: only those passed.
+    assert [s for _p, s in layout.crossed(*out, *mid)][0] == 5
+    # Round through the middle, from C's side to G's: nothing.
+    g = layout.panels[1]
+    to_g = (layout.cx + layout.r_in * 0.5 * g.nx, layout.cy + layout.r_in * 0.5 * g.ny)
+    assert layout.crossed(*inside, *to_g) == []
+    # A move that starts on a line has not crossed it; one that ends on it has.
+    x0, y0, x1, y1 = top.strings[2]
+    on = ((x0 + x1) / 2, (y0 + y1) / 2)
+    assert (0, 2) not in layout.crossed(*on, *out)
+    assert (0, 2) in layout.crossed(*inside, *on)
+    hit = layout.string_at(on[0] + 1, on[1], 3)
+    assert hit[:2] == (0, 2)
+    assert layout.string_at(*inside, 3) is None
+
+    # The chords: the circle of fifths, and the relative minors three below.
+    assert ring.panel_chord(0) == (0, "maj") and ring.panel_chord(1) == (7, "maj")
+    assert ring.panel_chord(0, minor=True) == (9, "min")          # C -> Am
+    assert ring.panel_chord(11, minor=True) == (2, "min")         # F -> Dm
+    assert ring.panel_chord(2, quality="7") == (2, "7")           # the keyboard's type
+    assert ring.panel_name(0, minor=True) == "Am" and ring.panel_name(1, quality="7") == "G7"
+
+    fe = FakeEngine(); r = InputRouter(fe, n_strings=6)
+    r.ring = True
+    assert r.ring_in_use
+    for s in range(6):
+        r.ring_pluck(0, s, 0.5)
+    chords = [c for c in fe.calls if c[0] == "chord"]
+    assert chords == [("chord", r.root, "maj")], "fretted once, before the first pluck"
+    assert [c[1] for c in fe.calls if c[0] == "pluck"] == list(range(6))
+    fe.calls.clear()
+    r.shift(True)
+    assert r.relative_minor and not r.snarl_is_by_hand
+    assert ("by hand", True) not in fe.calls, "in the ring Shift does not snarl"
+    r.ring_pluck(0, 0, 0.5)
+    assert [c for c in fe.calls if c[0] == "chord"] == [("chord", r.root + 9, "min")]
+    r.shift(False)
+    # A chord key, then the same panel: fretted again, since it holds another.
+    fe.calls.clear()
+    r.key_pressed("s")                           # the chord on D
+    r.ring_pluck(0, 0, 0.5)
+    assert [c[2] for c in fe.calls if c[0] == "chord"] == ["maj", "maj"]
+    assert [c[1] % 12 for c in fe.calls if c[0] == "chord"] == [2, 0]
+    # Something else changed the strings: the next strum frets again.
+    fe.calls.clear()
+    r.forget_chord(); r.ring_pluck(0, 0, 0.5)
+    assert len([c for c in fe.calls if c[0] == "chord"]) == 1
+    # Where the mouse does not strum, the ring is not in use and Shift
+    # snarls by hand as before.
+    r.set_mode(Mode.MOUSE_PITCH)
+    assert not r.ring_in_use
+    fe.calls.clear(); r.shift(True)
+    assert r.snarl_is_by_hand and not r.relative_minor
+    r.shift(False)
+
+
 def test_input_matrix():
     fe = FakeEngine(); r = InputRouter(fe, n_strings=6)
 

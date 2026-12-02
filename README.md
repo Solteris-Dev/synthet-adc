@@ -372,6 +372,17 @@ When the window fills the screen, a strip at each side of the strings is kept
 free of them, so the cursor can travel from one string to a distant one without
 strumming those between.
 
+**Ring** (beside the Mode list, an experiment) lays the strings out as the
+circle of fifths while the mouse strums: twelve sides, one per key, C at the
+top and G, D, A going clockwise. Each side holds all six strings, running along
+it. Reach across a side, outwards or inwards, to strum it: the strings are
+fretted to that side's chord first, as a chord key would. The middle has no
+strings, so moving round through it changes chord without a sound. Chords next
+to each other go together (in C: F and G). With **Shift** held each side plays
+its relative minor (C's is Am; Shift does not snarl by hand on the ring), and
+the chord-type keys change what the majors are (`E`: dominant sevenths). While
+the first steps or a demo are up, the straight strings are shown.
+
 `MOUSE_PITCH` paints a **semitone grid** with two markers, so you can see where
 a bend lands: a solid line and a number for the bend that is sounding, and a
 thin dashed line where the cursor is. The **Snap** toggle quantises to in-tune

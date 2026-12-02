@@ -14,10 +14,17 @@ import time
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from .appearance import AMBER, EDGE, EDITOR, INK, MINT, PANEL, SECONDARY
-from .input_router import MODE_LABELS, Mode, Role
+from .input_router import CLICK_REACH, CLICK_VELOCITY, MODE_LABELS, Mode, Role
 from .keymap import UNSHIFTED, typed_key
 from .levels import DEFAULT_MASTER_PERCENT, master_db
+from .ring import MAJOR_NAMES, MINOR_NAMES, QUALITY_SUFFIX, SIDES, RingLayout
 from .synth import note_name
+
+# The ring of fifths (ring.py): the relative minors' colour, beside AMBER for
+# the majors, and what the panel says about how to play it.
+MINOR_BLUE = "#a8b9ff"
+RING_HINT = ("Reach across a side to strum it · move through the middle to change "
+             "chord · Shift: the relative minors")
 
 LANE_COLORS = {
     "gain": QtGui.QColor(120, 210, 255),
@@ -142,6 +149,7 @@ class PerformanceSurface(QtWidgets.QWidget):
         # where the readout goes, draws its pointer and lights its strings.
         self.guide = None
         self._skip_rect = None                   # where "Skip" is, when it is shown
+        self._ring_cache = None                  # the ring's layout, for this size
 
         router.on_strum = self._on_strum
         router.on_pitch = self._on_pitch
@@ -187,11 +195,65 @@ class PerformanceSurface(QtWidgets.QWidget):
         self._ringing = int(getattr(engine, "ringing", 0) or 0)
         self.update()
 
+    # -- the ring of fifths -----------------------------------------------
+    @property
+    def ring(self):
+        """Whether the strings are laid out as the ring of fifths while the
+        mouse strums (ring.py). A setting, remembered with the others."""
+        return self.router.ring
+
+    @ring.setter
+    def ring(self, on):
+        self.router.ring = bool(on)
+        self.router.shift(False)            # Shift means something else now
+        self._last = {"mouse": None, "tablet": None}
+        self.update()
+
+    def _ring_active(self):
+        """Whether the ring is what is drawn and strummed now. While a guide
+        (the first steps, a demo) is up the straight strings are shown: the
+        guides point at them."""
+        guide = self.guide if self.guide is not None and not self.guide.done else None
+        return self.router.ring_in_use and guide is None
+
+    def ring_layout(self):
+        key = (self.width(), self.height(), self.n)
+        if self._ring_cache is None or self._ring_cache[0] != key:
+            self._ring_cache = (key, RingLayout(self.width(), self.height(), self.n))
+        return self._ring_cache[1]
+
+    def _ring_move(self, device, pos, extra_speed=0.0):
+        """A strumming move over the ring: every string its path crosses is
+        plucked, in the order met, each fretted to its panel's chord."""
+        prev = self._last[device]
+        speed = self._speed(device, pos, extra_speed)
+        self._arriving[device] = False
+        if prev is None:
+            return                           # where a stroke starts
+        for panel, string in self.ring_layout().crossed(prev[0], prev[1], pos.x(), pos.y()):
+            self.router.ring_pluck(panel, string, speed)
+
+    def _ring_click(self, pos):
+        """A click on a ring string plucks it, as a click on a straight one
+        does. True if it did."""
+        layout = self.ring_layout()
+        hit = layout.string_at(pos.x(), pos.y(), max(2.0, layout.string_gap() * CLICK_REACH * 2))
+        if hit is None:
+            return False
+        panel, string, px, py = hit
+        self.router.ring_pluck(panel, string, CLICK_VELOCITY, burst=False, how="click")
+        self._last["mouse"] = (px, py, time.perf_counter())   # a drag on starts on the line
+        self._arriving["mouse"] = False
+        return True
+
     # -- rest strips ------------------------------------------------------
     def rest_width(self):
         """Width in pixels of the rest strip at each side; 0 when there is
         none. They only exist for hover strumming with the mouse: with
-        click-strum you lift off by letting go of the button instead."""
+        click-strum you lift off by letting go of the button instead. (The
+        ring has none: its middle is where the hand rests.)"""
+        if self._ring_active():
+            return 0
         on = self.rest_strips
         if on is None:
             window = self.window()
@@ -269,7 +331,9 @@ class PerformanceSurface(QtWidgets.QWidget):
         bends the pitch has the whole width. `arrived` says this position is
         the device coming onto the surface from outside."""
         strumming = self.router.role_of(device) is Role.STRUM
-        if strumming and self.rest_width() > 0:
+        if strumming and self._ring_active():
+            self._ring_move(device, pos, extra_speed)
+        elif strumming and self.rest_width() > 0:
             self._strum_move(device, pos, extra_speed, arrived)
         elif strumming and (arrived or self._arriving[device]):
             self._arriving[device] = False
@@ -326,6 +390,8 @@ class PerformanceSurface(QtWidgets.QWidget):
         InputRouter.pointer_pressed). True if it did. The stroke that may
         follow starts from the string's own row, here as in the router, so a
         drag on from the click does not pluck the same string again."""
+        if self._ring_active():
+            return self.router.role_of("mouse") is Role.STRUM and self._ring_click(pos)
         lo, hi = self._strings_span()
         if not lo <= pos.x() <= hi:
             return False                        # in a rest strip: no strings there
@@ -433,10 +499,11 @@ class PerformanceSurface(QtWidgets.QWidget):
     # -- keyboard handling ------------------------------------------------
     def _shift(self, ev):
         """Note from any event whether Shift and Alt are down. While Shift
-        is, only the snarl key snarls (see InputRouter.snarl_by_hand); while
-        Alt is, a chord change bends the ringing strings into the new chord
-        instead of leaving them to ring out."""
-        self.router.snarl_by_hand(bool(ev.modifiers() & QtCore.Qt.ShiftModifier))
+        is, only the snarl key snarls, or in the ring the panels play their
+        relative minors (see InputRouter.shift); while Alt is, a chord
+        change bends the ringing strings into the new chord instead of
+        leaving them to ring out."""
+        self.router.shift(bool(ev.modifiers() & QtCore.Qt.ShiftModifier))
         self.router.bend_into = bool(ev.modifiers() & QtCore.Qt.AltModifier)
 
     def _played_key(self, ev):
@@ -458,7 +525,7 @@ class PerformanceSurface(QtWidgets.QWidget):
         if ev.isAutoRepeat():
             return
         if ev.key() == QtCore.Qt.Key_Shift:
-            return self.router.snarl_by_hand(True)
+            return self.router.shift(True)
         if ev.key() == QtCore.Qt.Key_Alt:
             self.router.bend_into = True
             return
@@ -478,7 +545,7 @@ class PerformanceSurface(QtWidgets.QWidget):
         if ev.isAutoRepeat():
             return
         if ev.key() == QtCore.Qt.Key_Shift:
-            return self.router.snarl_by_hand(False)
+            return self.router.shift(False)
         if ev.key() == QtCore.Qt.Key_Alt:
             self.router.bend_into = False
             return
@@ -498,7 +565,7 @@ class PerformanceSurface(QtWidgets.QWidget):
         # coming up: let go of it here.
         self._mute_hold.stop()
         self.router.release_held()
-        self.router.snarl_by_hand(False)
+        self.router.shift(False)
         self.router.bend_into = False
         self._snarl_scan = 0
         super().focusOutEvent(ev)
@@ -537,6 +604,9 @@ class PerformanceSurface(QtWidgets.QWidget):
         if snarl > 0.0 and len(ringing) > 1:
             turn = ringing[int(time.perf_counter() * SNARL_TURNS_SHOWN) % len(ringing)]
         f = p.font(); f.setPointSize(10); p.setFont(f)
+        if self._ring_active():
+            self._paint_ring(p, r, turn, snarl)
+            return
         small = QtGui.QFont(f); small.setPointSize(10)
         readout_y, hint_y = self._text_lines(p.fontMetrics(), QtGui.QFontMetrics(small))
 
@@ -647,6 +717,92 @@ class PerformanceSurface(QtWidgets.QWidget):
             if rest:
                 p.drawText(text_x, hint_y, strips)
             p.setFont(f)
+
+    def _paint_ring(self, p, r, turn, snarl):
+        """The ring of fifths (ring.py): twelve panels of strings round an
+        empty middle, the majors' names outside and the relative minors'
+        inside, whichever Shift is playing lit. The panel last strummed is
+        outlined, its strings light as they are plucked (and take turns in a
+        snarl, as the straight ones do), and its neighbours, the chords
+        that go with it, are a shade lighter."""
+        p.setRenderHint(QtGui.QPainter.Antialiasing, True)
+        layout = self.ring_layout()
+        minor = self.router.relative_minor
+        current = self.router.ring_panel
+        near = set() if current is None else {(current + 1) % SIDES, (current - 1) % SIDES}
+        quality = QUALITY_SUFFIX.get(self.router.quality, "")
+        name_px = max(9, int(layout.name_size))
+        names = QtGui.QFont(p.font()); names.setPixelSize(name_px)
+        for panel in layout.panels:
+            k = panel.index
+
+            def at(radius, along):
+                return QtCore.QPointF(layout.cx + radius * panel.nx + along * panel.tx,
+                                      layout.cy + radius * panel.ny + along * panel.ty)
+
+            body = QtGui.QPolygonF([at(layout.r_in, -layout.half), at(layout.r_in, layout.half),
+                                    at(layout.r_out, layout.half), at(layout.r_out, -layout.half)])
+            if k == current:
+                p.setBrush(QtGui.QColor(31, 46, 54)); p.setPen(QtGui.QPen(QtGui.QColor(MINT), 1.5))
+            elif k in near:
+                p.setBrush(QtGui.QColor(25, 38, 45)); p.setPen(QtGui.QColor(EDGE))
+            else:
+                p.setBrush(QtGui.QColor(20, 31, 37)); p.setPen(QtGui.QColor(30, 46, 54))
+            p.drawPolygon(body)
+            for s, (x0, y0, x1, y1) in enumerate(panel.strings):
+                glow = self._flash[s] if k == current else 0.0
+                dimmed = 1.0
+                if k == current and turn is not None and self._ringing >> s & 1:
+                    if s == turn:
+                        glow = max(glow, 0.85 * snarl)
+                    else:
+                        glow *= 1.0 - 0.7 * snarl
+                        dimmed = 1.0 - 0.45 * snarl
+                base = int((69 + 120 * glow) * dimmed)
+                if k in near or k == current:
+                    base = int(base * 1.15)
+                colour = QtGui.QColor(min(255, base), min(255, base + 23), min(255, base + 29))
+                # The low strings a little thicker, as on the instrument.
+                p.setPen(QtGui.QPen(colour, 1 + 2 * glow + 0.6 * (self.n - 1 - s) / max(1, self.n - 1)))
+                p.drawLine(QtCore.QPointF(x0, y0), QtCore.QPointF(x1, y1))
+            # The names: the one Shift is playing bright, the other faint.
+            p.setFont(names)
+            for text, radius, colour, on in (
+                    (MAJOR_NAMES[k] + quality, layout.r_out + name_px * 0.9, AMBER, not minor),
+                    (MINOR_NAMES[k], layout.r_in - name_px * 0.9, MINOR_BLUE, minor)):
+                c = QtGui.QColor(colour)
+                c.setAlphaF(1.0 if on else 0.35)
+                p.setPen(c)
+                spot = at(radius, 0)
+                box = QtCore.QRectF(spot.x() - 40, spot.y() - name_px, 80, 2 * name_px)
+                p.drawText(box, QtCore.Qt.AlignCenter, text)
+        # The middle: what the strings hold.
+        middle = QtGui.QFont(p.font()); middle.setPixelSize(max(12, int(layout.radius * 0.2)))
+        middle.setBold(True)
+        p.setFont(middle)
+        held = self._pitch_label if current is not None else ""
+        p.setPen(QtGui.QColor(INK if held else SECONDARY))
+        box = QtCore.QRectF(layout.cx - layout.r_in, layout.cy - layout.r_in,
+                            2 * layout.r_in, 2 * layout.r_in)
+        if held:
+            p.drawText(box, QtCore.Qt.AlignCenter, held)
+        p.setRenderHint(QtGui.QPainter.Antialiasing, False)
+        # How to play it, top left, as the straight strings have theirs.
+        if self.show_hints or getattr(self.router.engine, "muted", False):
+            small = QtGui.QFont(p.font()); small.setPointSize(10); small.setBold(False)
+            p.setFont(small)
+            fm = p.fontMetrics()
+            muted = getattr(self.router.engine, "muted", False)
+            hint = (_mode_hint(self.router.mode, self.router.keymap, self.router.hover_strum,
+                               muted=True) if muted else RING_HINT)
+            p.setPen(QtGui.QColor(AMBER if muted else INK))
+            left_room = int(layout.cx - layout.r_out - 24)
+            if left_room > 160:                 # beside the ring, wrapped
+                p.drawText(QtCore.QRect(12, 12, left_room, r.height() - 24),
+                           QtCore.Qt.TextWordWrap, hint.replace(" · ", "\n"))
+            else:
+                p.drawText(12, 8 + fm.ascent(),
+                           fm.elidedText(hint, QtCore.Qt.ElideRight, r.width() - 24))
 
     def _keys_line(self, metrics, room):
         """The line under the strings: the fullest of _keys_hint's lines
@@ -1533,6 +1689,7 @@ class ControlBar(QtWidgets.QWidget):
     muteToggled = QtCore.Signal(bool)
     volumeChanged = QtCore.Signal(int)          # master volume, 0..100
     snapToggled = QtCore.Signal(bool)
+    ringToggled = QtCore.Signal(bool)
     settingsRequested = QtCore.Signal()
     tuningRequested = QtCore.Signal()
 
@@ -1609,6 +1766,14 @@ class ControlBar(QtWidgets.QWidget):
                              "semitones (off = continuous, microtonal)")
         self.snap.toggled.connect(self.snapToggled.emit)
 
+        self.ring = QtWidgets.QCheckBox("Ring")
+        self.ring.setToolTip("Lay the strings out as the circle of fifths while the mouse "
+                             "strums:\ntwelve sides, one per key. Reach across a side to "
+                             "strum its chord,\nmove through the middle to change chord, "
+                             "hold Shift for the relative minors.")
+        self.ring.setFocusPolicy(QtCore.Qt.NoFocus)
+        self.ring.toggled.connect(self.ringToggled.emit)
+
         self.btnSettings = QtWidgets.QPushButton("⚙ Settings")
         self.btnSettings.setToolTip("Settings and Help, including First Steps and the demo")
         self.btnSettings.clicked.connect(self.settingsRequested.emit)
@@ -1638,7 +1803,7 @@ class ControlBar(QtWidgets.QWidget):
         self.wrap.addWidget(_group(wordmark, self.output),
                             extra_width=self.output.maximumWidth() - self.output.minimumWidth())
         self.wrap.addWidget(_group(self.btnRec, self.btnMute, label("Vol:"), self.volume, self.level))
-        self.wrap.addWidget(_group(self.mode, self.snap))
+        self.wrap.addWidget(_group(self.mode, self.ring, self.snap))
         self.wrap.addWidget(_group(*self.synths.values()))
         self.wrap.addWidget(_group(self.warble, self.btnTuning))
         self.wrap.addWidget(_group(self.status, self.btnSettings, self.btnSave, self.btnLoad, file_hint),
@@ -1699,6 +1864,11 @@ class ControlBar(QtWidgets.QWidget):
         self.warble.blockSignals(True)
         self.warble.setChecked(bool(on))
         self.warble.blockSignals(False)
+
+    def set_ring_display(self, on: bool):
+        self.ring.blockSignals(True)
+        self.ring.setChecked(bool(on))
+        self.ring.blockSignals(False)
 
     def set_snap_display(self, on: bool):
         self.snap.blockSignals(True)

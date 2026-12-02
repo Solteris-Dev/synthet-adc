@@ -3180,6 +3180,123 @@ def test_app_opens_without_an_audio_device():
         sd.OutputStream = orig
 
 
+def test_the_ring_is_played_where_it_is_drawn():
+    """With Ring ticked the strings are drawn as the circle of fifths. A
+    mouse stroke across a side plucks every string of it, after fretting its
+    chord; moving round the middle plucks nothing; Shift plays the relative
+    minors; a guide shows the straight strings again; and the choice is
+    remembered with the other view settings."""
+    import math
+    orig = sd.OutputStream
+    sd.OutputStream = DummyStream
+    try:
+        from PySide6 import QtWidgets, QtCore, QtGui
+        from synthet import app as app_module
+        qapp = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        win = app_module.Main()
+        win.resize(900, 640)
+        win.show()
+        for _ in range(5):
+            qapp.processEvents()
+        s, router = win.surface, win.router
+        assert not s.ring and not win.controls.ring.isChecked(), "the ring is a choice"
+        win.controls.ring.setChecked(True)
+        assert s.ring and router.ring_in_use and s._ring_active()
+        assert s.rest_width() == 0
+
+        plucked, chords = [], []
+        real_pluck, real_chord = win.engine.pluck, win.engine.set_chord
+
+        def fret(root, quality="maj", ring_out=False):
+            chords.append((root % 12, quality))
+
+        win.engine.pluck = lambda string, velocity=1.0, **kw: plucked.append(string)
+        win.engine.set_chord = fret
+
+        def move(x, y, mods=QtCore.Qt.NoModifier):
+            s.mouseMoveEvent(QtGui.QMouseEvent(
+                QtCore.QEvent.MouseMove, QtCore.QPointF(x, y),
+                QtCore.Qt.NoButton, QtCore.Qt.NoButton, mods))
+
+        layout = s.ring_layout()
+        assert layout.r_out * 2 <= min(s.width(), s.height()), "the ring fits the panel"
+
+        def stroke(panel, mods=QtCore.Qt.NoModifier):
+            P = layout.panels[panel]
+            plucked.clear(); chords.clear()
+            s._last["mouse"] = None
+            for k in range(13):
+                rr = layout.r_in * 0.6 + (layout.r_out + 8 - layout.r_in * 0.6) * k / 12
+                move(layout.cx + rr * P.nx, layout.cy + rr * P.ny, mods)
+            return list(plucked), list(chords)
+
+        got, fretted = stroke(0)
+        assert got == list(range(6)) and fretted == [(0, "maj")], (got, fretted)
+        got, fretted = stroke(1)                 # G, the next side clockwise
+        assert got == list(range(6)) and fretted == [(7, "maj")]
+        got, fretted = stroke(1, QtCore.Qt.ShiftModifier)
+        assert fretted == [(4, "min")] and len(got) == 6, "Shift: G's relative minor, Em"
+        assert not router.snarl_is_by_hand, "in the ring Shift does not snarl"
+        move(layout.cx, layout.cy)               # Shift up again
+
+        # Round the middle, past every side: nothing.
+        plucked.clear(); s._last["mouse"] = None
+        for k in range(49):
+            a = k * 2 * math.pi / 48
+            move(layout.cx + layout.r_in * 0.6 * math.cos(a),
+                 layout.cy + layout.r_in * 0.6 * math.sin(a))
+        assert plucked == [], "the middle of the ring is free to move through"
+
+        # A click on a string plucks it, and frets its side's chord.
+        x0, y0, x1, y1 = layout.panels[3].strings[4]          # A, string 5
+        at = QtCore.QPointF((x0 + x1) / 2, (y0 + y1) / 2)
+        plucked.clear(); chords.clear()
+        s.mousePressEvent(QtGui.QMouseEvent(
+            QtCore.QEvent.MouseButtonPress, at,
+            QtCore.Qt.LeftButton, QtCore.Qt.LeftButton, QtCore.Qt.NoModifier))
+        s.mouseReleaseEvent(QtGui.QMouseEvent(
+            QtCore.QEvent.MouseButtonRelease, at,
+            QtCore.Qt.LeftButton, QtCore.Qt.NoButton, QtCore.Qt.NoModifier))
+        assert plucked == [4] and chords == [(9, "maj")]
+        assert router.ring_panel == 3
+
+        # It draws without trouble.
+        s.repaint(); qapp.processEvents()
+        s.grab()
+
+        # Where the mouse bends the pitch there is no ring.
+        router.set_mode("MOUSE_PITCH")
+        assert not s._ring_active()
+        router.set_mode("MOUSE_STRUM")
+
+        # A guide (the first steps, a demo) points at straight strings, so
+        # they are shown while it is up.
+        class Guide:
+            done = False
+            def lit(self): return {}
+        s.guide = Guide()
+        assert not s._ring_active() and router.ring_in_use
+        s.guide = None
+        assert s._ring_active()
+
+        win.engine.pluck, win.engine.set_chord = real_pluck, real_chord
+
+        # Remembered with the view settings.
+        prefs = QtCore.QSettings(QtCore.QSettings.IniFormat, QtCore.QSettings.UserScope,
+                                 "synthet-adc-tests", "ring")
+        prefs.clear()
+        win.prefs = prefs
+        win.controls.ring.setChecked(False)
+        assert prefs.value("view/ring") in (False, "false")
+        win.controls.ring.setChecked(True)
+        assert prefs.value("view/ring") in (True, "true")
+        prefs.clear()
+        win.prefs = None
+        win.close()
+    finally:
+        sd.OutputStream = orig
+
+
 if __name__ == "__main__":
     test_qt_binding_counts_references_correctly()    # first: the rest would crash
     print("test_qt_binding_counts_references_correctly: OK")
@@ -3217,3 +3334,5 @@ if __name__ == "__main__":
     print("test_the_keys_stay_in_sight_under_the_strings: OK")
     test_playback_keeps_what_is_the_players()
     print("test_playback_keeps_what_is_the_players: OK")
+    test_the_ring_is_played_where_it_is_drawn()
+    print("test_the_ring_is_played_where_it_is_drawn: OK")

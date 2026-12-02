@@ -20,6 +20,7 @@ surface and calls the audio engine. It holds no Qt types.
 from enum import Enum
 
 from . import keymap as km
+from . import ring as ring_of_fifths
 from .synth import MAJOR_SCALE
 
 _NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
@@ -96,6 +97,13 @@ class InputRouter:
         self._snarling = False             # the snarl key is down
         self._by_hand = False              # Shift is down: only that key snarls
         self.bend_into = False             # Alt is down: chord changes bend in
+        # The ring of fifths (ring.py): the strings laid out as twelve
+        # panels, one per key, while the mouse strums. Shift then plays each
+        # panel's relative minor instead of snarling by hand.
+        self.ring = False
+        self.relative_minor = False        # Shift is down, in the ring
+        self.ring_panel = None             # the panel last strummed, for the surface
+        self._held = None                  # (root pitch class, type) fretted, or None
 
     # -- pitch options ----------------------------------------------------
     def set_snap(self, on: bool):
@@ -260,6 +268,43 @@ class InputRouter:
         """Whether `key` does anything in the current mode."""
         return self.keymap.action(_CONTEXT[self.role_of("keyboard")], key) is not None
 
+    # -- the ring of fifths ----------------------------------------------
+    @property
+    def ring_in_use(self) -> bool:
+        """Whether the mouse strums the ring now: the ring is chosen and the
+        mouse is the strumming hand."""
+        return bool(self.ring) and self.role_of("mouse") is Role.STRUM
+
+    def ring_pluck(self, panel, string, vel, burst=True, how="sweep"):
+        """A string of a ring panel was crossed (or clicked). The strings
+        are fretted to the panel's chord first, if they hold another, and
+        then the string is plucked."""
+        root, quality = ring_of_fifths.panel_chord(panel, self.relative_minor, self.quality)
+        if self._held != (root, quality):
+            self._fret(self.root + root, quality,
+                       name=ring_of_fifths.panel_name(panel, self.relative_minor, self.quality))
+        self.ring_panel = panel
+        self._fire_strum(string, max(0.25, min(1.0, vel)) if burst else vel,
+                         burst=burst, how=how)
+
+    def forget_chord(self):
+        """Something other than the router has changed what the strings
+        hold (the Tuning window, a demo putting things back): the next ring
+        strum frets its chord again, whatever was fretted before."""
+        self._held = None
+
+    def shift(self, on: bool):
+        """Shift went down (True) or came up. In the ring it turns each
+        panel into its relative minor; anywhere else only the snarl key
+        snarls while it is down (see snarl_by_hand)."""
+        on = bool(on)
+        if self.ring_in_use:
+            self.snarl_by_hand(False)
+            self.relative_minor = on
+        else:
+            self.relative_minor = False
+            self.snarl_by_hand(on)
+
     @property
     def snarl_is_by_hand(self) -> bool:
         """Whether Shift is down (the surface shows it)."""
@@ -282,23 +327,27 @@ class InputRouter:
             self._snarling = False
             self.engine.snarl(False)
 
-    def _fret(self, root):
-        """Fret the chord on `root`, of the current type."""
+    def _fret(self, root, quality=None, name=None):
+        """Fret the chord on `root`, of the current type unless `quality`
+        says another. `name` is what the readout calls it, if not the
+        root's name and the type."""
+        quality = quality or self.quality
         self._chord_root = root
+        self._held = (int(root) % 12, quality)
         self.current_bend = 0.0            # keyboard pitch is discrete, not bent
         self.engine.set_bend(0.0)
         # Strings that are ringing ring on with the note they have, and
         # each takes its new note when it is next plucked. With Alt held
         # they bend into the new chord at once, which is what every chord
         # change did before.
-        self.engine.set_chord(root, self.quality, ring_out=not self.bend_into)
+        self.engine.set_chord(root, quality, ring_out=not self.bend_into)
         self._played("chord")
         if self.on_pitch:
             # Named without an octave: the chord's shape is held on the
             # strings as they are tuned, so its notes come where the tuning
             # puts them. (In a tuning other than standard the name is the
             # shape's, and not always the name of what sounds.)
-            self.on_pitch(f"{_NOTE_NAMES[int(root) % 12]} {self.quality}")
+            self.on_pitch(name or f"{_NOTE_NAMES[int(root) % 12]} {quality}")
 
     def do(self, action):
         """Carry out one keyboard action from the key map."""
@@ -316,6 +365,7 @@ class InputRouter:
             self._fret(self.root + MAJOR_SCALE[degree % len(MAJOR_SCALE)])
         elif action == "open":                 # let go of the chord
             self._chord_root = None
+            self._held = None
             self.current_bend = 0.0
             self.engine.set_bend(0.0)
             self.engine.open_strings(ring_out=not self.bend_into)
