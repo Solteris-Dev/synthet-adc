@@ -95,7 +95,9 @@ class InputRouter:
         # string's line being crossed. None = no gesture in progress.
         self._last_y = {"mouse": None, "tablet": None}
         self._snarling = False             # the snarl key is down
-        self._by_hand = False              # Shift is down: only that key snarls
+        self._by_hand = False              # only the snarl key snarls (either of these:)
+        self._shift_snarls = False         # Shift is down, off the Ring
+        self._caps = False                 # Caps Lock is on
         self.bend_into = False             # Alt is down: chord changes bend in
         # The ring of fifths (ring.py): the strings laid out as twelve
         # panels, one per key, while the mouse strums. Shift then plays each
@@ -318,14 +320,26 @@ class InputRouter:
 
     @property
     def snarl_is_by_hand(self) -> bool:
-        """Whether Shift is down (the surface shows it)."""
+        """Whether only the snarl key snarls now: Shift is held (off the
+        Ring) or Caps Lock is on. The surface shows it."""
         return self._by_hand
 
     def snarl_by_hand(self, on: bool):
         """Shift went down (True) or came up. While it is down the koto
         snarls only from the snarl key, however hard it is played: with the
         key, that is the snarl entirely in the player's hands."""
-        on = bool(on)
+        self._shift_snarls = bool(on)
+        self._update_by_hand()
+
+    def caps_lock(self, on: bool):
+        """Caps Lock is on (True) or off: the same as holding Shift for the
+        snarl, latched, and on the Ring as well, where Shift plays the
+        relative minors. Its light says which way it is set."""
+        self._caps = bool(on)
+        self._update_by_hand()
+
+    def _update_by_hand(self):
+        on = self._shift_snarls or self._caps
         if on != self._by_hand:
             self._by_hand = on
             self.engine.snarl_by_hand(on)

@@ -722,6 +722,24 @@ def test_the_ring_of_fifths_strums_a_side_and_frets_its_chord():
     r.shift(True, ring=False)
     assert r.snarl_is_by_hand and not r.relative_minor
     r.shift(False, ring=False)
+    # Caps Lock is the snarl by hand, latched, and on the ring too: Shift
+    # there plays the minors and leaves it on.
+    fe.calls.clear()
+    r.caps_lock(True)
+    assert r.snarl_is_by_hand and fe.calls == [("by hand", True)]
+    r.shift(True)                                # on the ring: the minors
+    assert r.relative_minor and r.snarl_is_by_hand
+    r.shift(False)
+    assert r.snarl_is_by_hand, "letting go of Shift leaves Caps Lock's setting"
+    r.caps_lock(False)
+    assert not r.snarl_is_by_hand
+    # Off the ring, either one is enough, and it ends when both are off.
+    r.shift(True, ring=False); r.caps_lock(True); r.shift(False, ring=False)
+    assert r.snarl_is_by_hand
+    r.caps_lock(False)
+    assert not r.snarl_is_by_hand
+    assert [c for c in fe.calls if c[0] == "by hand"] == [
+        ("by hand", True), ("by hand", False), ("by hand", True), ("by hand", False)]
 
     # Through the real engine: the strings hold the chord a chord key would
     # fret (G), and with Shift its relative minor (Em). The chord's own type

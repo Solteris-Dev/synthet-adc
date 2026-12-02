@@ -34,6 +34,11 @@ class _NoMidiPort(_app.MidiIn):
 
 _app.MidiIn = _NoMidiPort
 
+# Nor do they read the machine's Caps Lock (the snarl by hand follows it):
+# a light left on would change what a strum does. Here a press toggles it.
+from synthet import surfaces as _surfaces  # noqa: E402
+_surfaces.caps_lock_state = lambda: None
+
 
 class DummyStream:
     def __init__(self, *a, **k): self.callback = k.get("callback")
@@ -3238,6 +3243,32 @@ def test_the_ring_is_played_where_it_is_drawn():
         assert fretted == [(4, "min")] and len(got) == 6, "Shift: G's relative minor, Em"
         assert not router.snarl_is_by_hand, "in the ring Shift does not snarl"
         move(layout.cx, layout.cy)               # Shift up again
+
+        # Caps Lock takes the snarl into the player's hands, and leaves it
+        # there until pressed again; Shift still plays the minors meanwhile.
+        def caps():
+            for kind in (QtCore.QEvent.KeyPress, QtCore.QEvent.KeyRelease):
+                ev = QtGui.QKeyEvent(kind, QtCore.Qt.Key_CapsLock, QtCore.Qt.NoModifier)
+                (s.keyPressEvent if kind == QtCore.QEvent.KeyPress else s.keyReleaseEvent)(ev)
+
+        caps()
+        assert router.snarl_is_by_hand
+        s._tick()                                # nothing on the timer undoes it
+        assert router.snarl_is_by_hand
+        got, fretted = stroke(0, QtCore.Qt.ShiftModifier)
+        assert fretted == [(9, "min")] and router.snarl_is_by_hand
+        move(layout.cx, layout.cy)
+        assert router.snarl_is_by_hand
+        caps()
+        assert not router.snarl_is_by_hand
+        # Where the system says how Caps Lock is set, that is what counts.
+        s.caps_lock_state = lambda: True
+        s._tick()
+        assert router.snarl_is_by_hand
+        s.caps_lock_state = lambda: False
+        s._tick()
+        assert not router.snarl_is_by_hand
+        s.caps_lock_state = lambda: None
 
         # Round the middle, past every side: nothing.
         plucked.clear(); s._last["mouse"] = None

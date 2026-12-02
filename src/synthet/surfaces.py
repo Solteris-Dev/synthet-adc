@@ -9,6 +9,7 @@ in `input_router.InputRouter`, so the surface stays a thin, replaceable skin.
 * ControlBar — transport, mode switch, envelope-lane picker, save/load.
 """
 import math
+import sys
 import time
 
 from PySide6 import QtCore, QtGui, QtWidgets
@@ -93,6 +94,18 @@ SNARL_REDS = {False: ((44, 14, 24), (52, 17, 28)),
 # enough that a choke played in time never mutes by accident.
 MUTE_HOLD_SECONDS = 0.6
 
+def caps_lock_state():
+    """Whether Caps Lock is on, as the system has it: True or False on
+    Windows, None where this does not know how to ask."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+        return bool(ctypes.windll.user32.GetKeyState(0x14) & 1)    # VK_CAPITAL
+    except (AttributeError, OSError):
+        return None
+
+
 REST_FRACTION = 0.08            # of the surface's width, each side
 REST_MIN, REST_MAX = 56, 160    # pixels
 GUIDE_GAP = 26
@@ -150,6 +163,7 @@ class PerformanceSurface(QtWidgets.QWidget):
         self.guide = None
         self._skip_rect = None                   # where "Skip" is, when it is shown
         self._ring_cache = None                  # the ring's layout, for this size
+        self.caps_lock_state = caps_lock_state   # True / False, or None: unknown here
 
         router.on_strum = self._on_strum
         router.on_pitch = self._on_pitch
@@ -176,6 +190,7 @@ class PerformanceSurface(QtWidgets.QWidget):
     def _tick(self):
         if self.guide is not None:
             self.guide.tick(time.perf_counter())
+        self._sync_caps()
         # With Shift down (only the snarl key snarls) the panel changes
         # colour, eased in and out over a few frames, and a plucked string's
         # glow lingers twice as long.
@@ -506,6 +521,18 @@ class PerformanceSurface(QtWidgets.QWidget):
         self.router.shift(bool(ev.modifiers() & QtCore.Qt.ShiftModifier), self._ring_active())
         self.router.bend_into = bool(ev.modifiers() & QtCore.Qt.AltModifier)
 
+    def _sync_caps(self, pressed=False):
+        """Make the snarl by hand follow Caps Lock (InputRouter.caps_lock).
+        Where the system says whether it is on, that is what counts, so the
+        keyboard's light and the instrument always agree, even when it was
+        switched in another window. Elsewhere a press of the key toggles."""
+        on = self.caps_lock_state()
+        if on is None:
+            if not pressed:
+                return
+            on = not self.router._caps
+        self.router.caps_lock(on)
+
     def _played_key(self, ev):
         """The key in a key event as the instrument plays it. Shift is a
         control here, not a way to type, so a key means the same with Shift
@@ -526,6 +553,8 @@ class PerformanceSurface(QtWidgets.QWidget):
             return
         if ev.key() == QtCore.Qt.Key_Shift:
             return self.router.shift(True, self._ring_active())
+        if ev.key() == QtCore.Qt.Key_CapsLock:
+            return self._sync_caps(pressed=True)
         if ev.key() == QtCore.Qt.Key_Alt:
             self.router.bend_into = True
             return
